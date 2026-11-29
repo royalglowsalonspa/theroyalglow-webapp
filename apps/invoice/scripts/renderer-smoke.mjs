@@ -74,7 +74,15 @@ export async function runStagingRendererSmoke(env, fetcher = fetch) {
     }).catch(() => {
       throw new Error(`${step} failed to reach the staging Worker within 10 seconds.`)
     })
-    if (response.status === status) return response
+    if (response.status === status && status !== 403) return response
+    const edgeResponse = response.headers.get('cache-control') !== 'private, no-store'
+    if (
+      status === 403 &&
+      edgeResponse &&
+      (response.status === 403 ||
+        (response.status === 401 && response.headers.get('content-type')?.startsWith('text/html')))
+    )
+      return response
     const login = URL.parse(response.headers.get('location') ?? '', origin)
     if (
       status === 403 &&
@@ -122,7 +130,9 @@ export async function runStagingRendererSmoke(env, fetcher = fetch) {
     })
     await denied.body?.cancel().catch(() => undefined)
   }
-  await post(renderPath, 'Invalid HMAC', 401, lookup(fixture), access, false)
+  const rejectedHmac = await post(renderPath, 'Invalid HMAC', 401, lookup(fixture), access, false)
+  if (rejectedHmac.headers.get('cache-control') !== 'private, no-store')
+    throw new Error('Invalid HMAC must be rejected by the staging Worker.')
   await post(renderPath, 'Pre-cutover render', 409, before)
   await post(downloadPath, 'Pre-cutover download', 404, lookup(before))
   await post(downloadPath, 'Fresh key lookup', 404, lookup(fixture))

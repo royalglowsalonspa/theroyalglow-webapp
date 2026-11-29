@@ -14,7 +14,7 @@ const env = {
   INVOICE_STAGING_PDF_RENDER_FROM: '2025-01-01T00:00:00.000Z',
 }
 
-function staging({ exposeChild = false, changeDownload = false } = {}) {
+function staging({ exposeChild = false, changeDownload = false, rejectHmacAtEdge = false } = {}) {
   const requests = []
   const savedKeys = new Set()
   return {
@@ -38,7 +38,9 @@ function staging({ exposeChild = false, changeDownload = false } = {}) {
         access !== env.INVOICE_STAGING_PDF_ACCESS_CLIENT_ID ||
         clientSecret !== env.INVOICE_STAGING_PDF_ACCESS_CLIENT_SECRET
       )
-        return new Response(null, { status: 403 })
+        return access
+          ? new Response('Access denied', { status: 401, headers: { 'content-type': 'text/html' } })
+          : new Response(null, { status: 403 })
 
       const timestamp = request.headers.get('x-rgss-timestamp')
       expect(timestamp).toMatch(/^\d{13}$/)
@@ -46,7 +48,12 @@ function staging({ exposeChild = false, changeDownload = false } = {}) {
         .update(`${timestamp}.${body}`)
         .digest('hex')
       if (request.headers.get('x-rgss-signature') !== expected) {
-        return new Response(null, { status: 401 })
+        return new Response(null, {
+          status: 401,
+          headers: rejectHmacAtEdge
+            ? { 'content-type': 'text/html' }
+            : { 'cache-control': 'private, no-store' },
+        })
       }
       const value = JSON.parse(body)
       const key = invoicePdfObjectKey(value.invoiceNumber, value.issuedAt)
@@ -107,6 +114,12 @@ test('stops before rendering if a child route reaches the Worker', async () => {
 test('rejects different downloaded bytes', async () => {
   const { fetcher } = staging({ changeDownload: true })
   await expect(runStagingRendererSmoke(env, fetcher)).rejects.toThrow(/private PDF bytes/)
+})
+
+test('requires the Worker to reject an invalid HMAC', async () => {
+  const { fetcher, savedKeys } = staging({ rejectHmacAtEdge: true })
+  await expect(runStagingRendererSmoke(env, fetcher)).rejects.toThrow(/Invalid HMAC.*Worker/)
+  expect(savedKeys.size).toBe(0)
 })
 
 test('requires the staging credentials and past cutoff before any request', async () => {
