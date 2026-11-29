@@ -2,8 +2,8 @@
 # Deploy apps/web + apps/admin to AWS (M2AWS §8)
 # -----------------------------------------------------------------------------
 # SST v3 -> Lambda (ARM64) + CloudFront + S3, region ap-southeast-1.
-# CMS stays on Render. The invoice portal deploys separately to Cloudflare,
-# and its signed Node renderer keeps the existing Cloud Run deployment.
+# CMS stays on Render. Cloudflare hosts the invoice portal separately.
+# Verify the configured signed PDF origin before rolling out invoicing changes.
 #
 # Auth is GitHub OIDC — no long-lived AWS keys in repo secrets. One-time setup
 # is in M2C/M2AWS.md §8.

@@ -15,6 +15,7 @@
  *                invoice delivery check with stubbed rendering and email.
  ************************************************************/
 
+import { verifyRequest } from '@rgss/business'
 import { invoicePdfPayloadSchema } from '@rgss/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -25,6 +26,8 @@ const invoiceMocks = vi.hoisted(() => ({
   service: {
     INVOICING_SERVICE_URL: 'https://invoice-render.test',
     INVOICE_PDF_HMAC_SECRET: 'test-signing-key',
+    INVOICE_PDF_ACCESS_CLIENT_ID: undefined as string | undefined,
+    INVOICE_PDF_ACCESS_CLIENT_SECRET: undefined as string | undefined,
   },
 }))
 
@@ -336,6 +339,10 @@ describe('invoice PDF delivery', () => {
   })
 
   afterEach(() => {
+    invoiceMocks.service.INVOICING_SERVICE_URL = 'https://invoice-render.test'
+    invoiceMocks.service.INVOICE_PDF_HMAC_SECRET = 'test-signing-key'
+    invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_ID = undefined
+    invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_SECRET = undefined
     vi.clearAllMocks()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
@@ -405,6 +412,92 @@ describe('invoice PDF delivery', () => {
     )
     expect(invoiceMocks.send.mock.calls[0]?.[0]?.html).not.toContain('99 New Address')
   })
+
+  it('sends the signed render request with Access credentials but omits them from a public PDF fetch', async () => {
+    const invoice = loaded()
+    const origin = 'https://invoice-staging.theroyalglow.in'
+    const publicPdfUrl = 'https://invoice-storage.test/42.pdf'
+    invoiceMocks.service.INVOICING_SERVICE_URL = `${origin}/`
+    invoiceMocks.service.INVOICE_PDF_HMAC_SECRET = 'fixture-worker-renderer-secret-32'
+    invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_ID = 'fixture-access-id'
+    invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_SECRET = 'fixture-access-secret'
+    invoiceMocks.getInvoiceForPdf.mockResolvedValue(invoice)
+    vi.stubEnv('RESEND_API_KEY', 'test-email-key')
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ invoiceNumber: invoice.invoice.invoiceNumber, pdfUrl: publicPdfUrl }),
+      )
+      .mockResolvedValueOnce(new Response('pdf'))
+    vi.stubGlobal('fetch', fetcher)
+
+    const response = await invoicePdfPOST(
+      new Request('https://admin.test/api/jobs/invoice-pdf', {
+        method: 'POST',
+        body: JSON.stringify({ invoiceId: invoice.invoice.id }),
+      }),
+    )
+
+    expect(await response.json()).toMatchObject({ success: true, sent: true, attached: true })
+    const [renderUrl, renderRequest] = fetcher.mock.calls[0] ?? []
+    expect(renderUrl).toBe(`${origin}/v1/invoices`)
+    expect(renderRequest).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' })
+    const headers = new Headers(renderRequest?.headers)
+    expect(headers.get('cf-access-client-id')).toBe('fixture-access-id')
+    expect(headers.get('cf-access-client-secret')).toBe('fixture-access-secret')
+    expect(
+      await verifyRequest({
+        secret: invoiceMocks.service.INVOICE_PDF_HMAC_SECRET,
+        timestamp: Number(headers.get('x-rgss-timestamp')),
+        signature: headers.get('x-rgss-signature') ?? '',
+        body: String(renderRequest?.body),
+      }),
+    ).toBe(true)
+    const [pdfUrl, pdfRequest] = fetcher.mock.calls[1] ?? []
+    expect(pdfUrl).toBe(publicPdfUrl)
+    expect([...new Headers(pdfRequest?.headers)]).toEqual([])
+  })
+
+  it.each([
+    ['https://invoice.theroyalglow.in', undefined, undefined, false],
+    ['https://invoice.theroyalglow.in', 'fixture-access-id', undefined, false],
+    ['https://invoice-render.test', 'fixture-access-id', 'fixture-access-secret', false],
+    [
+      'https://invoice.theroyalglow.in.attacker.test',
+      'fixture-access-id',
+      'fixture-access-secret',
+      false,
+    ],
+    ['https://invoice.theroyalglow.in/other', 'fixture-access-id', 'fixture-access-secret', false],
+    ['https://invoice.theroyalglow.in:8443', 'fixture-access-id', 'fixture-access-secret', false],
+    ['https://invoice.theroyalglow.in', 'fixture-access-id', 'fixture-access-secret', true],
+  ])(
+    'does not send a render request with invalid Access configuration for %s',
+    async (url, id, secret, shortSigningKey) => {
+      const invoice = loaded()
+      invoiceMocks.service.INVOICING_SERVICE_URL = url
+      invoiceMocks.service.INVOICE_PDF_HMAC_SECRET = shortSigningKey
+        ? 'test-signing-key'
+        : 'fixture-worker-renderer-secret-32'
+      invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_ID = id
+      invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_SECRET = secret
+      invoiceMocks.getInvoiceForPdf.mockResolvedValue(invoice)
+      vi.stubEnv('RESEND_API_KEY', 'test-email-key')
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }))
+      vi.stubGlobal('fetch', fetcher)
+
+      const response = await invoicePdfPOST(
+        new Request('https://admin.test/api/jobs/invoice-pdf', {
+          method: 'POST',
+          body: JSON.stringify({ invoiceId: invoice.invoice.id }),
+        }),
+      )
+
+      expect(await response.json()).toMatchObject({ success: true, sent: true, attached: false })
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(invoiceMocks.send.mock.calls[0]?.[0]).not.toHaveProperty('attachments')
+    },
+  )
 
   it('stores a protected link for private storage and emails the inline PDF', async () => {
     const invoice = loaded()

@@ -30,18 +30,19 @@ const dbMocks = vi.hoisted(() => ({
   getMembershipCorrectionTarget: vi.fn(),
   listMembershipCorrections: vi.fn(),
 }))
+const renderer = vi.hoisted(() => ({
+  INVOICING_SERVICE_URL: 'https://invoicing.example.invalid',
+  INVOICE_PDF_HMAC_SECRET: 'fixture-worker-renderer-secret-32',
+  INVOICE_PDF_ACCESS_CLIENT_ID: undefined as string | undefined,
+  INVOICE_PDF_ACCESS_CLIENT_SECRET: undefined as string | undefined,
+}))
 
 vi.mock('@/lib/api/branch-context', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/branch-context')>()
   return { ...actual, requireBranchRole: mocks.requireBranchRole }
 })
 vi.mock('@rgss/db/queries', () => dbMocks)
-vi.mock('@/env', () => ({
-  env: {
-    INVOICING_SERVICE_URL: 'https://invoicing.example.invalid',
-    INVOICE_PDF_HMAC_SECRET: 'fixture-invoice-secret',
-  },
-}))
+vi.mock('@/env', () => ({ env: renderer }))
 
 import * as billingIdPdfRoute from '@/app/api/billing/[id]/pdf/route'
 import * as billingIdRoute from '@/app/api/billing/[id]/route'
@@ -65,53 +66,72 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.requireBranchRole.mockResolvedValue(branchContext({ userId: 'u_admin' }))
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  renderer.INVOICING_SERVICE_URL = 'https://invoicing.example.invalid'
+  renderer.INVOICE_PDF_ACCESS_CLIENT_ID = undefined
+  renderer.INVOICE_PDF_ACCESS_CLIENT_SECRET = undefined
+  vi.unstubAllGlobals()
+})
 
 describe('GET /api/billing/[id]/pdf', () => {
   const request = new Request('https://admin.theroyalglow.in/api/billing/inv1/pdf')
   const route = { params: Promise.resolve({ id: 'inv1' }) }
 
-  it('checks the active branch before fetching a private PDF', async () => {
-    dbMocks.getInvoiceById.mockResolvedValue({
-      id: 'inv1',
-      invoiceNumber: 'RS/2627/000042',
-      pdfUrl: '/api/billing/inv1/pdf',
-      taxPointAt: new Date('2026-10-24T18:30:00.000Z'),
-      createdAt: new Date('2026-10-24T18:31:00.000Z'),
-    })
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(
-        new Response('%PDF-fixture', { headers: { 'Content-Type': 'application/pdf' } }),
-      )
-    vi.stubGlobal('fetch', fetcher)
+  it.each(['https://invoicing.example.invalid', 'https://invoice.theroyalglow.in'])(
+    'checks the active branch and sends a signed private download to %s',
+    async (origin) => {
+      renderer.INVOICING_SERVICE_URL = origin
+      if (origin === 'https://invoice.theroyalglow.in') {
+        renderer.INVOICE_PDF_ACCESS_CLIENT_ID = 'fixture-renderer-id'
+        renderer.INVOICE_PDF_ACCESS_CLIENT_SECRET = 'fixture-renderer-secret'
+      }
+      dbMocks.getInvoiceById.mockResolvedValue({
+        id: 'inv1',
+        invoiceNumber: 'RS/2627/000042',
+        pdfUrl: '/api/billing/inv1/pdf',
+        taxPointAt: new Date('2026-10-24T18:30:00.000Z'),
+        createdAt: new Date('2026-10-24T18:31:00.000Z'),
+      })
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(
+          new Response('%PDF-fixture', { headers: { 'Content-Type': 'application/pdf' } }),
+        )
+      vi.stubGlobal('fetch', fetcher)
 
-    const res = await billingIdPdfRoute.GET(request, route)
-    expect(mocks.requireBranchRole).toHaveBeenCalledWith('receptionist')
-    expect(dbMocks.getInvoiceById).toHaveBeenCalledWith('inv1', TEST_BRANCH.id)
-    const call = fetcher.mock.calls[0]
-    expect(call?.[0]).toBe('https://invoicing.example.invalid/v1/invoices/download')
-    const init = call?.[1]
-    expect(init).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' })
-    const body = String(init?.body)
-    expect(JSON.parse(body)).toEqual({
-      invoiceNumber: 'RS/2627/000042',
-      issuedAt: '2026-10-24T18:30:00.000Z',
-    })
-    const headers = new Headers(init?.headers)
-    expect(
-      await verifyRequest({
-        secret: 'fixture-invoice-secret',
-        timestamp: Number(headers.get('x-rgss-timestamp')),
-        signature: headers.get('x-rgss-signature') ?? '',
-        body,
-      }),
-    ).toBe(true)
-    expect(res.status).toBe(200)
-    expect(res.headers.get('cache-control')).toBe('private, no-store')
-    expect(res.headers.get('content-disposition')).toBe('attachment; filename="RS-2627-000042.pdf"')
-    expect(await res.text()).toBe('%PDF-fixture')
-  })
+      const res = await billingIdPdfRoute.GET(request, route)
+      expect(mocks.requireBranchRole).toHaveBeenCalledWith('receptionist')
+      expect(dbMocks.getInvoiceById).toHaveBeenCalledWith('inv1', TEST_BRANCH.id)
+      const call = fetcher.mock.calls[0]
+      expect(call?.[0]).toBe(`${origin}/v1/invoices/download`)
+      const init = call?.[1]
+      expect(init).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' })
+      const body = String(init?.body)
+      expect(JSON.parse(body)).toEqual({
+        invoiceNumber: 'RS/2627/000042',
+        issuedAt: '2026-10-24T18:30:00.000Z',
+      })
+      const headers = new Headers(init?.headers)
+      expect(headers.get('cf-access-client-id')).toBe(renderer.INVOICE_PDF_ACCESS_CLIENT_ID ?? null)
+      expect(headers.get('cf-access-client-secret')).toBe(
+        renderer.INVOICE_PDF_ACCESS_CLIENT_SECRET ?? null,
+      )
+      expect(
+        await verifyRequest({
+          secret: renderer.INVOICE_PDF_HMAC_SECRET,
+          timestamp: Number(headers.get('x-rgss-timestamp')),
+          signature: headers.get('x-rgss-signature') ?? '',
+          body,
+        }),
+      ).toBe(true)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('cache-control')).toBe('private, no-store')
+      expect(res.headers.get('content-disposition')).toBe(
+        'attachment; filename="RS-2627-000042.pdf"',
+      )
+      expect(await res.text()).toBe('%PDF-fixture')
+    },
+  )
 
   it('returns 404 without calling the renderer when a different branch owns the invoice', async () => {
     dbMocks.getInvoiceById.mockResolvedValue(null)

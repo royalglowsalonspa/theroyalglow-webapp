@@ -7,7 +7,7 @@ import { loadSnapshot } from './snapshot'
 const MINUTE = 60_000
 const MAX_ATTEMPTS = 4
 const RETRY_WINDOW = 12 * 60 * MINUTE
-const MAX_PDF_BYTES = 2 * 1024 * 1024
+export const MAX_PDF_BYTES = 2 * 1024 * 1024
 
 export const INVOICE_CALLBACK_TAG_NAME = 'rgss_invoice_delivery'
 

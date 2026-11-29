@@ -9,7 +9,7 @@ Royal Glow uses several deployment platforms by design. Only the two Next.js app
 | `apps/web` | AWS Lambda + CloudFront + S3 | SST v3 through `.github/workflows/deploy-aws.yml` |
 | `apps/admin` | AWS Lambda + CloudFront + S3 | SST v3 through `.github/workflows/deploy-aws.yml` |
 | `apps/cms` | Render | Render service deployment |
-| `apps/invoicing` | Google Cloud Run | Cloud Run source/container deployment |
+| `apps/invoice` portal | Cloudflare Workers, D1 and R2 | Wrangler and Google-only Cloudflare Access |
 | Documentation | Mintlify | Mintlify Git integration |
 | Primary database | Neon PostgreSQL | Forward-only Drizzle migrations |
 | Rate limiting and jobs | Upstash Redis + QStash | Redis stores distributed API rate-limit state; QStash schedule registration is separate from app deployment |
@@ -165,12 +165,12 @@ Before a CMS release:
 
 ## Invoicing Deployment
 
-`apps/invoicing` remains on Google Cloud Run as service `rgss-invoicing` in `asia-south1`. It renders invoice PDFs and stores them in Cloudflare R2.
+The production portal runs at `invoice.theroyalglow.in` on Cloudflare. Use the app runbook for D1 migrations, private R2 bindings and Google Access. Configure and verify the signed PDF origin separately before deploying AWS Admin. [Invoice deployment runbook](../apps/invoice/README.md#prepare-production-worker-configuration) · [Signed Worker renderer](../apps/invoice/README.md#serve-signed-admin-pdf-requests-on-the-worker)
 
-A source deployment uses the repository's Cloud Run build context:
+The portable Node renderer can run as a container when an alternate host is needed. Build from the repository root:
 
 ```bash
-gcloud run deploy rgss-invoicing --source . --region asia-south1
+docker build -f apps/invoice/Dockerfile -t rgss-invoicing:local .
 ```
 
 Required service values include:
@@ -183,7 +183,7 @@ Required service values include:
 
 Deploy the admin billing download route before switching the renderer. For
 production, set `R2_BUCKET_NAME=rgss-invoices` and `R2_INVOICE_ACCESS=private`
-on Cloud Run, with credentials scoped to that bucket. Leave
+on the renderer host, with credentials scoped to that bucket. Leave
 `R2_PUBLIC_BASE_URL` unset in private mode. The calling admin workload uses
 `INVOICING_SERVICE_URL` and the matching HMAC secret. Verify `/healthz` and
 then check signed rendering, the email attachment, and branch-authorized PDF
@@ -231,7 +231,7 @@ verification. R2 backup credentials are independent of the DNS automation token.
 | Data corruption | Stop writes and use Neon point-in-time recovery | Validate recovery branch before switching application URLs |
 | Neon regional incident | Restore latest verified R2 dump to an emergency database | Update SST Secrets and redeploy |
 | CMS regression | Roll back the Render service | Web/admin remain on AWS |
-| Invoice renderer regression | Roll back or redeploy Cloud Run | Core booking flow can degrade without moving storage |
+| Invoice renderer regression | Restore the last verified Worker version or switch Admin to the signed Node renderer | Both renderers use the same private invoice object keys |
 
 ### Application rollback
 
@@ -271,5 +271,5 @@ After deployment:
 - CloudFront and Lambda show no abnormal error or throttle spike;
 - QStash schedules still target valid routes;
 - CMS remains healthy on Render;
-- invoicing remains healthy on Cloud Run;
+- the Cloudflare invoice portal and configured signed PDF origin pass their separate checks;
 - R2 media, PDF, and backup access still works.

@@ -23,6 +23,7 @@ import { grantRoutes } from './grants'
 import { gstinCloseRoutes } from './gstin-close-page'
 import { ingest } from './ingest'
 import { invoiceRegisterRoutes } from './invoice-register'
+import { serveLegacyPdf } from './legacy-pdf'
 import { monthlyCloseRoutes } from './monthly-close-page'
 import { portalStyles } from './portal-style'
 import { reconcile } from './reconciliation'
@@ -54,6 +55,8 @@ app.use('*', async (c, next) => {
 })
 
 app.get('/healthz', (c) => c.json({ status: 'ok' }))
+app.post('/v1/invoices', (c) => serveLegacyPdf(c.req.raw, c.env))
+app.post('/v1/invoices/download', (c) => serveLegacyPdf(c.req.raw, c.env, true))
 app.post(INVOICE_ISSUE_EVENT_PATH, (c) => ingest(c.req.raw, c.env))
 app.post(INVOICE_RECOVERY_PATH, (c) => ingest(c.req.raw, c.env, true))
 app.post(INVOICE_ORIGINAL_ARCHIVE_PATH, (c) =>

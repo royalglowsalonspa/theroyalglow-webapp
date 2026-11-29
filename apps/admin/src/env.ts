@@ -60,12 +60,14 @@ export const env = createEnv({
     // enqueue helper (lib/jobs/enqueue.ts) both publish with this. Required so
     // the admin runtime can register and enqueue jobs (mirrors apps/web).
     QSTASH_TOKEN: z.string().min(1),
-    // Invoice PDF render service (Cloud Run, apps/invoice). OPTIONAL so the
+    // Invoice PDF render service (Worker or Node, apps/invoice). Optional so the
     // app builds/runs without it — the relocated invoice-pdf job degrades
     // gracefully to a no-attachment email when either of these is unset
     // (mirrors apps/web/src/env.ts).
     INVOICING_SERVICE_URL: z.string().url().optional(),
     INVOICE_PDF_HMAC_SECRET: z.string().min(1).optional(),
+    INVOICE_PDF_ACCESS_CLIENT_ID: z.string().trim().min(1).optional(),
+    INVOICE_PDF_ACCESS_CLIENT_SECRET: z.string().trim().min(1).optional(),
     INVOICE_ROSTER_URL: z.url({ protocol: /^https$/ }).optional(),
     INVOICE_ROSTER_SOURCE: z.string().trim().min(1).max(32).optional(),
     INVOICE_ROSTER_SECRET: z.string().min(32).optional(),
@@ -118,6 +120,8 @@ export const env = createEnv({
     QSTASH_TOKEN: process.env.QSTASH_TOKEN,
     INVOICING_SERVICE_URL: process.env.INVOICING_SERVICE_URL,
     INVOICE_PDF_HMAC_SECRET: process.env.INVOICE_PDF_HMAC_SECRET,
+    INVOICE_PDF_ACCESS_CLIENT_ID: process.env.INVOICE_PDF_ACCESS_CLIENT_ID,
+    INVOICE_PDF_ACCESS_CLIENT_SECRET: process.env.INVOICE_PDF_ACCESS_CLIENT_SECRET,
     INVOICE_ROSTER_URL: process.env.INVOICE_ROSTER_URL,
     INVOICE_ROSTER_SOURCE: process.env.INVOICE_ROSTER_SOURCE,
     INVOICE_ROSTER_SECRET: process.env.INVOICE_ROSTER_SECRET,

@@ -66,6 +66,7 @@ function targetConfig(template, values, target) {
       .refine((id) => id !== placeholder),
     [key('ACCESS_TEAM')]: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/),
     [key('ACCESS_AUDIENCE')]: z.string().regex(/^[a-f0-9]{64}$/),
+    [key('PDF_RENDER_FROM')]: z.iso.datetime().optional(),
     [key('DEVELOPER_EMAIL')]: z
       .string()
       .trim()
@@ -99,6 +100,7 @@ function targetConfig(template, values, target) {
   }
   const approved = settings.data
   const audience = approved[key('ACCESS_AUDIENCE')]
+  const pdfRenderFrom = approved[key('PDF_RENDER_FROM')]
   if (target === production && audience === values.INVOICE_STAGING_ACCESS_AUDIENCE) {
     throw new Error('INVOICE_PRODUCTION_ACCESS_AUDIENCE must differ from the staging audience.')
   }
@@ -115,6 +117,7 @@ function targetConfig(template, values, target) {
       ACCESS_POLICY_SYNC_ENABLED: 'false',
       INVOICE_EMAIL_ENABLED: 'false',
       INVOICE_LEGACY_RESEND_ENABLED: 'false',
+      ...(pdfRenderFrom ? { INVOICE_PDF_RENDER_FROM: pdfRenderFrom } : {}),
     },
     d1_databases: [
       {

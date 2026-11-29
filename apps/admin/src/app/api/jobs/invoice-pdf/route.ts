@@ -45,13 +45,12 @@ import {
   invoiceFileStem,
   invoicePdfObjectKey,
   sharedRatePercentLabel,
-  signRequest,
 } from '@rgss/business'
 import { getInvoiceForPdf, setInvoicePdfUrl } from '@rgss/db/queries'
 import { createLogger } from '@rgss/logger'
 import { invoicePdfPayloadSchema, invoicePdfResultSchema } from '@rgss/types'
 import { env } from '@/env'
-import { invoicePdfDownloadPath } from '@/lib/invoices/pdf-access'
+import { invoicePdfDownloadPath, requestInvoicePdf } from '@/lib/invoices/pdf-access'
 import { buildPdfPayload, getInvoiceSeller, type LoadedInvoice } from '@/lib/invoices/pdf-payload'
 import { verifyQStashSignature } from '@/lib/jobs/verify'
 import { sendEmail } from '@/lib/notifications/providers/email'
@@ -66,7 +65,7 @@ import { sendEmail } from '@/lib/notifications/providers/email'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-// Wall-clock budget for the render service call and the PDF byte fetch.
+// Wall-clock budget for a legacy public PDF byte fetch.
 const SERVICE_TIMEOUT_MS = 10_000
 
 const logger = createLogger({
@@ -125,23 +124,14 @@ export const POST = async (req: Request) => {
       return Response.json({ success: true, attached: false, reason: 'service-unconfigured', sent })
     }
 
-    // Call the render service (HMAC-signed over `${timestamp}.${body}`).
-    const requestBody = JSON.stringify(renderPayload)
-    const timestamp = Date.now()
-    const signature = await signRequest({ secret, body: requestBody, timestamp })
-
     let renderResponse: Response
     try {
-      renderResponse = await fetch(`${serviceUrl}/v1/invoices`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-rgss-timestamp': String(timestamp),
-          'x-rgss-signature': signature,
-        },
-        body: requestBody,
-        signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS),
-      })
+      renderResponse = await requestInvoicePdf(
+        serviceUrl,
+        secret,
+        '/v1/invoices',
+        JSON.stringify(renderPayload),
+      )
     } catch (serviceError) {
       logger.error('invoice-pdf job: render service call failed', {
         invoiceId,

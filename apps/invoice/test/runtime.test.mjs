@@ -11,6 +11,8 @@ const issuer = 'https://rgss-fixture.cloudflareaccess.com'
 const audience = 'invoice-runtime-test'
 const secret = randomBytes(32).toString('hex')
 const rosterSecret = randomBytes(32).toString('hex')
+const rendererSecret = randomBytes(32).toString('hex')
+const rendererCutover = '2025-12-31T18:30:00.000Z'
 const webhookKey = randomBytes(24)
 const event = {
   version: 1,
@@ -99,6 +101,8 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         BILLING_SOURCE: 'staging',
         BILLING_EVENT_SECRET: secret,
         INVOICE_ROSTER_SECRET: rosterSecret,
+        INVOICE_PDF_HMAC_SECRET: rendererSecret,
+        INVOICE_PDF_RENDER_FROM: legacyResendEnabled ? rendererCutover : 'invalid-date',
         INVOICE_EMAIL_ENABLED: 'true',
         ...(legacyResendEnabled ? { INVOICE_LEGACY_RESEND_ENABLED: 'true' } : {}),
         RESEND_API_KEY: 'fixture-resend-key',
@@ -215,6 +219,133 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         },
       })
     }
+
+    await t.test(
+      'serves the signed Admin PDF contract without changing invoice records',
+      async () => {
+        const render = '/v1/invoices'
+        const download = '/v1/invoices/download'
+        const post = (path, data, key = rendererSecret, time = Date.now()) => {
+          const body = typeof data === 'string' ? data : JSON.stringify(data)
+          return call(path, {
+            method: 'POST',
+            body,
+            headers: {
+              'content-type': 'application/json',
+              'x-rgss-timestamp': String(time),
+              'x-rgss-signature': createHmac('sha256', key).update(`${time}.${body}`).digest('hex'),
+            },
+          })
+        }
+        const originalInput = {
+          invoiceNumber: 'LEGACY/2526/000009',
+          issuedAt: '2025-09-01T00:00:00Z',
+        }
+        const originalKey = 'invoices/2025/LEGACY-2526-000009.pdf'
+        const original = Buffer.from('%PDF-1.7\nExisting original\n%%EOF\n')
+        const existing = { ...event.invoice, ...originalInput, templateVersion: 'v1' }
+        await files.put(originalKey, original, { httpMetadata: { contentType: 'application/pdf' } })
+
+        assert.equal((await post(render, existing, secret)).status, 401)
+        assert.equal(
+          (await post(download, originalInput, rendererSecret, Date.now() - 600_000)).status,
+          401,
+        )
+        assert.equal((await post(render, '{')).status, 400)
+        const replay = await post(render, { ...existing, notes: 'Later edit' })
+        assert.equal(replay.status, 200)
+        assert.deepEqual(await replay.json(), {
+          invoiceNumber: originalInput.invoiceNumber,
+          pdfObjectKey: originalKey,
+          pdfBase64: original.toString('base64'),
+          reused: true,
+        })
+        const stored = await post(download, originalInput)
+        assert.equal(stored.status, 200)
+        assert.equal(stored.headers.get('content-type'), 'application/pdf')
+        assert.equal(stored.headers.get('cache-control'), 'private, no-store')
+        assert.deepEqual(Buffer.from(await stored.arrayBuffer()), original)
+
+        const currentInput = { invoiceNumber: 'LEGACY/2526/000010', issuedAt: rendererCutover }
+        const currentKey = 'invoices/2025/LEGACY-2526-000010.pdf'
+        const current = {
+          ...event.invoice,
+          ...currentInput,
+          templateVersion: 'v2',
+          taxReviewStatus: 'reviewed',
+          paymentMethod: 'cash',
+          paymentTenders: [
+            { method: 'cash', amountPaise: 20000 },
+            { method: 'upi', amountPaise: 30000 },
+          ],
+        }
+        assert.equal((await post(download, currentInput)).status, 404)
+        assert.equal(await files.head(currentKey), null)
+        if (!legacyResendEnabled) {
+          assert.equal((await post(render, current)).status, 503)
+          assert.equal(await files.head(currentKey), null)
+          return
+        }
+
+        assert.equal((await post(render, { ...current, templateVersion: 'v1' })).status, 409)
+        assert.equal((await post(render, { ...current, taxReviewStatus: null })).status, 409)
+        assert.equal(
+          (await post(render, { ...current, issuedAt: '2025-12-31T18:29:59.999Z' })).status,
+          409,
+        )
+        assert.equal(
+          (
+            await post(render, {
+              ...current,
+              paymentTenders: [current.paymentTenders[0], { method: 'upi', amountPaise: 30001 }],
+            })
+          ).status,
+          400,
+        )
+        assert.equal(await files.head(currentKey), null)
+
+        const responses = await Promise.all([
+          post(render, current),
+          post(render, { ...current, notes: 'Concurrent copy' }),
+        ])
+        assert.deepEqual(
+          responses.map((response) => response.status),
+          [200, 200],
+        )
+        const results = await Promise.all(responses.map((response) => response.json()))
+        assert.deepEqual(results.map((result) => result.reused).sort(), [false, true])
+        assert.equal(results[0].pdfObjectKey, currentKey)
+        assert.deepEqual(results[1], { ...results[0], reused: results[1].reused })
+        const pdf = Buffer.from(results[0].pdfBase64, 'base64')
+        assert.equal(pdf.subarray(0, 5).toString(), '%PDF-')
+        assert.deepEqual(Buffer.from(await (await post(download, currentInput)).arrayBuffer()), pdf)
+        assert.deepEqual(
+          (await files.list({ prefix: 'invoices/' })).objects.map(({ key }) => key),
+          [originalKey, currentKey],
+        )
+        assert.equal((await files.list({ prefix: 'records/' })).objects.length, 0)
+        assert.equal((await files.list({ prefix: 'pdf-cache/' })).objects.length, 0)
+        assert.deepEqual(await db.prepare('SELECT count(*) AS total FROM issued_invoice').first(), {
+          total: 0,
+        })
+        assert.deepEqual(
+          await db.prepare('SELECT count(*) AS total FROM invoice_delivery').first(),
+          {
+            total: 0,
+          },
+        )
+
+        const oversizedInput = { ...originalInput, invoiceNumber: 'LEGACY/2526/000011' }
+        const oversizedKey = 'invoices/2025/LEGACY-2526-000011.pdf'
+        const oversizedPdf = Buffer.alloc(2 * 1024 * 1024 + 1, 0x5b)
+        const seeded = await files.put(oversizedKey, oversizedPdf)
+        assert.equal((await post(render, { ...existing, ...oversizedInput })).status, 413)
+        assert.equal((await files.head(oversizedKey)).etag, seeded.etag)
+        const oversizedDownload = await post(download, oversizedInput)
+        assert.equal(oversizedDownload.status, 200)
+        assert.deepEqual(Buffer.from(await oversizedDownload.arrayBuffer()), oversizedPdf)
+      },
+    )
 
     assert.equal((await send(event, Date.now(), false)).status, 401)
     assert.equal((await send(event, Date.now() - 600_000)).status, 401)

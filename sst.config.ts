@@ -54,10 +54,34 @@ export default $config({
   },
 
   async run() {
-    const { readRehearsalConfig, rehearsalAblyKey, rehearsalDatabaseUrl, rehearsalQStashOrigin } =
-      await import('./scripts/release/rehearsal-config')
+    const {
+      INVOICE_PRODUCTION_ORIGIN,
+      INVOICE_STAGING_ORIGIN,
+      readRehearsalConfig,
+      rehearsalAblyKey,
+      rehearsalDatabaseUrl,
+      rehearsalQStashOrigin,
+    } = await import('./scripts/release/rehearsal-config')
     const isProd = $app.stage === 'production'
     const rehearsal = readRehearsalConfig($app.stage, process.env)
+    const invoicePdfServiceUrl =
+      rehearsal?.invoicingOrigin ?? process.env.INVOICING_SERVICE_URL?.trim()
+    const invoicePdfWorkerOrigin = rehearsal ? INVOICE_STAGING_ORIGIN : INVOICE_PRODUCTION_ORIGIN
+    const invoicePdfUsesAccess =
+      (isProd || rehearsal !== undefined) &&
+      (invoicePdfServiceUrl === invoicePdfWorkerOrigin ||
+        invoicePdfServiceUrl === `${invoicePdfWorkerOrigin}/`)
+    if (isProd && invoicePdfServiceUrl && !invoicePdfUsesAccess) {
+      const host = URL.parse(invoicePdfServiceUrl)?.hostname
+      if (
+        host === new URL(INVOICE_STAGING_ORIGIN).hostname ||
+        host === new URL(INVOICE_PRODUCTION_ORIGIN).hostname
+      ) {
+        throw new Error(
+          `Set INVOICING_SERVICE_URL to ${INVOICE_PRODUCTION_ORIGIN} for the production Worker.`,
+        )
+      }
+    }
     const qstashUrl = process.env.QSTASH_URL?.trim()
     const invoiceRosterUrl = rehearsal?.invoiceRosterOrigin
       ? `${rehearsal.invoiceRosterOrigin}/internal/v1/staff-roster`
@@ -234,7 +258,7 @@ export default $config({
             QSTASH_URL: qstashUrl ? rehearsalQStashOrigin(qstashUrl) : undefined,
             R2_BUCKET_NAME: process.env.R2_BUCKET_NAME,
             R2_ENDPOINT: process.env.R2_ENDPOINT,
-            INVOICING_SERVICE_URL: process.env.INVOICING_SERVICE_URL,
+            INVOICING_SERVICE_URL: invoicePdfServiceUrl,
           })),
     }
 
@@ -296,6 +320,10 @@ export default $config({
         // customer site — must be set here so the build gets the right value.
         NEXT_PUBLIC_APP_URL: rehearsal?.admin.origin ?? 'https://admin.theroyalglow.in',
         BETTER_AUTH_URL: rehearsal?.admin.origin ?? 'https://admin.theroyalglow.in',
+        ...(invoicePdfUsesAccess && {
+          INVOICE_PDF_ACCESS_CLIENT_ID: stageSecret('InvoicePdfAccessClientId').value,
+          INVOICE_PDF_ACCESS_CLIENT_SECRET: stageSecret('InvoicePdfAccessClientSecret').value,
+        }),
         ...(invoiceRosterUrl &&
           invoiceRosterSource && {
             INVOICE_ROSTER_URL: invoiceRosterUrl,

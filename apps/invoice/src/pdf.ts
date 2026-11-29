@@ -3,21 +3,23 @@ import devanagari from '@fontsource/noto-sans-devanagari/files/noto-sans-devanag
 import kannada from '@fontsource/noto-sans-kannada/files/noto-sans-kannada-kannada-400-normal.woff2'
 import telugu from '@fontsource/noto-sans-telugu/files/noto-sans-telugu-telugu-400-normal.woff2'
 import { formatDateIN, formatINR, formatSplitPayment } from '@rgss/business'
-import type { InvoicePdfPayload } from '@rgss/types'
+import { type InvoicePdfPayload, invoicePdfResultSchema } from '@rgss/types'
 import { html } from 'hono/html'
 import { render } from 'takumi-pdf'
+import { z } from 'zod'
 import logo from '../../web/public/icons/icon-192.png'
 import { type InvoiceRecord, pdfKey } from './contracts'
-import { deliverInvoice, type InvoiceDelivery } from './delivery'
+import { deliverInvoice, type InvoiceDelivery, MAX_PDF_BYTES } from './delivery'
 import type { InvoiceEnv } from './env'
 import { loadSnapshot } from './snapshot'
-import { renderPdfcnInvoice } from './template/pdfcn-invoice'
+import { type PdfcnInvoice, renderPdfcnInvoice } from './template/pdfcn-invoice'
 
 const fonts = [
   { name: 'Noto Kannada', data: kannada },
   { name: 'Noto Telugu', data: telugu },
   { name: 'Noto Devanagari', data: devanagari },
 ]
+const renderCutover = z.iso.datetime()
 
 function document(invoice: InvoicePdfPayload) {
   const totals = invoice.totals
@@ -65,6 +67,29 @@ function document(invoice: InvoicePdfPayload) {
   `
 }
 
+async function renderDocument(source: PdfcnInvoice, legacy = false) {
+  const isPdfcn = legacy || source.templateVersion === 'takumi-v2'
+  // Hono brands escaped markup as a boxed string. Takumi parses primitive HTML strings.
+  const markup = String(await (isPdfcn ? renderPdfcnInvoice(source, legacy) : document(source)))
+  return render(markup, {
+    size: 'a4',
+    fonts,
+    images: [{ src: 'rgss-logo.png', data: new Uint8Array(logo) }],
+    ...(isPdfcn
+      ? {
+          fontFamilies: ['Geist', ...fonts.map(({ name }) => name)],
+          margin: { top: 38, right: 44, bottom: 'auto' as const, left: 44 },
+          footer: String(
+            await html`<div style="margin:0 44px;padding-top:8px;border-top:1px solid #dacbbd;color:#624c3f;font-size:10px;display:flex;justify-content:space-between">
+              <span>${source.invoiceNumber}</span>
+              <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+            </div>`,
+          ),
+        }
+      : {}),
+  })
+}
+
 export class InvoicePdf extends DurableObject<InvoiceEnv> {
   #pending: Promise<void> | undefined
 
@@ -82,31 +107,50 @@ export class InvoicePdf extends DurableObject<InvoiceEnv> {
     }
   }
 
+  async renderLegacy(key: string, invoice: InvoicePdfPayload): Promise<Response> {
+    let pdf = await this.env.FILES.get(key)
+    let bytes: Uint8Array | undefined
+    if (!pdf) {
+      const cutoff = renderCutover.safeParse(this.env.INVOICE_PDF_RENDER_FROM)
+      if (!cutoff.success || Date.parse(cutoff.data) > Date.now()) {
+        return new Response(null, { status: 503 })
+      }
+      if (
+        invoice.templateVersion !== 'v2' ||
+        !invoice.taxReviewStatus ||
+        Date.parse(invoice.issuedAt) < Date.parse(cutoff.data)
+      ) {
+        return new Response(null, { status: 409 })
+      }
+
+      const rendered = await renderDocument(invoice, true)
+      if (rendered.byteLength > MAX_PDF_BYTES) return new Response(null, { status: 413 })
+      const created = await this.env.FILES.put(key, rendered, {
+        onlyIf: { etagDoesNotMatch: '*' },
+        httpMetadata: { contentType: 'application/pdf' },
+      })
+      if (created) bytes = rendered
+      else pdf = await this.env.FILES.get(key)
+    }
+
+    const reused = bytes === undefined
+    if (pdf && pdf.size > MAX_PDF_BYTES) return new Response(null, { status: 413 })
+    if (reused && pdf) bytes = new Uint8Array(await pdf.arrayBuffer())
+    if (!bytes) return new Response(null, { status: 503 })
+    const result = invoicePdfResultSchema.safeParse({
+      invoiceNumber: invoice.invoiceNumber,
+      pdfObjectKey: key,
+      pdfBase64: bytes.toBase64(),
+      reused,
+    })
+    return result.success ? Response.json(result.data) : new Response(null, { status: 503 })
+  }
+
   async #create(invoice: InvoiceRecord): Promise<void> {
     const key = pdfKey(invoice)
     if (await this.env.FILES.head(key)) return
     const snapshot = await loadSnapshot(this.env.FILES, invoice)
-    const source = snapshot.invoice
-    const isPdfcn = source.templateVersion === 'takumi-v2'
-    // Hono brands escaped markup as a boxed string. Takumi parses primitive HTML strings.
-    const markup = String(await (isPdfcn ? renderPdfcnInvoice(source) : document(source)))
-    const bytes = await render(markup, {
-      size: 'a4',
-      fonts,
-      images: [{ src: 'rgss-logo.png', data: new Uint8Array(logo) }],
-      ...(isPdfcn
-        ? {
-            fontFamilies: ['Geist', ...fonts.map(({ name }) => name)],
-            margin: { top: 38, right: 44, bottom: 'auto' as const, left: 44 },
-            footer: String(
-              await html`<div style="margin:0 44px;padding-top:8px;border-top:1px solid #dacbbd;color:#624c3f;font-size:10px;display:flex;justify-content:space-between">
-              <span>${source.invoiceNumber}</span>
-              <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-            </div>`,
-            ),
-          }
-        : {}),
-    })
+    const bytes = await renderDocument(snapshot.invoice)
     await this.env.FILES.put(key, bytes, {
       onlyIf: { etagDoesNotMatch: '*' },
       httpMetadata: { contentType: 'application/pdf' },

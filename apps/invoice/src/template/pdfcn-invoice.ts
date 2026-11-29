@@ -1,16 +1,18 @@
 // Adapted from pdfcn's Takumi Invoice Classic, Table and Divider. See PDFCN-LICENSE.md.
 import { formatDateIN, formatINR, formatSplitPayment } from '@rgss/business'
-import type { invoiceIssueSnapshotSchema } from '@rgss/types'
+import type { InvoicePdfPayload, invoiceIssueSnapshotSchema } from '@rgss/types'
 import { html } from 'hono/html'
 import type { z } from 'zod'
 
-type IssuedInvoice = z.output<typeof invoiceIssueSnapshotSchema>['invoice']
+export type PdfcnInvoice = InvoicePdfPayload &
+  Pick<z.output<typeof invoiceIssueSnapshotSchema>['invoice'], 'paymentStatus' | 'offer'>
 
 const paymentLabels = { cash: 'Cash', upi: 'UPI', card: 'Card', online: 'Online' }
 
-export function renderPdfcnInvoice(invoice: IssuedInvoice) {
+export function renderPdfcnInvoice(invoice: PdfcnInvoice, legacy = false) {
   const { seller, customer, items, totals } = invoice
   const isSession = invoice.invoiceType === 'membership_session'
+  const legacySellerSac = legacy && seller.sacCode && !items.some((item) => item.sacCode)
   const title = isSession
     ? 'Membership session'
     : invoice.taxReviewStatus === 'reviewed' && seller.gstin
@@ -34,8 +36,14 @@ export function renderPdfcnInvoice(invoice: IssuedInvoice) {
     return html`
       <div class="table-row ${index % 2 === 1 ? 'striped' : ''}">
         <div class="service wrap">
-          <p class="item-name">${item.name}</p>
-          ${item.gemsCovered ? html`<p class="subtle">Covered by gems</p>` : ''}
+          <p class="item-name">${item.name}</p>${
+            legacy && item.staffName ? html`<p class="subtle">${item.staffName}</p>` : ''
+          }
+          ${item.gemsCovered ? html`<p class="subtle">Covered by gems</p>` : ''}${
+            legacy && item.discountPaise
+              ? html`<p class="subtle">Discount ${formatINR(item.discountPaise)}</p>`
+              : ''
+          }
           ${taxFacts.length ? html`<p class="subtle item-tax">${taxFacts.join(' · ')}</p>` : ''}
         </div>
         <p class="qty">${item.quantity}</p>
@@ -102,7 +110,9 @@ export function renderPdfcnInvoice(invoice: IssuedInvoice) {
         <p class="label">ISSUED BY</p>
         <p class="party-name">${seller.legalName ?? seller.name}</p>
         ${seller.addressLines.map((line) => html`<p>${line}</p>`)}
-        ${seller.gstin ? html`<p>GSTIN ${seller.gstin}</p>` : ''}
+        ${seller.gstin ? html`<p>GSTIN ${seller.gstin}</p>` : ''}${
+          legacySellerSac ? html`<p>SAC ${seller.sacCode}</p>` : ''
+        }
         ${seller.email ? html`<p>${seller.email}</p>` : ''}
         ${seller.phone ? html`<p>${seller.phone}</p>` : ''}
       </div>
@@ -129,7 +139,15 @@ export function renderPdfcnInvoice(invoice: IssuedInvoice) {
         ${summary.map(([label, amount]) => html`<div class="summary-row"><span>${label}</span><span>${formatINR(amount || 0)}</span></div>`)}
         <div class="summary-row total"><span>Total</span><span>${formatINR(totals.totalPaise)}</span></div>
       </div>
-      ${invoice.offer ? html`<p class="notes wrap">Offer applied: ${invoice.offer.name}</p>` : ''}
+      ${invoice.offer ? html`<p class="notes wrap">Offer applied: ${invoice.offer.name}</p>` : ''}${
+        legacy && isSession
+          ? html`<p class="notes wrap">The price and tax for this session were charged on the membership purchase invoice. Nothing is due.</p>`
+          : ''
+      }${
+        legacy && (invoice.gemsEarned || invoice.gemsRedeemed)
+          ? html`<p class="notes wrap">Gems earned: ${invoice.gemsEarned} · Gems redeemed: ${invoice.gemsRedeemed}</p>`
+          : ''
+      }
       ${invoice.notes ? html`<p class="notes wrap">${invoice.notes}</p>` : ''}
     </div>
   `

@@ -146,3 +146,22 @@ test('accepts only the verified production database name and ID for production',
     'INVOICE_PRODUCTION_D1_ID',
   )
 })
+
+test('includes a legacy PDF render cutoff only for the selected environment', () => {
+  const cutoff = '2026-11-29T12:00:00.000Z'
+  const settings = {
+    ...values,
+    ...productionValues,
+    INVOICE_STAGING_PDF_RENDER_FROM: cutoff,
+    INVOICE_PDF_HMAC_SECRET: 'fixture-secret-never-include-in-config',
+  }
+  expect(stagingConfig(template, settings).vars.INVOICE_PDF_RENDER_FROM).toBe(cutoff)
+  expect(stagingConfig(template, settings).vars).not.toHaveProperty('INVOICE_PDF_HMAC_SECRET')
+  expect(productionConfig(template, settings).vars).not.toHaveProperty('INVOICE_PDF_RENDER_FROM')
+  expect(
+    productionConfig(template, { ...settings, INVOICE_PRODUCTION_PDF_RENDER_FROM: cutoff }).vars,
+  ).toHaveProperty('INVOICE_PDF_RENDER_FROM', cutoff)
+  expect(() =>
+    stagingConfig(template, { ...settings, INVOICE_STAGING_PDF_RENDER_FROM: '2026-11-29' }),
+  ).toThrow('INVOICE_STAGING_PDF_RENDER_FROM')
+})
