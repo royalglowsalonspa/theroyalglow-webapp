@@ -626,6 +626,21 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       { invoice_id: 'invoice-email', state: 'queued', attempts: 0, provider_id: null },
     ])
 
+    const { snapshot_hash: emailSnapshotHash } = await db
+      .prepare('SELECT snapshot_hash FROM issued_invoice WHERE id = ?')
+      .bind(eligible.invoiceId)
+      .first()
+    const emailPdfKey = `pdf-cache/${eligible.invoiceId}/${emailSnapshotHash}.pdf`
+    await files.put(emailPdfKey, '%PDF-1.7\ntruncated fixture')
+    await sweep()
+    assert.equal(attempts.length, 0)
+    assert.deepEqual(
+      await db.prepare('SELECT state, failure, request_hash FROM invoice_delivery').first(),
+      { state: 'retry', failure: 'attachment_unavailable', request_hash: null },
+    )
+    await files.delete(emailPdfKey)
+    await db.prepare('UPDATE invoice_delivery SET due_at = 0').run()
+
     await sweep()
     assert.equal((await delivery()).results[0].state, 'retry')
     await db.prepare('UPDATE invoice_delivery SET due_at = 0').run()
@@ -639,7 +654,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       {
         invoice_id: 'invoice-email',
         state: 'accepted',
-        attempts: 2,
+        attempts: 3,
         provider_id: 'fixture-provider-id',
       },
     ])
@@ -4217,6 +4232,40 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.deepEqual(Buffer.from(await (await copiedFiles.get(key)).arrayBuffer()), bytes)
       }
       assert.deepEqual((await copiedFiles.list({ prefix: 'pdf-cache/' })).objects, [])
+    })
+
+    await t.test('a rejection after a PDF-only retry stays eligible for resend', async () => {
+      const id = 'email-after-pdf-retry'
+      const invoiceNumber = 'TEST/2627/PDF-RETRY'
+      assert.equal(
+        (
+          await send({
+            ...eligible,
+            eventId: id,
+            invoiceId: id,
+            invoice: { ...eligible.invoice, invoiceNumber },
+          })
+        ).status,
+        201,
+      )
+      await db
+        .prepare(`UPDATE invoice_delivery SET attempts = 1, state = 'retry',
+          failure = 'attachment_unavailable' WHERE invoice_id = ?`)
+        .bind(id)
+        .run()
+      const subject = `Royal Glow invoice ${invoiceNumber}`
+      providerResponses.set(subject, new Response(null, { status: 422 }))
+      await sweep()
+      assert.deepEqual(
+        await db
+          .prepare('SELECT state, failure FROM invoice_delivery WHERE invoice_id = ?')
+          .bind(id)
+          .first(),
+        { state: 'failed', failure: 'provider_rejected' },
+      )
+      assert.equal(attempts.filter((attempt) => attempt.body.subject === subject).length, 1)
+      const page = await call(`/portal/invoices/${id}/email`, { headers: owner })
+      assert.match(await page.text(), /Queue invoice email/)
     })
 
     await t.test(

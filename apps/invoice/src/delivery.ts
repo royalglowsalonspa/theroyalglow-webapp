@@ -1,3 +1,4 @@
+import { hasCompleteInvoicePdf } from '@rgss/business'
 import type { invoiceIssueEventSchema } from '@rgss/types'
 import type { output } from 'zod'
 import { type InvoiceRecord, pdfKey, snapshotHash } from './contracts'
@@ -121,13 +122,14 @@ export async function deliverInvoice(
     await ensurePdf()
     const pdf = await env.FILES.get(pdfKey(invoice))
     if (!pdf || pdf.size > MAX_PDF_BYTES) throw new Error('Invoice attachment unavailable')
-    const content = new Uint8Array(await pdf.arrayBuffer()).toBase64()
+    const bytes = new Uint8Array(await pdf.arrayBuffer())
+    if (!hasCompleteInvoicePdf(bytes)) throw new Error('Invoice attachment is incomplete')
     body = JSON.stringify({
       from: provider.from,
       to: [address],
       subject: `Royal Glow invoice ${snapshot.invoice.invoiceNumber}`,
       text: 'Thank you for visiting Royal Glow. Your invoice PDF is attached.',
-      attachments: [{ filename: `invoice-${invoice.id}.pdf`, content }],
+      attachments: [{ filename: `invoice-${invoice.id}.pdf`, content: bytes.toBase64() }],
       ...(callbackTag ? { tags: [{ name: INVOICE_CALLBACK_TAG_NAME, value: callbackTag }] } : {}),
     })
   } catch {
@@ -196,7 +198,7 @@ export async function deliverInvoice(
     }
     if (result.status === 409 || (result.status < 500 && result.status !== 429)) {
       await finish(
-        result.status === 409 || attempt.attempts > 1 ? 'uncertain' : 'failed',
+        result.status === 409 || attempt.request_hash ? 'uncertain' : 'failed',
         'provider_rejected',
       )
     } else {

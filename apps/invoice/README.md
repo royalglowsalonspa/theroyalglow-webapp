@@ -318,6 +318,8 @@ An issued service event can include `delivery: { "mode": "automatic", "completed
 
 The scheduled sweep runs every five minutes. Actual sending is off until `INVOICE_EMAIL_ENABLED=true`, `RESEND_API_KEY`, and `RESEND_FROM_EMAIL` are configured. Each attempt requires a private PDF attachment. The queue pins a hash of the provider request, caps attempts, and stops automatic retries 12 hours after the first claim so they stay inside Resend's documented 24-hour idempotency window. `accepted` means Resend returned a provider ID. `uncertain` requires reconciliation before a manual resend. [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys).
 
+An incomplete cached PDF produces `attachment_unavailable` before the provider call. After verifying that the immutable snapshot is available, clear the affected `pdf-cache/` object so the next eligible attempt can regenerate it.
+
 #### Rehearse a single-branch email cutover
 
 After confirming the isolated Worker, signed publisher, and Resend callbacks, deploy the ownership-aware checkout and legacy invoice job before the planned cutoff. Use `REHEARSAL_INVOICE_AUTOMATIC_EMAIL_BRANCH_ID` and `REHEARSAL_INVOICE_AUTOMATIC_EMAIL_START_AT` in the SST rehearsal deploy environment. The production equivalents omit the `REHEARSAL_` prefix and stay unset until the rehearsal and legacy delivery review pass. Set both a single branch ID and an explicit UTC timestamp.
