@@ -10,6 +10,8 @@ export interface InvoiceEnv {
   BILLING_SOURCE: string
   BILLING_EVENT_SECRET?: string
   INVOICE_ROSTER_SECRET?: string
+  INVOICE_PDF_HMAC_SECRET?: string
+  INVOICE_PDF_RENDER_FROM?: string
   ACCESS_TEAM?: string
   ACCESS_AUDIENCE?: string
   ACCESS_DEVELOPER_EMAIL?: string

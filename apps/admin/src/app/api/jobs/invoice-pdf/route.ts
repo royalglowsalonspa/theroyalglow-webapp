@@ -7,23 +7,21 @@
  * Scope        : API — Background Jobs
  *
  * Description  : QStash-triggered job (enqueued at booking completion) that
- *                renders the GST invoice PDF via the standalone Cloud Run
- *                invoicing service over HMAC-signed HTTP, stores the resulting
- *                URL on the invoice, and emails the customer their invoice with
- *                the PDF attached. Durable + retryable so completion never
- *                blocks on rendering.
+ *                renders the GST invoice PDF via the configured invoicing
+ *                service over HMAC-signed HTTP, stores the resulting URL on
+ *                the invoice, and emails the customer their invoice with the
+ *                PDF attached. Completion does not block on rendering.
  *
  * Responsibilities :
  * - Verify the QStash signature (401 on failure)
  * - Load the invoice + items + seller/customer via getInvoiceForPdf
  * - Build + validate the InvoicePdfPayload (render contract)
  * - Call the render service (HMAC-signed) and persist the PDF URL
- * - Email the invoice WITH the PDF attached (WITHOUT it on any service error)
+ * - Email the invoice with the PDF attached when available
  *
  * Features / Functionality :
- * - Graceful degradation: no-attachment email when the service is unconfigured
- *   or errors, so the customer always receives their invoice
- * - 200 on handled outcomes (no retry storm); 500 only on unexpected errors
+ * - Cloudflare delivery requires the attachment and retries if it is unavailable.
+ * - Existing Node and unconfigured origins allow an email without the PDF.
  *
  * Tech Stack   : Next.js 16 (Route Handler)
  * Layer        : API (Thin Orchestrator)
@@ -45,28 +43,28 @@ import {
   invoiceFileStem,
   invoicePdfObjectKey,
   sharedRatePercentLabel,
-  signRequest,
 } from '@rgss/business'
 import { getInvoiceForPdf, setInvoicePdfUrl } from '@rgss/db/queries'
 import { createLogger } from '@rgss/logger'
 import { invoicePdfPayloadSchema, invoicePdfResultSchema } from '@rgss/types'
 import { env } from '@/env'
-import { invoicePdfDownloadPath } from '@/lib/invoices/pdf-access'
+import {
+  invoicePdfDownloadPath,
+  isInvoiceWorkerHost,
+  requestInvoicePdf,
+} from '@/lib/invoices/pdf-access'
 import { buildPdfPayload, getInvoiceSeller, type LoadedInvoice } from '@/lib/invoices/pdf-payload'
 import { verifyQStashSignature } from '@/lib/jobs/verify'
 import { sendEmail } from '@/lib/notifications/providers/email'
 
 // QStash-triggered invoice-pdf job. Route shape (NOT withErrorHandler): read raw
 // body → verify QStash signature (401 on fail) → load + render + email → 200.
-// A thrown/unexpected error returns 500 so QStash retries with backoff; handled
-// outcomes (missing invoice, unconfigured/erroring service) return 200 to avoid
-// a retry storm — the customer still gets their invoice via the no-attachment
-// fallback email.
+// A thrown error returns 500 so QStash retries with backoff.
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-// Wall-clock budget for the render service call and the PDF byte fetch.
+// Wall-clock budget for a legacy public PDF byte fetch.
 const SERVICE_TIMEOUT_MS = 10_000
 
 const logger = createLogger({
@@ -106,7 +104,6 @@ export const POST = async (req: Request) => {
         invoiceId,
         issues: parsedPayload.error.flatten(),
       })
-      // Data problem — a retry will not fix it. Still email the invoice (no PDF).
       const sent = await sendInvoiceEmail(loaded)
       return Response.json({ success: true, attached: false, reason: 'invalid-payload', sent })
     }
@@ -115,33 +112,22 @@ export const POST = async (req: Request) => {
     const serviceUrl = env.INVOICING_SERVICE_URL
     const secret = env.INVOICE_PDF_HMAC_SECRET
 
-    // Service unconfigured → fallback no-attachment email (Property: customer
-    // always receives their invoice).
     if (!serviceUrl || !secret) {
-      logger.info('invoice-pdf job: render service not configured; sending no-attachment email', {
+      logger.info('invoice-pdf job: render service not configured', {
         invoiceId,
       })
       const sent = await sendInvoiceEmail(loaded)
       return Response.json({ success: true, attached: false, reason: 'service-unconfigured', sent })
     }
 
-    // Call the render service (HMAC-signed over `${timestamp}.${body}`).
-    const requestBody = JSON.stringify(renderPayload)
-    const timestamp = Date.now()
-    const signature = await signRequest({ secret, body: requestBody, timestamp })
-
     let renderResponse: Response
     try {
-      renderResponse = await fetch(`${serviceUrl}/v1/invoices`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-rgss-timestamp': String(timestamp),
-          'x-rgss-signature': signature,
-        },
-        body: requestBody,
-        signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS),
-      })
+      renderResponse = await requestInvoicePdf(
+        serviceUrl,
+        secret,
+        '/v1/invoices',
+        JSON.stringify(renderPayload),
+      )
     } catch (serviceError) {
       logger.error('invoice-pdf job: render service call failed', {
         invoiceId,
@@ -192,7 +178,7 @@ export const POST = async (req: Request) => {
         [{ filename: `${invoiceFileStem(result.invoiceNumber)}.pdf`, content: base64 }]
       : undefined
     if (!attachments) {
-      logger.warn('invoice-pdf job: could not resolve PDF bytes; sending no-attachment email', {
+      logger.warn('invoice-pdf job: could not resolve PDF bytes', {
         invoiceId,
       })
     }
@@ -205,7 +191,6 @@ export const POST = async (req: Request) => {
       sent,
     })
   } catch (error) {
-    // Unexpected failure (e.g. DB/signing error) → 500 so QStash retries.
     logger.error('[job:invoice-pdf]', {
       error: error instanceof Error ? error.message : String(error),
     })
@@ -221,9 +206,7 @@ function parseBody(bodyText: string): Payload {
   }
 }
 
-// Send the invoice email (same content the complete route built inline), with
-// the PDF attached when provided. Skipped when the customer has no email
-// (mirrors the complete route's guard). Best-effort: sendEmail never throws.
+// Send the invoice email if Admin owns delivery and the customer has an address.
 async function sendInvoiceEmail(
   loaded: LoadedInvoice,
   attachments?: { filename: string; content: string }[],
@@ -236,6 +219,13 @@ async function sendInvoiceEmail(
       invoiceId: inv.id,
     })
     return false
+  }
+
+  if (
+    !attachments?.length &&
+    isInvoiceWorkerHost(URL.parse(env.INVOICING_SERVICE_URL ?? '')?.hostname)
+  ) {
+    throw new Error('Invoice PDF unavailable for Cloudflare email delivery')
   }
 
   const seller = getInvoiceSeller(loaded)
@@ -277,8 +267,7 @@ async function sendInvoiceEmail(
   })
 }
 
-// Fetch the stored PDF and base64-encode it for email attachment. Returns null
-// on any failure (the caller then sends the email without an attachment).
+// Fetch the stored PDF and base64-encode it for email attachment.
 async function fetchPdfBase64(url: string): Promise<string | null> {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(SERVICE_TIMEOUT_MS) })

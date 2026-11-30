@@ -52,11 +52,22 @@ describe('isolated rehearsal settings', () => {
     ['REHEARSAL_CMS_ORIGIN', 'https://cms.theroyalglow.in'],
     ['REHEARSAL_CMS_ORIGIN', invoiceStagingOrigin],
     ['REHEARSAL_INVOICING_ORIGIN', 'http://invoice.staging.example.com'],
-    ['REHEARSAL_INVOICING_ORIGIN', invoiceStagingOrigin],
+    ['REHEARSAL_INVOICING_ORIGIN', 'https://invoice.theroyalglow.in'],
+    ['REHEARSAL_INVOICING_ORIGIN', `${invoiceStagingOrigin}/v1/invoices`],
+    ['REHEARSAL_INVOICING_ORIGIN', `${invoiceStagingOrigin}:8443`],
     ['REHEARSAL_R2_PUBLIC_ORIGIN', invoiceStagingOrigin],
     ['REHEARSAL_R2_PUBLIC_ORIGIN', 'https://media.staging.example.com/?token=fixture'],
   ])('rejects an invalid or production value for %s', (name, value) => {
     expect(() => readRehearsalConfig(stage, { ...inputs, [name]: value })).toThrow(name)
+  })
+
+  it('accepts the exact Cloudflare staging renderer origin for rehearsal', () => {
+    expect(
+      readRehearsalConfig(stage, {
+        ...inputs,
+        REHEARSAL_INVOICING_ORIGIN: `${invoiceStagingOrigin}/`,
+      }),
+    ).toMatchObject({ invoicingOrigin: invoiceStagingOrigin })
   })
 
   it('accepts standalone HTTPS origins for the invoice publishers', () => {
@@ -109,6 +120,7 @@ describe('isolated rehearsal settings', () => {
 it('uses independent rehearsal settings and preserves production domains and secrets', async () => {
   for (const [name, value] of Object.entries(inputs)) vi.stubEnv(name, value)
   vi.stubEnv('DATABASE_URL_UNPOOLED', 'postgresql://production.invalid/db')
+  vi.stubEnv('REHEARSAL_INVOICING_ORIGIN', invoiceStagingOrigin)
   vi.stubEnv('INVOICE_ROSTER_URL', 'https://invoice.theroyalglow.in/internal/v1/staff-roster')
   vi.stubEnv('INVOICE_ROSTER_SOURCE', 'production')
   vi.stubEnv('REHEARSAL_INVOICE_ROSTER_ORIGIN', `${invoiceStagingOrigin}/`)
@@ -177,7 +189,9 @@ it('uses independent rehearsal settings and preserves production domains and sec
       DATABASE_URL_UNPOOLED: `postgresql://fixture@${neonHost}/test`,
       ABLY_PRIVATE_KEY: 'staging-app.fixture:synthetic',
       QSTASH_URL: inputs.REHEARSAL_QSTASH_URL,
-      INVOICING_SERVICE_URL: inputs.REHEARSAL_INVOICING_ORIGIN,
+      INVOICING_SERVICE_URL: invoiceStagingOrigin,
+      INVOICE_PDF_ACCESS_CLIENT_ID: 'synthetic',
+      INVOICE_PDF_ACCESS_CLIENT_SECRET: 'synthetic',
       INVOICE_ROSTER_URL: `${invoiceStagingOrigin}/internal/v1/staff-roster`,
       INVOICE_ROSTER_SOURCE: 'staging',
       INVOICE_ROSTER_SECRET: 'synthetic',
@@ -191,10 +205,13 @@ it('uses independent rehearsal settings and preserves production domains and sec
     },
   })
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
+  expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID')
   expect(secrets).toContain('RehearsalInvoiceRosterSecret')
+  expect(secrets).toContain('RehearsalInvoicePdfAccessClientId')
+  expect(secrets).toContain('RehearsalInvoicePdfAccessClientSecret')
   expect(secrets).toContain('RehearsalInvoiceEventsSecret')
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientId')
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientSecret')
@@ -203,6 +220,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
   secrets.clear()
   vi.stubGlobal('$app', { stage: 'production' })
   vi.stubEnv('QSTASH_URL', 'https://qstash-us-east-1.upstash.io')
+  vi.stubEnv('INVOICING_SERVICE_URL', 'https://invoice.theroyalglow.in')
   await sstConfig.run?.()
   expect(dns).toHaveBeenCalledOnce()
   expect(secrets).toContain('DatabaseUrl')
@@ -221,6 +239,9 @@ it('uses independent rehearsal settings and preserves production domains and sec
       BETTER_AUTH_URL: 'https://admin.theroyalglow.in',
       QSTASH_URL: 'https://qstash-us-east-1.upstash.io',
       INVOICE_ROSTER_URL: 'https://invoice.theroyalglow.in/internal/v1/staff-roster',
+      INVOICING_SERVICE_URL: 'https://invoice.theroyalglow.in',
+      INVOICE_PDF_ACCESS_CLIENT_ID: 'synthetic',
+      INVOICE_PDF_ACCESS_CLIENT_SECRET: 'synthetic',
       INVOICE_ROSTER_SOURCE: 'production',
       INVOICE_ROSTER_SECRET: 'synthetic',
       INVOICE_EVENTS_URL: 'https://invoice.theroyalglow.in/internal/v1/invoice-events',
@@ -231,8 +252,11 @@ it('uses independent rehearsal settings and preserves production domains and sec
     },
   })
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
+  expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_SECRET')
   expect(secrets).toContain('InvoiceRosterSecret')
+  expect(secrets).toContain('InvoicePdfAccessClientId')
+  expect(secrets).toContain('InvoicePdfAccessClientSecret')
   expect(secrets).toContain('InvoiceEventsSecret')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID')
 
@@ -247,6 +271,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect([...secrets].filter((name) => /^Invoice(?:Roster|Events)/.test(name))).toEqual([])
 
   vi.stubGlobal('$app', { stage: 'production' })
+  vi.stubEnv('INVOICING_SERVICE_URL', 'https://renderer.example.test')
   vi.stubEnv('INVOICE_ROSTER_URL', undefined)
   vi.stubEnv('INVOICE_ROSTER_SOURCE', undefined)
   vi.stubEnv('INVOICE_EVENTS_URL', undefined)
@@ -257,6 +282,16 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(secrets).not.toContain('InvoiceRosterSecret')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')
   expect(secrets).not.toContain('InvoiceEventsSecret')
+  expect(sites.get('Admin')).toHaveProperty(
+    'environment.INVOICING_SERVICE_URL',
+    'https://renderer.example.test',
+  )
+  expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
+  expect(secrets).not.toContain('InvoicePdfAccessClientSecret')
+
+  vi.stubEnv('INVOICING_SERVICE_URL', invoiceStagingOrigin)
+  await expect(sstConfig.run?.()).rejects.toThrow('INVOICING_SERVICE_URL')
+  vi.stubEnv('INVOICING_SERVICE_URL', undefined)
 
   dns.mockClear()
   sites.clear()
