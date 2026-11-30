@@ -6,6 +6,10 @@ export function invoicePdfDownloadPath(invoiceId: string): string {
   return `/api/billing/${encodeURIComponent(invoiceId)}/pdf`
 }
 
+export function isInvoiceWorkerHost(hostname?: string): boolean {
+  return hostname === 'invoice.theroyalglow.in' || hostname === 'invoice-staging.theroyalglow.in'
+}
+
 export async function requestInvoicePdf(
   serviceUrl: string,
   secret: string,
@@ -13,14 +17,12 @@ export async function requestInvoicePdf(
   body: string,
 ): Promise<Response> {
   const renderer = URL.parse(serviceUrl)
-  const workerHost =
-    renderer?.hostname === 'invoice.theroyalglow.in' ||
-    renderer?.hostname === 'invoice-staging.theroyalglow.in'
+  const workerHost = isInvoiceWorkerHost(renderer?.hostname)
   const clientId = env.INVOICE_PDF_ACCESS_CLIENT_ID
   const clientSecret = env.INVOICE_PDF_ACCESS_CLIENT_SECRET
   const validWorkerUrl =
     workerHost &&
-    renderer.protocol === 'https:' &&
+    renderer?.protocol === 'https:' &&
     !renderer.port &&
     (serviceUrl === renderer.origin || serviceUrl === `${renderer.origin}/`)
   if (

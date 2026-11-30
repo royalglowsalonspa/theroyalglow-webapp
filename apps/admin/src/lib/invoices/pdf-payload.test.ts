@@ -459,21 +459,34 @@ describe('invoice PDF delivery', () => {
   })
 
   it.each([
-    ['https://invoice.theroyalglow.in', undefined, undefined, false],
-    ['https://invoice.theroyalglow.in', 'fixture-access-id', undefined, false],
-    ['https://invoice-render.test', 'fixture-access-id', 'fixture-access-secret', false],
+    ['https://invoice.theroyalglow.in', undefined, undefined, false, 500],
+    ['https://invoice.theroyalglow.in', 'fixture-access-id', undefined, false, 500],
+    ['https://invoice-render.test', 'fixture-access-id', 'fixture-access-secret', false, 200],
     [
       'https://invoice.theroyalglow.in.attacker.test',
       'fixture-access-id',
       'fixture-access-secret',
       false,
+      200,
     ],
-    ['https://invoice.theroyalglow.in/other', 'fixture-access-id', 'fixture-access-secret', false],
-    ['https://invoice.theroyalglow.in:8443', 'fixture-access-id', 'fixture-access-secret', false],
-    ['https://invoice.theroyalglow.in', 'fixture-access-id', 'fixture-access-secret', true],
+    [
+      'https://invoice.theroyalglow.in/other',
+      'fixture-access-id',
+      'fixture-access-secret',
+      false,
+      500,
+    ],
+    [
+      'https://invoice.theroyalglow.in:8443',
+      'fixture-access-id',
+      'fixture-access-secret',
+      false,
+      500,
+    ],
+    ['https://invoice.theroyalglow.in', 'fixture-access-id', 'fixture-access-secret', true, 500],
   ])(
     'does not send a render request with invalid Access configuration for %s',
-    async (url, id, secret, shortSigningKey) => {
+    async (url, id, secret, shortSigningKey, status) => {
       const invoice = loaded()
       invoiceMocks.service.INVOICING_SERVICE_URL = url
       invoiceMocks.service.INVOICE_PDF_HMAC_SECRET = shortSigningKey
@@ -493,9 +506,63 @@ describe('invoice PDF delivery', () => {
         }),
       )
 
-      expect(await response.json()).toMatchObject({ success: true, sent: true, attached: false })
+      expect(response.status).toBe(status)
       expect(fetcher).not.toHaveBeenCalled()
-      expect(invoiceMocks.send.mock.calls[0]?.[0]).not.toHaveProperty('attachments')
+      if (status === 500) {
+        expect(invoiceMocks.send).not.toHaveBeenCalled()
+      } else {
+        expect(await response.json()).toMatchObject({ success: true, sent: true, attached: false })
+        expect(invoiceMocks.send.mock.calls[0]?.[0]).not.toHaveProperty('attachments')
+      }
+    },
+  )
+
+  it.each([409, 503])(
+    'waits for the Cloudflare PDF before sending an email after renderer status %i',
+    async (status) => {
+      const invoice = loaded()
+      invoiceMocks.service.INVOICING_SERVICE_URL = 'https://invoice-staging.theroyalglow.in'
+      invoiceMocks.service.INVOICE_PDF_HMAC_SECRET = 'fixture-worker-renderer-secret-32'
+      invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_ID = 'fixture-access-id'
+      invoiceMocks.service.INVOICE_PDF_ACCESS_CLIENT_SECRET = 'fixture-access-secret'
+      invoiceMocks.getInvoiceForPdf.mockResolvedValue(invoice)
+      vi.stubEnv('RESEND_API_KEY', 'test-email-key')
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(new Response(null, { status }))
+          .mockResolvedValueOnce(
+            Response.json({
+              invoiceNumber: invoice.invoice.invoiceNumber,
+              pdfObjectKey: 'invoices/2026/RS-2627-000042.pdf',
+              pdfBase64: 'cGRm',
+            }),
+          ),
+      )
+      const attempt = () =>
+        invoicePdfPOST(
+          new Request('https://admin.test/api/jobs/invoice-pdf', {
+            method: 'POST',
+            body: JSON.stringify({ invoiceId: invoice.invoice.id }),
+          }),
+        )
+
+      expect((await attempt()).status).toBe(500)
+      expect(invoiceMocks.send).not.toHaveBeenCalled()
+      expect(invoiceMocks.setInvoicePdfUrl).not.toHaveBeenCalled()
+
+      expect(await (await attempt()).json()).toMatchObject({
+        success: true,
+        sent: true,
+        attached: true,
+      })
+      expect(invoiceMocks.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          to: invoice.customer.email,
+          attachments: [{ filename: 'RS-2627-000042.pdf', content: 'cGRm' }],
+        }),
+      )
     },
   )
 

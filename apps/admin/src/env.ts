@@ -60,10 +60,8 @@ export const env = createEnv({
     // enqueue helper (lib/jobs/enqueue.ts) both publish with this. Required so
     // the admin runtime can register and enqueue jobs (mirrors apps/web).
     QSTASH_TOKEN: z.string().min(1),
-    // Invoice PDF render service (Worker or Node, apps/invoice). Optional so the
-    // app builds/runs without it — the relocated invoice-pdf job degrades
-    // gracefully to a no-attachment email when either of these is unset
-    // (mirrors apps/web/src/env.ts).
+    // Invoice PDF render service (Worker or Node, apps/invoice). The Worker
+    // requires a PDF before Admin sends email. Legacy delivery allows fallback.
     INVOICING_SERVICE_URL: z.string().url().optional(),
     INVOICE_PDF_HMAC_SECRET: z.string().min(1).optional(),
     INVOICE_PDF_ACCESS_CLIENT_ID: z.string().trim().min(1).optional(),

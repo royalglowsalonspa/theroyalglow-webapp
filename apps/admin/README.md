@@ -119,7 +119,7 @@ also covers guarded job and notification settings.
 | Rate limiting | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Per-user distributed API throttling |
 | QStash | `QSTASH_TOKEN`, `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | Publishing, schedule registration, and signed job delivery |
 | Internal job fallback | Optional `INTERNAL_JOB_TOKEN` | Checked only when both QStash signing keys are not available |
-| Invoice PDFs | Optional `INVOICING_SERVICE_URL`, `INVOICE_PDF_HMAC_SECRET` | Signed calls to the PDF service. Absent configuration permits email without the attachment. |
+| Invoice PDFs | Optional `INVOICING_SERVICE_URL`, `INVOICE_PDF_HMAC_SECRET` | Signed calls to the PDF service. Admin-owned email requires the attachment when using the Cloudflare Worker. Absent configuration permits email without the attachment. |
 | Email | `RESEND_API_KEY`, optional `RESEND_FROM_EMAIL` | Transactional notifications from admin-owned jobs |
 | Web push delivery | `VAPID_PRIVATE_KEY`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, optional `VAPID_SUBJECT` | Server notification provider configuration; public website owns browser subscription UX |
 | Observability | Optional `NEXT_PUBLIC_ADMIN_SENTRY_DSN`, `BETTER_STACK_HEARTBEAT_*` | Separate admin Sentry project and per-job heartbeat URLs |
