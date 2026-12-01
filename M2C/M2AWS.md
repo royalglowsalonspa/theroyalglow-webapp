@@ -517,7 +517,13 @@ The CloudFront distributions, ACM certificates, and real domains are live.
       tags (6 CAA records total). **Any future subdomain on a new CA needs its
       identifier added here.**
 - [ ] Google OAuth redirect URIs for both origins — sign-in is broken until then
-- [ ] CloudWatch retention + Lambda error alarm
+- [ ] CloudWatch retention + Lambda error alarm — declared in `sst.config.ts`
+      (production only): `rgss-{web,admin}-server-errors`,
+      `rgss-{web,admin}-server-throttles` and
+      `rgss-{web,admin}-isr-revalidation-backlog`, all notifying SNS topic
+      `rgss-production-alarms`. Tick after a deploy shows all six `OK`, the
+      `ALARM_EMAIL` subscription is confirmed, and a forced alarm
+      (`aws cloudwatch set-alarm-state --state-value ALARM`) reaches the inbox.
 - [x] ~~7-day Render window~~ — void, Render web + admin were already suspended
 
 **One month after go-live (early September 2026)**
