@@ -65,6 +65,8 @@ Legacy `theroyalglow.in/admin/*` paths 301-redirect to the subdomain with the `/
 
 ### DNS & Routing Summary
 
+> **Adding a subdomain?** Check that its certificate authority is allowed by the zone's CAA records before the provider first issues a certificate. Otherwise the certificate fails at its next renewal. See the allowlist and checklist in [deployment.md](./deployment.md#certificate-authorities-caa).
+
 ```
 theroyalglow.in (root domain)
 ├─ /                    (homepage + Book Now dialog; ?book=1 auto-opens dialog)
