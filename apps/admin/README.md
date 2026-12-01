@@ -110,7 +110,7 @@ also covers guarded job and notification settings.
 
 | Group | Variables | Behavior |
 | --- | --- | --- |
-| Shared database | `DATABASE_URL`, `DATABASE_URL_UNPOOLED` | Pooled application connection and direct connection; use the same environment's branch as web |
+| Shared database | `DATABASE_URL` | Pooled application connection; use the same environment's branch as web. Migrations use their own direct connection (`DATABASE_URL_UNPOOLED` in `packages/db` and `migrate.yml`), not the admin runtime |
 | Better Auth | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` | Shared signing secret, but admin-specific auth origin |
 | Google OAuth | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Shared provider setup and public client identifier |
 | Admin origin | `NEXT_PUBLIC_APP_URL`, optional `NEXT_PUBLIC_WEB_ORIGIN` | Admin URLs/job destinations and the unauthenticated redirect target |

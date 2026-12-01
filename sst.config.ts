@@ -347,13 +347,9 @@ export default $config({
             INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: deliveryBranch,
             INVOICE_AUTOMATIC_EMAIL_START_AT: deliveryStart,
           }),
-        // apps/admin/src/env.ts requires both; on Neon these are the pooled and
-        // direct hosts respectively.
-        DATABASE_URL_UNPOOLED: rehearsal
-          ? databaseUrl.value.apply((value) =>
-              rehearsalDatabaseUrl(value, rehearsal.neonHost, true),
-            )
-          : (process.env.DATABASE_URL_UNPOOLED ?? databaseUrl.value),
+        // No DATABASE_URL_UNPOOLED: the admin runtime only uses the pooled
+        // DATABASE_URL. The direct connection is for migrations and DDL, which
+        // run from migrate.yml with their own per-branch secrets (#202).
         // Email + web push belong here too, NOT only on web. This app owns the
         // whole /api/jobs/* surface (reminders, birthday mail, membership
         // alerts, daily/weekly reports) and lib/notifications/dispatch.ts.

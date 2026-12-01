@@ -186,7 +186,6 @@ it('uses independent rehearsal settings and preserves production domains and sec
       BETTER_AUTH_URL: 'https://admin.staging.example.com',
       COOKIE_DOMAIN: '.staging.example.com',
       NEXT_PUBLIC_WEB_ORIGIN: 'https://web.staging.example.com',
-      DATABASE_URL_UNPOOLED: `postgresql://fixture@${neonHost}/test`,
       ABLY_PRIVATE_KEY: 'staging-app.fixture:synthetic',
       QSTASH_URL: inputs.REHEARSAL_QSTASH_URL,
       INVOICING_SERVICE_URL: invoiceStagingOrigin,
@@ -204,6 +203,8 @@ it('uses independent rehearsal settings and preserves production domains and sec
       INVOICE_AUTOMATIC_EMAIL_START_AT: '2026-11-30T18:30:00Z',
     },
   })
+  // The admin runtime uses the pooled URL only; a CI direct URL never reaches it (#202).
+  expect(sites.get('Admin')).not.toHaveProperty('environment.DATABASE_URL_UNPOOLED')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')

@@ -64,7 +64,7 @@ Required browser values currently cover the customer origin, Google client ID, A
 
 Required server values currently cover:
 
-- `DATABASE_URL` and `DATABASE_URL_UNPOOLED`
+- `DATABASE_URL`. The admin runtime has no direct connection: nothing in it runs DDL or session-level locks, so `DATABASE_URL_UNPOOLED` is not part of its validator or its SST environment (#202).
 - Better Auth and Google OAuth
 - Ably
 - Upstash Redis
@@ -109,7 +109,7 @@ from GitHub variables for the production web media settings.
 | Variable | Used by | Contract |
 | --- | --- | --- |
 | `DATABASE_URL` | web, admin, CMS | Application connection for the selected Neon branch. |
-| `DATABASE_URL_UNPOOLED` | admin, migration workflows | Direct connection. Mandatory for migration/DDL workflows; never substitute pgBouncer. |
+| `DATABASE_URL_UNPOOLED` | migration workflows, `packages/db` CLI | Direct connection. Mandatory for migration/DDL workflows (`migrate.yml` uses the per-branch `DATABASE_URL_UNPOOLED_{DEV,TEST,PPRD,PROD}` secrets); never substitute pgBouncer. Not an app runtime variable. |
 
 Use distinct values for `dev`, `test`, `pprd`, and `prod`. Migration order remains `dev → test → pprd → prod`.
 
