@@ -29,7 +29,7 @@
  * Notes        :
  * - A passthrough to Better Auth, after settling the edge headers: Better
  *   Auth keys its rate limit on the viewer address, so an address the edge
- *   didn't vouch for is removed first (#189, #191).
+ *   didn't vouch for is removed first (issues 189 and 191).
  * - The admin app exposes this route locally so the browser never makes a
  *   cross-origin auth call between subdomains.
  ************************************************************/
