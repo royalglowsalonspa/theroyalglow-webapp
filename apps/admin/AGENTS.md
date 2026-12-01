@@ -52,8 +52,11 @@ For the contributor overview, configuration, and route map, read [README.md](REA
   and authorization remain separate checks.
 - Record successful admin mutations through `src/lib/api/audit.ts` where the
   existing feature records an audit trail. Audit failure is best-effort.
-  Client IP is intentionally null: forwarded headers are not trusted identity
-  under the current CloudFront/Lambda topology.
+  The audit IP is the viewer IP CloudFront verified with the edge secret
+  (`trustedClientIp` in `@rgss/business`), null for a request without it; never
+  a forwarded header. Better Auth reads the same verified header for its
+  Redis-backed rate limits, and `/get-session` is exempt because the middleware's
+  own session checks all arrive from the Lambda's address.
 - Payload CMS owns service, category and offer authoring. Admin catalogue reads
   remain; retired writes return 410 and `/services` redirects to CMS. Do not
   reintroduce writes to those catalogue tables from the admin UI or API. The one

@@ -117,6 +117,8 @@ Use distinct values for `dev`, `test`, `pprd`, and `prod`. Migration order remai
 
 `BETTER_AUTH_SECRET` must be byte-identical between web and admin in the same environment so the `.theroyalglow.in` session cookie validates across both apps. Each app uses its own public origin in `BETTER_AUTH_URL`.
 
+`RGSS_EDGE_SECRET` is not set by hand. `sst.config.ts` derives it from `BETTER_AUTH_SECRET` with HMAC-SHA256 and gives it both to each app's Lambda and to its CloudFront viewer-request function. That function overwrites `x-rgss-client-ip` with the viewer's address and adds the secret as `x-rgss-edge`. The apps trust the address only when the secret matches, because the Lambda function URLs are also reachable directly. Public API rate limits, Better Auth's Redis-backed rate limits (keyed by the same header) and the admin audit IP all use it. Without it, as in local development, every caller is `unknown`. Rotating `BETTER_AUTH_SECRET` rotates it at the next deploy.
+
 ### Invoice PDF integration
 
 | Variable | Web/admin callers | Cloud Run service |

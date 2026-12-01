@@ -10,20 +10,20 @@
  *                endpoints. Backed by @upstash/ratelimit + @upstash/redis when
  *                Upstash is configured, with a transparent fall back to the
  *                original in-memory per-instance sliding window when it is not
- *                (local dev / CI / Upstash outage). The current SST topology
- *                has no trusted viewer-IP header, so public callers share a
- *                conservative anonymous key instead of trusting spoofable
- *                forwarding headers.
+ *                (local dev / CI / Upstash outage). Public callers are keyed by
+ *                the viewer IP CloudFront verified; spoofable forwarding
+ *                headers are never read.
  *
  * Responsibilities :
  * - Enforce a per-key sliding window and throw 429 when the budget is exceeded
  * - Use Upstash (shared across AWS Lambda instances) when credentials exist
  * - Degrade gracefully to an in-memory window when Upstash is absent or errors
- * - Return the conservative `unknown` identity until trusted edge injection exists
+ * - Key public endpoints per verified client, unverified callers together
  *
  * Features / Functionality :
  * - enforceRateLimit(key, options) — async; throws 429 when limit exceeded
- * - getClientIp() — returns `unknown`; forwarded headers are not trusted
+ * - enforceClientRateLimit(scope, req) — per-client budget for public routes
+ * - getClientIp() — the CloudFront-verified viewer IP, else `unknown`
  * - Configurable limit and window duration (same options as before)
  *
  * Tech Stack   : TypeScript, @upstash/ratelimit, @upstash/redis
@@ -49,6 +49,7 @@
  *   fully open.
  ************************************************************/
 
+import { rateLimitSubject, trustedClientIp } from '@rgss/business'
 import { AppError, ERROR_CODES } from '@rgss/errors'
 import { createLogger } from '@rgss/logger'
 import { Ratelimit } from '@upstash/ratelimit'
@@ -174,19 +175,33 @@ function getLimiter(limit: number, windowSeconds: number): Ratelimit | null {
   return limiter
 }
 
-// Client IP is deliberately unavailable in the current SST topology. CloudFront
-// appends to viewer-supplied X-Forwarded-For, so neither that header nor
-// X-Real-IP is a trusted identity. Until CloudFront overwrites a dedicated
-// header and direct Lambda-origin bypass is blocked, callers share the
-// conservative `unknown` bucket and Meta CAPI omits the address.
-export function getClientIp(_req: Request): string {
-  return 'unknown'
+// The viewer IP CloudFront verified (see @rgss/business security/client-ip).
+// CloudFront overwrites a dedicated address header together with an edge
+// secret; X-Forwarded-For and X-Real-IP stay untrusted. A request without the
+// secret (one that skipped CloudFront, or any request in local development)
+// reads as `unknown` and shares the conservative anonymous bucket.
+export function getClientIp(req: Request): string {
+  return trustedClientIp(req.headers, process.env.RGSS_EDGE_SECRET) ?? 'unknown'
+}
+
+// Each verified client gets its own budget. Lead and contact submissions are
+// rare for a person, so ten a minute is generous and still stops a flood.
+const PER_CLIENT_LIMIT = 10
+
+/**
+ * Limits a public endpoint per verified client (an IPv6 client per /64).
+ * Unverified callers share one bucket at the default 5 a minute.
+ */
+export async function enforceClientRateLimit(scope: string, req: Request): Promise<void> {
+  const ip = getClientIp(req)
+  if (ip === 'unknown') return enforceRateLimit(`${scope}:unknown`)
+  return enforceRateLimit(`${scope}:${rateLimitSubject(ip)}`, { limit: PER_CLIENT_LIMIT })
 }
 
 // Throws AppError(RATE_LIMITED, 429) when the caller exceeds the window budget.
-// `key` identifies the caller scope. Public endpoints currently use a shared
-// anonymous suffix (for example `leads:unknown`) until trusted edge identity is
-// configured. Authenticated call sites should prefer a verified user ID. Uses Upstash
+// `key` identifies the caller scope. Public endpoints go through
+// enforceClientRateLimit, which keys by verified client. Authenticated call
+// sites should prefer a verified user ID. Uses Upstash
 // when configured (shared across instances) and falls back to the in-memory
 // window otherwise — or if the Upstash call fails.
 export async function enforceRateLimit(key: string, options: RateLimitOptions = {}): Promise<void> {
