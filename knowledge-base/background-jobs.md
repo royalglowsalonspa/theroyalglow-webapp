@@ -749,5 +749,8 @@ belong in the stage's secret store.
 | `BETTER_STACK_HEARTBEAT_MISSING_MANAGER` | `BetterStackHeartbeatMissingManager` |
 | `BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE` | `BetterStackHeartbeatSettlementClose` |
 | `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN` | `BetterStackHeartbeatStaffOverrun` |
+| `SLACK_WEBHOOK_URL` | `SlackWebhookUrl` (optional; unset skips Slack, reports still email) |
+
+When a daily or weekly report reaches nobody (no branch Owner or Manager, no Developer, no Slack), the job still succeeds but logs a warning instead of "sent".
 
 `DAILY_REPORT_EMAIL_RECIPIENTS` is retired: report recipients come from branch roles (each branch's Owner and Manager; the Developer for the summary). See [environment-variables.md](./environment-variables.md).
