@@ -271,10 +271,37 @@ coverage and settlement snapshots only move to a newer observation. Issued
 invoices, register facts, line facts, archives, reviews, approvals, exports and
 receipts never change (the single allowed change: `has_split_payment` 0 → 1).
 
-### SM-11 Bank line match (D1) — new
+### SM-11 Bank line match (D1 0037) — built
 
 `unmatched` → `matched` (to a deposit, a supplier payment or a refund payout) →
 `unmatched` (unmatch, with a reason). One active match per line and per target.
+
+- A line's state is its active row in `invoice_statement_match`; rows are never
+  edited except to end them once (`unmatched_by`, `_at`, `unmatch_reason`), and
+  never deleted. A line can be matched again after an unmatch.
+- Targets come from the view `invoice_statement_match_target`: active cash
+  deposits (credits, dated by `credited_on`), non-cash supplier payments and
+  refunds paid back by bank (debits). The trigger accepts a match only by the
+  branch Owner or Manager, to a target of the line's branch with the same
+  direction and amount, dated on or before the line.
+- A matched deposit or supplier payment can't be voided. The month lock applies
+  by the line's posting month, to matching and unmatching alike.
+- Suggestions are computed on read (same branch, direction, amount, date on or
+  before; the deposit with the line's reference and date first); nothing is
+  matched without a person confirming it. Rejected: a derived "possible match"
+  join treated as a match.
+
+### FD-5 detail: cash refunds in the cash close (D1 0037) — built
+
+- View `invoice_cash_refund_day`: refunds paid out in cash, by the invoice's
+  branch and the payout date.
+- A count's `refunds_paise` must be at least that day's total; an approval needs
+  the same, so a refund paid after the count sends the day back to be counted.
+- A cash payout on a day whose latest count is approved must already fit inside
+  that count's refunds; otherwise the day is counted again first.
+- Rejected: strict equality (refunds paid before the portal had requests for
+  them exist), and refusing every payout on an approved day (it would block
+  refunds a count already includes).
 
 ### SM-12 Journal entry (D1) — new
 
@@ -299,7 +326,7 @@ anyone with access to the record may comment, the CA included.
   notes); gems already spent are not clawed back, and are taken back if they
   come back unspent (SM-15).
 - **FD-5** A refund is paid out in the original tender unless the Owner records
-  otherwise; cash payouts feed the day's cash close.
+  otherwise; cash payouts feed the day's cash close (detail under SM-11 above).
 - **FD-6** Books are derived from documents at read time first (no second copy
   of the truth); a stored journal only for manual entries.
 - **FD-7** Late documents never bounce: a closed month stays closed and lists

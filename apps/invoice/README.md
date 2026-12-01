@@ -72,6 +72,8 @@ Every lifecycle in D1 is an explicit machine, listed in [`src/state-machines.ts`
 - **Credit-note request to Admin** (`invoice_credit_note_command.state`): `queued → sending → issued | refused | retry | failed`, `retry → sending`, `failed → queued` (the Owner asks again). The pinned body never changes; `issued` and `refused` are final. An issued credit note must match its pending request (invoice, branch, amount, reason) and never changes.
 - **Cash day** (view `invoice_cash_day_state`: `counted`, `approved`, `deposited`, `deposit_superseded`; no row means open): revisions are consecutive and fixed; only the latest revision can be approved, with a note for a variance; deposit evidence needs that approval and its amount, and is voided at most once.
 - **Supplier bill** (view `invoice_supplier_bill_state`: `unpaid`, `partly_paid`, `paid`, `voided`): a payment needs an open bill and a date on or after it, and fits the balance; a bill is voided only with no active payment; voids are one-way.
+- **Bank statement line** (D1 `0037`; its active row in `invoice_statement_match`, no row means unmatched): `unmatched → matched` by the branch Owner or Manager, to an active record of the branch with the line's direction and amount, dated on or before it; `matched → unmatched` once per match, with a reason. One active match per line and per record; a matched deposit or supplier payment can't be voided; matches are never edited or deleted, and a closed month locks them both ways.
+- **Cash refunds in the cash close** (D1 `0037`, view `invoice_cash_refund_day`): a count names at least the refunds the portal paid out in cash that day, an approval needs the same, and a cash payout on a day whose latest count is approved must already be inside it.
 - **Forward only**: the access roster revision, and the collection, coverage and settlement snapshots.
 - **Never changed or deleted**: issued invoices, register and line-tax facts (a register fact may only gain its split-payment flag), originals, month close drafts, reviews and downloads, exports (including the credit-note register's, `invoice_report_export`), provider receipts, send reviews, statement imports and lines, access history, cash counts and approvals.
 
@@ -285,7 +287,9 @@ Apply `0019_cash_deposit_evidence.sql` and `0020_cash_deposit_corrections.sql` w
 
 A branch owner can void a mistaken link with a reason. The original reference, amount, revision, and recorder remain visible with the correction reason, owner, and time. Voiding releases the reference. An owner can record a replacement against an eligible approved close. Retrying the voided link's original submission keeps it voided.
 
-Include `invoice_cash_close_draft`, `invoice_cash_close_approval`, and `invoice_cash_deposit_evidence` together in D1 backup and restore rehearsals. This workflow records a manually verified statement entry. Partial or combined deposits and automated payout matching remain open.
+Include `invoice_cash_close_draft`, `invoice_cash_close_approval`, and `invoice_cash_deposit_evidence` together in D1 backup and restore rehearsals. This workflow records a manually verified statement entry. Partial or combined deposits remain open.
+
+Refunds paid back in cash from the portal belong in the day's count (D1 migration `0037_cash_refunds_and_bank_matches.sql`). The page shows the day's cash refunds and fills them in under cash refunds. A count can name more than the portal recorded, for a refund paid back before the portal had a request for it, but never less: the save and the approval both refuse a count below the day's portal cash refunds. A refund paid back in cash on a day whose latest count is already approved must already be inside that count; otherwise count the day again first, and the refund form says so. Bank refunds don't touch the drawer.
 
 ### Review daily cash closes by month
 
@@ -308,7 +312,9 @@ branch-1,2025-12-15,DEPOSIT-101,credit,250000
 
 Use the assigned branch ID on every row, a posted date, the bank or provider reference, `credit` or `debit`, and positive whole paise. Omit account numbers from the label. Keep each file to one account and one branch. Migration `0023_statement_imports.sql` stores the normalized rows and import receipt. Reimporting the same rows for the same account reopens the previous receipt. Conflicting references reject the entire import.
 
-The importer suggests a cash-close match when branch, date, amount and reference agree. Staff verify the receiving account before recording or correcting the link in cash close. Native bank mappings, settlement fees, combined payouts and matching individual electronic receipts need account-specific fixtures.
+Each imported line can be matched to the record it shows (D1 migration `0037`): a credit to a cash deposit linked in cash close, a debit to a supplier payment made by UPI, card or bank transfer, or to a refund paid back by bank. A line lists the active records of its branch with its direction and amount, dated on or before it, up to five; the deposit with the line's own reference, date and amount comes first, marked **Suggested**. Owners and Managers match and unmatch; the CA sees the matches. A match is a record someone confirms, never a guess the page makes. Unmatching needs a reason, and every match and unmatch stays in the history. While a line is matched, the deposit or payment it names can't be voided: the cash-close and supplier-bill pages show the match instead of the void form. A closed month refuses both matching and unmatching its lines until it is reopened.
+
+Staff verify the receiving account before matching. Native bank mappings, settlement fees, combined payouts and individual electronic receipts need account-specific fixtures.
 
 ### Review refund requests
 

@@ -151,7 +151,7 @@ Legend: [x] done and tested · [~] in progress · [ ] not started.
 
 ## Phase 5b: cash and bank reconciliation
 
-- [~] Bank line match (SM-11, D1 0037): table `invoice_statement_match`, view
+- [x] Bank line match (SM-11, D1 0037): table `invoice_statement_match`, view
   `invoice_statement_match_target` (active deposits as credits; non-cash
   supplier payments and refunds paid back by bank as debits), triggers for fit
   (branch, direction, amount, dated on or before the line, Owner or Manager),
@@ -160,16 +160,15 @@ Legend: [x] done and tested · [~] in progress · [ ] not started.
   suggestions (the deposit with the line's reference, date and amount first),
   match and unmatch forms for staff only, CA read-only. The bill page and the
   cash-close page show the match instead of the void form. Machine test and
-  runtime scenario written and passing, except the last two runtime
-  assertions (the bill and cash-close pages showing the match), whose run was
-  interrupted. Left: README, design.md and this file's final state.
-- [~] Cash refunds in the cash close (FD-5, D1 0037): view
+  runtime scenario pass (Worker suites 56/56 on 01/12/2026); README and
+  design.md updated.
+- [x] Cash refunds in the cash close (FD-5, D1 0037): view
   `invoice_cash_refund_day`; a count names at least the day's refunds paid out
   in cash from the portal, an approval needs the same, and a cash payout on a
   day whose latest count is approved must already be counted. The cash-close
   page shows the day's cash refunds and prefills them; the save and approve
-  routes explain a refusal. Machine test and runtime scenario pass. Left:
-  README and design.md.
+  routes explain a refusal, and the refund form warns. Machine test and
+  runtime scenario pass; README and design.md updated.
 
 ## Phase 6: books (SM-12)
 
