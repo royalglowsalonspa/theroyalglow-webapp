@@ -40,11 +40,15 @@ import { normalizeWebPushEndpoint } from '@rgss/types'
 // validation when they are absent. Reading `process.env` directly behind a
 // truthy guard lets the app build and run with no provider keys configured.
 //
-// `web-push` is an optional, lazily imported dependency — it need not be
-// installed until the keys are provisioned, so a missing module simply yields a
-// benign no-op. This helper NEVER throws to its caller: a per-send failure is
-// caught, counted as `failed`, and (when the subscription is gone) reported via
-// the optional `onGone` callback so the caller can prune it.
+// `web-push` is a declared admin dependency, loaded on the first send so pages
+// that never push don't load it. It used to be imported through a non-literal
+// specifier as an "optional" module and was never installed, so the bundler
+// left it out and every push failed silently (#193). The literal specifier
+// below lets the bundler include it in the server function; when VAPID keys are
+// configured and the module still can't load, that is an error, not a no-op.
+// This helper NEVER throws to its caller: a per-send failure is caught, counted
+// as `failed`, and (when the subscription is gone) reported via the optional
+// `onGone` callback so the caller can prune it.
 
 const logger = createLogger({
   service: 'admin:notifications:webpush',
@@ -70,8 +74,8 @@ export type WebPushResult = {
   failed: number
 }
 
-// Minimal slice of the optional `web-push` module surface we rely on. Modeled
-// locally so this file compiles without the package (or its types) installed.
+// The slice of the `web-push` module surface we rely on. Modeled locally because
+// web-push 4 ships no type declarations; resolveWebPush checks it at runtime.
 type PushSubscriptionShape = {
   endpoint: string
   keys: { p256dh: string; auth: string }
@@ -107,6 +111,13 @@ function resolveWebPush(mod: unknown): WebPushModule | null {
   return null
 }
 
+// Load web-push once it is needed. A load failure (a broken install or bundle)
+// resolves to null so delivery degrades to "failed" instead of throwing.
+async function loadWebPush(): Promise<WebPushModule | null> {
+  const mod: unknown = await import('web-push').catch(() => null)
+  return resolveWebPush(mod)
+}
+
 // A 404/410 from the push service means the subscription is permanently gone
 // (the browser dropped it) and the caller should deactivate it.
 function isGoneError(error: unknown): boolean {
@@ -139,12 +150,12 @@ export async function sendWebPush(
   }
 
   try {
-    // Lazy, catchable import keeps `web-push` an optional dependency. Use a
-    // non-literal specifier so the type checker does not require it installed.
-    const mod: unknown = await import('web-push' as string).catch(() => null)
-    const webpush = resolveWebPush(mod)
+    const webpush = await loadWebPush()
     if (!webpush) {
-      logger.debug('web-push module unavailable; cannot deliver push')
+      // Keys are configured, so push is expected to work: say so loudly.
+      logger.error('web-push module unavailable; push not delivered', {
+        subscriptions: subscriptions.length,
+      })
       return { sent: 0, failed: subscriptions.length }
     }
 
