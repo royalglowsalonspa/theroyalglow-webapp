@@ -71,9 +71,11 @@ Run these from the **repository root**, using the existing workspace install:
   legacy `account.issuer` column or the obsolete issuer-based identity index.
 - Use `withErrorHandler`, `apiSuccess`, and typed errors for application APIs.
   Better Auth, health, and revalidation endpoints deliberately use their own contracts.
-- Await `enforceRateLimit`. The current deployment has no trustworthy viewer-IP
-  header: `getClientIp` deliberately returns `unknown`. Do not trust forwarded
-  headers without matching edge/origin security changes.
+- Await `enforceRateLimit`. `getClientIp` returns the viewer address CloudFront
+  vouches for: its viewer-request function overwrites `x-rgss-viewer-ip` and an
+  edge token that the app checks against `EDGE_VIEWER_TOKEN`
+  (`packages/business/src/auth/viewer-address.ts`). Without both, the caller
+  is `unknown`. Never read `X-Forwarded-For` or `X-Real-IP`; viewers can set them.
 - CORS uses exact origins where needed, not wildcard credentialed access.
 
 ## Booking and external integrations

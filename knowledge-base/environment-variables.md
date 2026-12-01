@@ -64,7 +64,7 @@ Required browser values currently cover the customer origin, Google client ID, A
 
 Required server values currently cover:
 
-- `DATABASE_URL` and `DATABASE_URL_UNPOOLED`
+- `DATABASE_URL`. The admin runtime has no direct connection: nothing in it runs DDL or session-level locks, so `DATABASE_URL_UNPOOLED` is not part of its validator or its SST environment (#202).
 - Better Auth and Google OAuth
 - Ably
 - Upstash Redis
@@ -109,13 +109,15 @@ from GitHub variables for the production web media settings.
 | Variable | Used by | Contract |
 | --- | --- | --- |
 | `DATABASE_URL` | web, admin, CMS | Application connection for the selected Neon branch. |
-| `DATABASE_URL_UNPOOLED` | admin, migration workflows | Direct connection. Mandatory for migration/DDL workflows; never substitute pgBouncer. |
+| `DATABASE_URL_UNPOOLED` | migration workflows, `packages/db` CLI | Direct connection. Mandatory for migration/DDL workflows (`migrate.yml` uses the per-branch `DATABASE_URL_UNPOOLED_{DEV,TEST,PPRD,PROD}` secrets); never substitute pgBouncer. Not an app runtime variable. |
 
 Use distinct values for `dev`, `test`, `pprd`, and `prod`. Migration order remains `dev → test → pprd → prod`.
 
 ### Better Auth
 
 `BETTER_AUTH_SECRET` must be byte-identical between web and admin in the same environment so the `.theroyalglow.in` session cookie validates across both apps. Each app uses its own public origin in `BETTER_AUTH_URL`.
+
+`EDGE_VIEWER_TOKEN` (web and admin) is not set by hand. `sst.config.ts` derives it as the hex HMAC-SHA256 of the stage's `BetterAuthSecret` with the label `rgss/edge-viewer/v1`, passes it to both Lambdas, and writes the same value into each CloudFront viewer-request function, which sends it with the viewer's address on every request (#191). Rotating `BetterAuthSecret` rotates it with the next deploy. Without it (local dev) every anonymous caller is `unknown`.
 
 ### Invoice PDF integration
 

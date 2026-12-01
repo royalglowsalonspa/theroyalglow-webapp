@@ -168,6 +168,27 @@ export default $config({
     // Both apps share one signing secret for the stage's cookie domain.
     const betterAuthSecret = stageSecret('BetterAuthSecret')
 
+    // ── Trusted viewer address (#191) ────────────────────────────────────
+    // CloudFront's viewer-request function overwrites two headers on every
+    // request: the viewer's address as CloudFront saw it, and a token derived
+    // from the auth secret. Overwriting, not appending, means a viewer can't
+    // supply either. The apps trust the address only with the token, so a
+    // request sent straight to a Lambda origin can't choose its own rate-limit
+    // bucket; it shares `unknown`. See packages/business/src/auth/viewer-address.ts.
+    const { createHmac } = await import('node:crypto')
+    const { EDGE_TOKEN_HEADER, EDGE_TOKEN_LABEL, VIEWER_ADDRESS_HEADER } = await import(
+      './packages/business/src/auth/viewer-address'
+    )
+    const edgeViewerToken = $output(betterAuthSecret.value).apply((secret) =>
+      createHmac('sha256', secret).update(EDGE_TOKEN_LABEL).digest('hex'),
+    )
+    const edge = {
+      viewerRequest: {
+        injection: $interpolate`event.request.headers['${VIEWER_ADDRESS_HEADER}'] = { value: event.viewer.ip };
+event.request.headers['${EDGE_TOKEN_HEADER}'] = { value: '${edgeViewerToken}' };`,
+      },
+    }
+
     const googleClientId = stageSecret('GoogleOauthClientId')
     const googleClientSecret = stageSecret('GoogleOauthClientSecret')
     const ablyPrivateKey = stageSecret('AblyPrivateKey')
@@ -212,6 +233,7 @@ export default $config({
       APP_ENV: isProd ? 'prod' : $app.stage,
       DATABASE_URL: pooledDatabaseUrl,
       BETTER_AUTH_SECRET: betterAuthSecret.value,
+      EDGE_VIEWER_TOKEN: edgeViewerToken,
       GOOGLE_OAUTH_CLIENT_ID: googleClientId.value,
       GOOGLE_OAUTH_CLIENT_SECRET: googleClientSecret.value,
       ABLY_PRIVATE_KEY: rehearsal
@@ -265,6 +287,7 @@ export default $config({
     // ── Customer site — theroyalglow.in ───────────────────────────────────
     const web = new sst.aws.Nextjs('Web', {
       path: 'apps/web',
+      edge,
       ...(dns && {
         domain: {
           name: 'theroyalglow.in',
@@ -302,6 +325,7 @@ export default $config({
     // Also the background-job target: QStash POSTs to /api/jobs/* here.
     const admin = new sst.aws.Nextjs('Admin', {
       path: 'apps/admin',
+      edge,
       // Separate distribution, separate certificate — but sessions still work
       // across both because the auth cookie is scoped to `.theroyalglow.in`,
       // and cookie scope follows the domain, not the origin.
@@ -347,13 +371,9 @@ export default $config({
             INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: deliveryBranch,
             INVOICE_AUTOMATIC_EMAIL_START_AT: deliveryStart,
           }),
-        // apps/admin/src/env.ts requires both; on Neon these are the pooled and
-        // direct hosts respectively.
-        DATABASE_URL_UNPOOLED: rehearsal
-          ? databaseUrl.value.apply((value) =>
-              rehearsalDatabaseUrl(value, rehearsal.neonHost, true),
-            )
-          : (process.env.DATABASE_URL_UNPOOLED ?? databaseUrl.value),
+        // No DATABASE_URL_UNPOOLED: the admin runtime only uses the pooled
+        // DATABASE_URL. The direct connection is for migrations and DDL, which
+        // run from migrate.yml with their own per-branch secrets (#202).
         // Email + web push belong here too, NOT only on web. This app owns the
         // whole /api/jobs/* surface (reminders, birthday mail, membership
         // alerts, daily/weekly reports) and lib/notifications/dispatch.ts.
@@ -377,6 +397,88 @@ export default $config({
         timeout: '30 seconds', // reports and invoice orchestration run longer
       },
     })
+
+    // ── Alarms (#197) ─────────────────────────────────────────────────────
+    // Production only. Per app: SSR function errors, throttles and slow p95,
+    // and the age of the oldest ISR revalidation message (a stalled queue keeps
+    // serving stale pages without an error anywhere). All notify one SNS topic,
+    // emailed to the Developer; AWS sends a confirmation link the first time.
+    // Thresholds catch outages, not noise. Eight alarms, within the always-free
+    // ten. BetterStack still probes /api/health; Sentry is separate (#198).
+    if (isProd) {
+      const alerts = new aws.sns.Topic('Alerts', { name: 'rgss-production-alerts' })
+      new aws.sns.TopicSubscription('AlertsEmail', {
+        topic: alerts.arn,
+        protocol: 'email',
+        endpoint: 'katbose.dev@gmail.com',
+      })
+      const notify = {
+        alarmActions: [alerts.arn],
+        okActions: [alerts.arn],
+        treatMissingData: 'notBreaching',
+      }
+      for (const [label, site] of [
+        ['Web', web],
+        ['Admin', admin],
+      ] as const) {
+        const app = label.toLowerCase()
+        const server = site.nodes.server
+        if (!server) throw new Error(`${label} has no server function to alarm on.`)
+        const FunctionName = server.nodes.function.name
+        const lambda = {
+          namespace: 'AWS/Lambda',
+          dimensions: { FunctionName },
+          period: 300,
+          ...notify,
+        }
+        new aws.cloudwatch.MetricAlarm(`${label}ServerErrors`, {
+          name: `rgss-production-${app}-server-errors`,
+          alarmDescription: `${label} server function: 5 or more errors in 5 minutes.`,
+          metricName: 'Errors',
+          statistic: 'Sum',
+          evaluationPeriods: 1,
+          threshold: 5,
+          comparisonOperator: 'GreaterThanOrEqualToThreshold',
+          ...lambda,
+        })
+        new aws.cloudwatch.MetricAlarm(`${label}ServerThrottles`, {
+          name: `rgss-production-${app}-server-throttles`,
+          alarmDescription: `${label} server function: throttled in the last 5 minutes.`,
+          metricName: 'Throttles',
+          statistic: 'Sum',
+          evaluationPeriods: 1,
+          threshold: 1,
+          comparisonOperator: 'GreaterThanOrEqualToThreshold',
+          ...lambda,
+        })
+        new aws.cloudwatch.MetricAlarm(`${label}ServerSlow`, {
+          name: `rgss-production-${app}-server-p95-duration`,
+          alarmDescription: `${label} server function: p95 duration over 5 s for 10 minutes (timeout 20 s web, 30 s admin).`,
+          metricName: 'Duration',
+          extendedStatistic: 'p95',
+          evaluationPeriods: 2,
+          threshold: 5000,
+          comparisonOperator: 'GreaterThanThreshold',
+          ...lambda,
+        })
+        $output(site.nodes.revalidationQueue).apply((queue) => {
+          if (!queue) return
+          new aws.cloudwatch.MetricAlarm(`${label}RevalidationBacklog`, {
+            name: `rgss-production-${app}-revalidation-backlog`,
+            alarmDescription: `${label} ISR revalidation: oldest message older than 15 minutes.`,
+            namespace: 'AWS/SQS',
+            metricName: 'ApproximateAgeOfOldestMessage',
+            dimensions: { QueueName: queue.nodes.queue.name },
+            statistic: 'Maximum',
+            period: 300,
+            evaluationPeriods: 1,
+            threshold: 900,
+            comparisonOperator: 'GreaterThanThreshold',
+            ...notify,
+          })
+        })
+      }
+    }
 
     return {
       web: web.url,

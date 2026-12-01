@@ -250,6 +250,20 @@ A rollback does not reverse a database migration. Schema compatibility must be c
 | Jobs | BetterStack heartbeats + QStash logs | Investigate missed or failed deliveries |
 | Database | Neon metrics and query logs | Watch connection, latency, and compute behavior |
 | CDN/runtime | CloudFront and Lambda metrics | Watch 4xx/5xx rates, duration, throttling, and cache behavior |
+| Alarms | CloudWatch → SNS `rgss-production-alerts` → email | Declared in `sst.config.ts`, production only (#197) |
+
+### CloudWatch alarms
+
+`sst.config.ts` creates eight alarms on the `production` stage, all notifying the SNS topic `rgss-production-alerts`, which emails the Developer. AWS sends a confirmation link to that address after the first deploy; until it is confirmed, alarms notify nobody.
+
+| Alarm (per app: `web`, `admin`) | Metric | Fires when |
+|---|---|---|
+| `rgss-production-<app>-server-errors` | `AWS/Lambda` `Errors`, Sum, by `FunctionName` | 5 or more in 5 minutes |
+| `rgss-production-<app>-server-throttles` | `AWS/Lambda` `Throttles`, Sum | 1 or more in 5 minutes |
+| `rgss-production-<app>-server-p95-duration` | `AWS/Lambda` `Duration`, p95 | over 5 s for two 5-minute periods (timeouts: 20 s web, 30 s admin) |
+| `rgss-production-<app>-revalidation-backlog` | `AWS/SQS` `ApproximateAgeOfOldestMessage`, Maximum, by `QueueName` | over 900 s: ISR revalidation has stalled and pages are going stale |
+
+Missing data counts as not breaching, and each alarm also notifies when it returns to OK. To check the path end to end after deploy, run `aws cloudwatch set-alarm-state --alarm-name rgss-production-web-server-errors --state-value ALARM --state-reason "Delivery test"` and confirm the email arrives; the alarm returns to OK at its next evaluation.
 
 ## Production Release Checklist
 

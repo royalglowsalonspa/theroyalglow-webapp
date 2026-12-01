@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readRehearsalConfig, rehearsalAblyKey, rehearsalDatabaseUrl } from './rehearsal-config'
 
@@ -135,6 +136,12 @@ it('uses independent rehearsal settings and preserves production domains and sec
   const dns = vi.fn(() => ({ fixture: 'production DNS' }))
   vi.stubGlobal('$config', (config: unknown) => config)
   vi.stubGlobal('$app', { stage })
+  vi.stubGlobal('$output', (value: unknown) => ({
+    apply: (convert: (input: unknown) => unknown) => convert(value),
+  }))
+  vi.stubGlobal('$interpolate', (parts: TemplateStringsArray, ...values: unknown[]) =>
+    parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ''}`, ''),
+  )
   vi.stubGlobal('sst', {
     Secret: class {
       readonly value: string | { apply: (convert: (input: string) => unknown) => unknown }
@@ -153,9 +160,36 @@ it('uses independent rehearsal settings and preserves production domains and sec
     aws: {
       Nextjs: class {
         readonly url = 'https://fixture.example.com'
+        readonly nodes: unknown
 
         constructor(name: string, options: unknown) {
           sites.set(name, options)
+          this.nodes = {
+            server: { nodes: { function: { name: `${name}-server` } } },
+            revalidationQueue: { nodes: { queue: { name: `${name}-revalidation.fifo` } } },
+          }
+        }
+      },
+    },
+  })
+  const alarms = new Map<string, Record<string, unknown>>()
+  const subscriptions: unknown[] = []
+  const alertTopic = 'arn:aws:sns:ap-southeast-1:012345678901:rgss-production-alerts'
+  vi.stubGlobal('aws', {
+    sns: {
+      Topic: class {
+        readonly arn = alertTopic
+      },
+      TopicSubscription: class {
+        constructor(_name: string, args: unknown) {
+          subscriptions.push(args)
+        }
+      },
+    },
+    cloudwatch: {
+      MetricAlarm: class {
+        constructor(name: string, args: Record<string, unknown>) {
+          alarms.set(name, args)
         }
       },
     },
@@ -186,7 +220,6 @@ it('uses independent rehearsal settings and preserves production domains and sec
       BETTER_AUTH_URL: 'https://admin.staging.example.com',
       COOKIE_DOMAIN: '.staging.example.com',
       NEXT_PUBLIC_WEB_ORIGIN: 'https://web.staging.example.com',
-      DATABASE_URL_UNPOOLED: `postgresql://fixture@${neonHost}/test`,
       ABLY_PRIVATE_KEY: 'staging-app.fixture:synthetic',
       QSTASH_URL: inputs.REHEARSAL_QSTASH_URL,
       INVOICING_SERVICE_URL: invoiceStagingOrigin,
@@ -204,6 +237,17 @@ it('uses independent rehearsal settings and preserves production domains and sec
       INVOICE_AUTOMATIC_EMAIL_START_AT: '2026-11-30T18:30:00Z',
     },
   })
+  // The admin runtime uses the pooled URL only; a CI direct URL never reaches it (#202).
+  expect(sites.get('Admin')).not.toHaveProperty('environment.DATABASE_URL_UNPOOLED')
+  // Both distributions overwrite the viewer address and the edge token the apps check (#191).
+  const edgeToken = createHmac('sha256', 'synthetic').update('rgss/edge-viewer/v1').digest('hex')
+  for (const name of ['Web', 'Admin']) {
+    expect(sites.get(name)).toHaveProperty('environment.EDGE_VIEWER_TOKEN', edgeToken)
+    expect(sites.get(name)).toHaveProperty(
+      'edge.viewerRequest.injection',
+      `event.request.headers['x-rgss-viewer-ip'] = { value: event.viewer.ip };\nevent.request.headers['x-rgss-edge-token'] = { value: '${edgeToken}' };`,
+    )
+  }
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')
@@ -216,6 +260,10 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientId')
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientSecret')
 
+  // Alarms are production-only (#197).
+  expect(alarms.size).toBe(0)
+  expect(subscriptions).toEqual([])
+
   sites.clear()
   secrets.clear()
   vi.stubGlobal('$app', { stage: 'production' })
@@ -223,6 +271,39 @@ it('uses independent rehearsal settings and preserves production domains and sec
   vi.stubEnv('INVOICING_SERVICE_URL', 'https://invoice.theroyalglow.in')
   await sstConfig.run?.()
   expect(dns).toHaveBeenCalledOnce()
+  expect([...alarms.keys()].sort()).toEqual(
+    ['Web', 'Admin']
+      .flatMap((app) =>
+        ['ServerErrors', 'ServerThrottles', 'ServerSlow', 'RevalidationBacklog'].map(
+          (alarm) => `${app}${alarm}`,
+        ),
+      )
+      .sort(),
+  )
+  expect(alarms.get('WebServerErrors')).toMatchObject({
+    name: 'rgss-production-web-server-errors',
+    namespace: 'AWS/Lambda',
+    metricName: 'Errors',
+    dimensions: { FunctionName: 'Web-server' },
+    threshold: 5,
+    alarmActions: [alertTopic],
+    okActions: [alertTopic],
+  })
+  expect(alarms.get('AdminServerSlow')).toMatchObject({
+    dimensions: { FunctionName: 'Admin-server' },
+    extendedStatistic: 'p95',
+    threshold: 5000,
+    evaluationPeriods: 2,
+  })
+  expect(alarms.get('AdminRevalidationBacklog')).toMatchObject({
+    namespace: 'AWS/SQS',
+    metricName: 'ApproximateAgeOfOldestMessage',
+    dimensions: { QueueName: 'Admin-revalidation.fifo' },
+    threshold: 900,
+  })
+  expect(subscriptions).toEqual([
+    { topic: alertTopic, protocol: 'email', endpoint: 'katbose.dev@gmail.com' },
+  ])
   expect(secrets).toContain('DatabaseUrl')
   expect(secrets).not.toContain('RehearsalDatabaseUrl')
   expect(sites.get('Web')).toMatchObject({
@@ -263,7 +344,9 @@ it('uses independent rehearsal settings and preserves production domains and sec
   vi.stubGlobal('$app', { stage: 'dev' })
   sites.clear()
   secrets.clear()
+  alarms.clear()
   await sstConfig.run?.()
+  expect(alarms.size).toBe(0)
   expect(sites.get('Admin')).toHaveProperty('environment')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_ROSTER_URL')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_ROSTER_SOURCE')

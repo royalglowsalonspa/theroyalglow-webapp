@@ -35,10 +35,31 @@ On the free plan, Google OAuth callback runs through `*.supabase.co` — so Goog
 1. Create OAuth 2.0 credentials in **Google Cloud Console**
 2. Set app name: `Royal Glow Salon & Spa`
 3. Upload logo
-4. Set authorized callback URL: `https://theroyalglow.in/api/auth/callback/google`
+4. Register both callback URLs and both origins on the same OAuth client (table below)
 5. This ensures the Google consent screen shows your brand name and domain
 
+Each app signs in on its own origin, and Better Auth derives the callback from that app's `BETTER_AUTH_URL` (set per component in `sst.config.ts`). Google allows only exact, registered redirect URIs, so a new or renamed origin needs its row added here and in Google Cloud Console (APIs & Services → Credentials → the OAuth 2.0 client) before anyone can sign in there (#196).
+
+| App | Authorised JavaScript origin | Authorised redirect URI |
+| --- | --- | --- |
+| Web | `https://theroyalglow.in` | `https://theroyalglow.in/api/auth/callback/google` |
+| Admin | `https://admin.theroyalglow.in` | `https://admin.theroyalglow.in/api/auth/callback/google` |
+
+The JavaScript origin matters for Google One Tap; the redirect URI for every sign-in. Check a change with a real browser sign-in on each origin, not only a request for the authorize URL.
+
 **Sign-in method: Google OAuth only** — no password auth, no magic links, no email/password.
+
+## Rate limiting of the auth endpoints
+
+Better Auth limits `/api/auth/*` per viewer address and path (#189), with the same settings in both apps (`AUTH_RATE_LIMIT` in `packages/business/src/auth/auth-rate-limit.ts`):
+
+| Path | Limit | Why |
+| --- | --- | --- |
+| `/sign-in/*`, `/sign-up/*` | 3 per 10 s (Better Auth's own rule) | A person starts sign-in once or twice; repeated starts are automation |
+| `/get-session` | not limited | The admin middleware checks every page through its own origin, so those checks arrive from the server's address; without a valid signed cookie a check never reaches the database |
+| everything else | 100 per 60 s | Above any real use of the callback and sign-out paths |
+
+The counters live in the shared Upstash Redis (`prefix: auth`), so they hold across Lambda instances and cold starts. If Redis fails, each request is decided from that instance's memory and the failure is logged at error level. The viewer address is the one CloudFront vouches for (`x-rgss-viewer-ip` with the edge token, #191); the auth route removes an address the edge didn't vouch for, and such requests share one bucket per path.
 
 ---
 
