@@ -1,255 +1,362 @@
 ---
 title: Testing
-description: The complete testing strategy for Royal Glow — tools, layers, CI gates, and quality standards.
+description: How Royal Glow is tested — Vitest unit and live suites, Playwright journeys, Lighthouse, load and security checks, and the gates each branch requires.
 icon: flask-conical
 ---
 
 <Info>
-  **In one line:** Royal Glow follows a testing *diamond* — most tests at the
-  integration boundary — across 13 layers, all on free tiers at **$0/month**. CI
-  gates get stricter from `dev` to `prod`, and Lighthouse requires performance ≥
-  95 with accessibility/best-practices/SEO = 100.
+  **In one line:** Vitest runs the unit and component tests on every PR, with
+  coverage reported to Codecov. Live suites, Playwright journeys, a k6 load test
+  and the security scans run against a throwaway PostgreSQL database on the CI
+  runner, never against Neon. Promotion to `test`, `pprd` and `prod` reruns them
+  on the exact commit being promoted.
 </Info>
 
-## Philosophy
+## What runs where
 
-Royal Glow uses a **testing diamond** (not the traditional pyramid) because the integration boundary is where most bugs live in a fullstack app:
-
-```text
-        ┌─────┐
-       │ E2E  │  ← Critical paths only (golden path verification)
-      ┌┴───────┴┐
-     │Integration│ ← MOST tests live here (API + DB + services)
-      └┬───────┬┘
-       │ Unit  │  ← Pure logic only (no mocking infrastructure)
-        └─────┘
-       ┌───────┐
-      │AI-Powered│ ← Autonomous regression detection (Meticulous)
-       └───────┘
-```
-
-**Core principles:**
-
-1. Tests are production code — same quality, same review rigor, same TypeScript strictness
-2. Test behaviour, not implementation — if you refactor and tests break, the tests were wrong
-3. Deterministic or nothing — flaky tests get quarantined immediately, fixed within 24h, or deleted
-4. Fast feedback loop — unit tests < 10s, integration < 60s, E2E < 5 min (local)
-
-## Testing Layers
-
-| Layer | Tool | Scope | Hard Gate? |
+| Layer | Tool | Where the tests live | In CI |
 | --- | --- | --- | --- |
-| Static Analysis | **TypeScript 5.8** strict | Type safety | ✅ CI blocks |
-| Linting + Format | **Biome + Ultracite** | Code style, bugs, a11y | ✅ CI blocks |
-| Unit | **Vitest** | Pure functions, business logic | ✅ CI blocks |
-| Integration | **Vitest** + Neon test branch | API routes, DB queries | ✅ CI blocks |
-| Component | **Vitest** + React Testing Library | UI components | ✅ CI blocks |
-| End-to-End | **Playwright** | Critical user journeys | ✅ CI blocks |
-| Visual Regression | **Meticulous AI** | Pixel-perfect UI diff | ⚠️ Warn (review) |
-| Accessibility | **axe-core** + Lighthouse | WCAG 2.1 AA | ✅ CI blocks |
-| Performance | **Lighthouse CI** | Core Web Vitals | ✅ CI blocks |
-| Load & Stress | **k6** | Concurrent user simulation | ✅ CI blocks (pprd+) |
-| Security (SAST) | **Trivy** + **Semgrep** | Dependency vulns + code | ✅ CI blocks |
-| Security (DAST) | **OWASP ZAP** | Runtime vulnerability scan | ✅ CI blocks (pprd+) |
-| Synthetic Monitoring | **BetterStack** + **Checkly** | Production health | 🚨 Alert |
+| Types and lint | TypeScript (strict), Biome | Every workspace | `lint-typecheck` job |
+| Unit and component | Vitest, Testing Library, fast-check, MSW | `*.test.ts(x)` beside the code or in `__tests__/` | `unit-tests` job, with coverage |
+| Accessibility | jest-axe; Lighthouse accessibility | Admin component tests; nine public web pages | `unit-tests`; `lighthouse-web` |
+| Live suites | Vitest against a real PostgreSQL | `*.integration.test.*` and two named CMS suites | `integration-tests` job |
+| Browser journeys | Playwright (Chromium) | `apps/web/e2e`, `apps/admin/e2e`, `apps/cms/tests` | Web journeys and three admin specs |
+| Performance | Lighthouse CI | `.github/lighthouse/lighthouserc.json` | `lighthouse-web` job |
+| Load | k6 | `tests/load/booking-flow.js` | Load & Security workflow |
+| Security | CodeQL, `bun audit`, Trivy, OWASP ZAP, Socket | Workflows and the Socket GitHub App | CodeQL, CI, Load & Security |
+| Schema drift | drizzle-kit, fingerprint reference test | `packages/db/scripts/drift/` | `drift-gate` job |
+| Synthetic monitoring | Checkly | `tests/synthetic/` | Not run by CI |
 
-## Tool Decisions
+The repository has no visual regression, mutation testing or AI test generation
+tool. Playwright runs Chromium only.
 
-### Locked-In Stack
+## Unit and component tests
 
-```text
-STATIC:      TypeScript strict + Biome + Ultracite
-UNIT:        Vitest + @faker-js/faker
-COMPONENT:   Vitest + React Testing Library + MSW
-INTEGRATION: Vitest + Neon test branch + MSW
-E2E:         Playwright (5 browsers) + axe-core
-VISUAL:      Meticulous AI (zero-effort, session replay)
-PERF:        Lighthouse CI + Unlighthouse + @next/bundle-analyzer
-LOAD:        k6 (local execution)
-SECURITY:    Trivy + Semgrep + OWASP ZAP + Socket.dev
-MONITORING:  BetterStack (uptime) + Checkly (synthetic) + Sentry (errors)
-MUTATION:    Stryker (quarterly)
-TOTAL COST:  $0/month (all free tiers)
-```
+The root `vitest.config.ts` defines one Vitest project per package, so one
+`vitest` run covers the whole repository:
 
-### Tools Rejected
+| Project | Includes | Environment |
+| --- | --- | --- |
+| `business`, `types`, `errors`, `logger`, `db` | `packages/<name>/**/*.test.ts` | Node |
+| `cms` | `apps/cms/**/*.test.ts` | Node |
+| `invoice` | `apps/invoice/src/node/**/*.test.ts` (the Node renderer) | Node |
+| `tooling`, `findup-sync` | `scripts/ci`, `scripts/release`, `packages/findup-sync` | Node |
+| `web` | `apps/web/**/*.test.{ts,tsx}` | jsdom, `apps/web/src/test/setup.ts` |
+| `admin` | `apps/admin/**/*.test.{ts,tsx}` | jsdom, `apps/admin/src/test/setup.ts` |
 
-<AccordionGroup>
-<Accordion title="Cypress">
-Slower than Playwright, no WebKit, worse Next.js App Router support.
-</Accordion>
-<Accordion title="Jest">
-Vitest is a drop-in replacement, 10x faster with Bun.
-</Accordion>
-<Accordion title="Chromatic">
-Requires Storybook — RGSS doesn't use Storybook.
-</Accordion>
-<Accordion title="Datadog">
-$31/host/mo — BetterStack + Sentry covers all needs at $0.
-</Accordion>
-<Accordion title="Snyk">
-Trivy + Socket.dev covers the same ground for free.
-</Accordion>
-</AccordionGroup>
+What the tests cover, by layer:
 
-## Unit Testing (Vitest)
+- **Business rules** in `packages/business` are pure functions, tested without
+  mocks. Money, tax, gems, settlement and date rules also have fast-check
+  property tests: for example, a line's taxable value and tax always add back
+  to its amount, and discount shares always add up to the discount.
+- **API routes** in web and admin are tested by calling the exported handler with
+  a `Request` and mocking `@rgss/db/queries`. A route that gains a query import
+  breaks every test that mocks that module, so add the new export to the mocks.
+- **Components** use Testing Library in jsdom. Admin component tests also assert
+  with jest-axe that the rendered markup has no accessibility violations. Web
+  tests that need HTTP responses mock them with MSW.
+- **Database queries** that can be checked without a database are unit-tested by
+  mocking the client (`vi.mock('../index', () => ({ db: {} }))`). Anything that
+  depends on Postgres behaviour belongs in a live suite.
 
-What to unit test:
+### Live suites stay opt-in
 
-| Module | What to Test |
+Files named `*.integration.test.*`, plus
+`apps/cms/scripts/__tests__/seed-services.test.ts` and
+`apps/cms/src/hooks/__tests__/sync-atomicity.test.ts`, need a real database.
+`vitest.config.ts` excludes them for every invocation, not only in the `test`
+script. `bun run test:integration` opts back in through
+`vitest.integration.config.ts`, which reuses the same projects.
+
+The guard is in the config because the drift suites under
+`packages/db/scripts/drift/__tests__/` fork Neon branches whenever `DATABASE_URL`
+and `NEON_API_KEY` are both set, which is the normal state of a developer
+machine. A stray local run once forked branches until Neon refused with
+`BRANCHES_LIMIT_EXCEEDED`.
+
+### Coverage
+
+`bun run test:coverage` uses the V8 provider and writes text, HTML and LCOV
+reports to `coverage/`. The config sets no thresholds. Instead, Codecov reports
+two statuses on pull requests (`.github/codecov.yml`):
+
+| Status | Rule |
 | --- | --- |
-| `packages/business/invoicing/gst.ts` | GST back-calculation, CGST/SGST split |
-| `packages/business/loyalty/gems.ts` | Earning rules, redemption rules, balance validation |
-| `packages/business/offers/discount.ts` | Percentage, flat, combo discount calculations |
-| `packages/business/utils/currency.ts` | Indian number formatting (₹1,00,000.00) |
-| `packages/business/utils/date.ts` | IST timezone handling, DD/MM/YYYY formatting |
-| `packages/business/booking/booking-number.ts` | Booking number format generation |
-| `packages/business/invoicing/invoice-number.ts` | Financial year calculation, invoice number format |
+| `codecov/project` | Total coverage may not fall more than 1% below the base commit |
+| `codecov/patch` | Lines changed by the PR need 70% coverage, with 2% tolerance |
 
-## Integration Testing
+`.github/rulesets/dev.json` lists both as required checks, but that ruleset isn't
+imported yet; see [What enforces the checks](#what-enforces-the-checks).
 
-Integration tests run against the **Neon `test` branch** — a real database with seeded fixtures. The test branch is wiped and reseeded before each CI run.
+## Live suites
 
-```ts
-// tests/integration/api/bookings.test.ts
-describe('POST /api/bookings', () => {
-  it('creates a booking and returns 201', async () => {
-    const res = await fetch('/api/bookings', {
-      method: 'POST',
-      body: JSON.stringify({ serviceIds: ['haircut-basic'], date: '2026-06-15', time: '10:00' }),
-    })
-    expect(res.status).toBe(201)
-    const json = await res.json()
-    expect(json.success).toBe(true)
-    expect(json.data.bookingNumber).toMatch(/^BK-RS-/)
-  })
-})
-```
+Live suites test what only Postgres can show: constraints, triggers, row locks,
+concurrent writes, the settlement ledger, membership minute holds and the CMS
+catalogue sync. Most of them are in `packages/db`.
 
-## E2E Testing (Playwright)
+### In CI
 
-Critical paths covered:
+The `integration-tests` job uses the composite action
+`.github/actions/synthetic-postgres`. It:
 
-1. Homepage loads → Book Now opens dialog → 4-step booking flow → submission
-2. Sign in with Google → onboarding → profile complete
-3. Admin dashboard → approve booking → mark complete → invoice generated
-4. Customer views booking history → cancels upcoming booking
-5. Admin creates membership → customer views membership page
+<Steps>
+<Step title="Starts a throwaway database">
+  A PostgreSQL 18 cluster on the runner's loopback interface, with a random
+  password, in UTC.
+</Step>
+<Step title="Applies the release's own schema">
+  `bun run migrate` applies the Drizzle migrations, and Payload's migrations run
+  with `SERVICE_SYNC_ENABLED=false`.
+</Step>
+<Step title="Loads synthetic fixtures">
+  `packages/db/scripts/seed-multi-branch-rehearsal.sql` and
+  `apps/cms/scripts/seed-multi-branch-rehearsal.ts` create branches, people,
+  services and settings. No production data is copied.
+</Step>
+<Step title="Runs the suites one file at a time">
+  `bun run test:integration --no-file-parallelism`, excluding the Neon drift
+  harness. `ADMIN_REHEARSAL_TAX=1` and `ADMIN_REHEARSAL_MEMBERSHIP_HISTORY=1`
+  turn on two admin suites that are skipped elsewhere: branch tax invoicing and
+  membership history.
+</Step>
+</Steps>
+
+The application code talks to Neon through its HTTP driver. In CI, a Node
+preload (`scripts/release/preload-local-rehearsal-db.mjs`) answers those requests
+from the loopback cluster through `pg`, so the same code runs unchanged.
+
+### Locally
+
+`bun run test:integration` runs against whatever `DATABASE_URL` points at, and
+the suites write rows. Run single files rather than the whole set:
 
 ```bash
-# Run E2E tests
-bun run test:e2e
-
-# Run with UI (headed mode)
-bunx playwright test --ui
+bunx vitest run --config vitest.integration.config.ts --project db <file-name>
 ```
 
-## Accessibility Testing
+<Warning>
+  Point `DATABASE_URL` at a database you can afford to write to. Never run the
+  drift suites in `packages/db/scripts/drift/__tests__/` locally: with
+  `NEON_API_KEY` set they create Neon branches.
+</Warning>
 
-- **axe-core** integrated into Playwright E2E tests — runs on every page
-- **Lighthouse CI** — Accessibility score = 100 required to merge
-- **Keyboard navigation** — booking flow completable via keyboard only
-- **Screen reader** — manual testing with VoiceOver (macOS) before each release
+Rules that live fixtures must follow, because the database enforces them:
 
-## Performance Testing
+- Seed or remove people who hold branch roles in one transaction (`db.batch`).
+  The role triggers check at commit that an Owner has a branch and that a
+  Manager, Receptionist or Staff member has an active profile.
+- Issue raw-SQL invoices through `issuedInvoiceStatements` in
+  `packages/db/src/test/issued-invoice.ts`, so they carry the tax snapshot and a
+  number of at most 16 characters.
+- Settlement ledger rows and membership minute holds are immutable. A cleanup
+  that deletes them runs `select set_config('rgss.ledger_fixture','on',true)` in
+  the same transaction.
+- Only one user may have the `developer` role, so a fixture's acting user needs
+  another role.
+- Suites that make many sequential round trips set a 30–60 second timeout; the
+  Vitest default of 5 seconds is too short when all live files run together.
 
-### Lighthouse CI
+## Browser journeys (Playwright)
 
-```json
-// lighthouserc.json
-{
-  "ci": {
-    "assert": {
-      "assertions": {
-        "categories:performance": ["error", { "minScore": 0.95 }],
-        "categories:accessibility": ["error", { "minScore": 1 }],
-        "categories:best-practices": ["error", { "minScore": 1 }],
-        "categories:seo": ["error", { "minScore": 1 }]
-      }
-    }
-  }
-}
-```
+There are three Playwright configs, each with a single Chromium (Desktop Chrome)
+project:
 
-### k6 Load Testing
-
-Target: 50 concurrent users on pprd. Runs on every PR to `pprd`.
-
-```js
-// tests/load/booking-flow.js
-export const options = {
-  vus: 50,
-  duration: '2m',
-  thresholds: {
-    http_req_duration: ['p(95)<500'],  // 95% of requests under 500ms
-    http_req_failed: ['rate<0.01'],    // Less than 1% failure rate
-  },
-}
-```
-
-## Security Testing
-
-| Tool | What It Catches | When |
+| Config | Specs | Server |
 | --- | --- | --- |
-| **Trivy** | Known CVEs in dependencies | Every PR |
-| **Semgrep** | SQL injection, XSS patterns, hardcoded secrets | Every PR |
-| **OWASP ZAP** | Runtime XSS, CSRF, injection | PR to pprd+ |
-| **Socket.dev** | Malicious npm packages, typosquatting | Every PR |
+| `playwright.config.ts` (root) | `apps/web/e2e`: homepage and SEO | Builds and starts web on port 3000; outside CI it reuses a server that is already running |
+| `apps/admin/playwright.config.ts` | `apps/admin/e2e`: 18 specs, including RBAC, branch switching, staff, settings, tax, settlements, membership sessions, booking changes and responsive layout | Builds and starts admin on port 3001, or uses `PLAYWRIGHT_ADMIN_BASE_URL` |
+| `apps/cms/playwright.config.ts` | `apps/cms/tests/service-sync.spec.ts` | `next dev --webpack` on port 3002 |
 
-## CI Pipeline Integration
+### In CI
 
-Gates are cumulative — each stage adds checks on top of the previous one.
+- `playwright-e2e` runs the web journeys against the synthetic database.
+- `admin-signed-e2e` builds admin, creates test-only Owner, Manager and Staff
+  sessions on the synthetic database
+  (`apps/admin/scripts/prepare-local-handover-sessions.mjs`), starts admin on
+  `127.0.0.1:3001` and runs `local-role-handover.spec.ts`,
+  `local-staffing.spec.ts` and `local-staff-portal.spec.ts` with one worker.
+- The other admin specs and the CMS spec are not run in CI.
 
-<Tabs>
-<Tab title="PR to dev">
+### Running admin specs locally
 
-- Lint + Format (Biome)
-- Type check (tsc --noEmit)
-- Unit tests (Vitest)
+The other admin specs run against a development server that acts as one
+account for every request:
 
-</Tab>
-<Tab title="PR to test">
+```powershell
+# Terminal 1, repository root
+$env:ADMIN_DEV_IMPERSONATE_EMAIL = '<dev account email>'
+bun run --filter=@rgss/admin dev
 
-- All `dev` checks + Integration tests + Playwright E2E + Lighthouse CI
+# Terminal 2, in apps/admin, once http://localhost:3001/api/me/branch answers
+$env:PLAYWRIGHT_ADMIN_BASE_URL = 'http://localhost:3001'
+$env:ADMIN_E2E_IMPERSONATED_ROLE = 'receptionist'
+bunx playwright test e2e/rbac.spec.ts --reporter=list --workers=1
+```
 
-</Tab>
-<Tab title="PR to pprd">
+- Impersonation works only in development; `NODE_ENV=production` ignores it.
+- `describeAs(role, ...)` in `e2e/fixtures/auth.ts` skips blocks written for
+  other roles. A skipped block is not a pass, so run each role you changed.
+- Journeys that write data opt in with `ADMIN_E2E_WRITE_*` variables, seed their
+  own throwaway rows and remove them in `finally`. Run them only against the
+  Neon `dev` branch. A timed-out test can skip its cleanup, so check for leftover
+  fixture rows afterwards.
+- Clear the variables when you finish. While `ADMIN_DEV_IMPERSONATE_EMAIL` is
+  set, the middleware's development bypass stays on and later unit runs fail.
 
-- All `test` checks + k6 load test + OWASP ZAP + smoke test suite
+## Lighthouse
 
-</Tab>
-<Tab title="PR to prod">
+The `lighthouse-web` job runs after `web-ci` whenever web code or the Lighthouse
+config changes. It builds the web app, serves it with `next start -p 3000`, and
+audits each of these pages three times with the desktop preset:
 
-- All CI gates passing + manual approval required
+`/`, `/about`, `/contact`, `/faq`, `/gallery`, `/offers`, `/privacy`, `/terms`,
+`/refund-policy`
 
-</Tab>
-</Tabs>
+| Category | Required score |
+| --- | --- |
+| Accessibility | 100 |
+| SEO | 100 |
+| Best practices | ≥ 95 |
+| Performance | ≥ 75 (target 95) |
 
-## Coverage Requirements
+<Warning>
+  The performance gate is held at 75 until the brand fonts are self-hosted. Both
+  font families load from third-party CDNs through `@import` in
+  `apps/web/src/styles/globals.css`, which delays text-painted pages to an LCP of
+  3.4–4.0 seconds. The gate goes back to 95 once the fonts move to `next/font`.
+</Warning>
 
-| Module | Statements | Branches | Functions |
-| --- | --- | --- | --- |
-| `packages/business/` | 95% | 90% | 95% |
-| `apps/web/src/lib/` | 95% | 90% | 95% |
-| `apps/web/src/app/api/` | 90% | 85% | 90% |
+The audited pages render fully without a session, a database or the CMS (the
+CMS-backed pages have built-in fallbacks). Signed-in pages, `/book`, `/services`
+and `/blog` need the database or the CMS, so they are not audited. Admin isn't
+audited either: it redirects every signed-out request to the customer site, so
+the jest-axe assertions in its component tests cover accessibility instead.
+
+## Load and security
+
+The **Load & Security** workflow (`load-test.yml`) has two jobs.
+
+`web-runtime-checks` builds web against the synthetic database and waits until
+`/api/health` reports this commit and a passing database check. Then it runs:
+
+- **k6** (`tests/load/booking-flow.js`): the homepage, `/api/services`,
+  `/api/availability` for tomorrow and `/api/health`. Load ramps to 20 virtual
+  users over 30 seconds, holds for a minute and ramps down. The run fails unless
+  every check passes, the 95th percentile response is under 500 ms and fewer
+  than 1% of requests fail. The numbers measure the build on the runner, not the
+  AWS, CloudFront and Neon path customers use.
+- **OWASP ZAP** passive checks of the responses, using `tests/load/passive-scan.yml`.
+
+`security-scan` runs a Trivy filesystem scan that fails on HIGH or CRITICAL
+findings, skipping `node_modules` and build output.
+
+Other security checks run on every PR:
+
+| Check | Where | Effect of a failure |
+| --- | --- | --- |
+| `bun audit` against the lockfile, with no allowlist | CI `dependency-audit` | Fails `CI Success` |
+| Trivy filesystem scan | CI `dependency-audit` | None; informational, because its database download is rate-limited |
+| CodeQL `javascript-typescript` | `codeql.yml`; also Mondays at 03:17 UTC and on push to `prod` | Stops a promotion |
+| Socket supply-chain alerts | Socket GitHub App | Reported on the PR |
+
+## CI jobs
+
+`ci.yml` runs on every pull request to a permanent branch and on push to `dev`.
+The `CI Success` job passes when every job below passed or was skipped. The
+per-app jobs skip when nothing under their app, `packages/` or the root
+manifests changed.
+
+| Job | Runs |
+| --- | --- |
+| `admin-ci`, `web-ci` | `turbo run lint typecheck test build` for that app |
+| `cms-ci` | CMS typecheck and build |
+| `invoicing-ci` | Invoice staging config and smoke tests, Bun tests, lint, typecheck, build, Node runtime test, container build |
+| `lighthouse-web` | The Lighthouse audit above |
+| `lint-typecheck` | `bun run lint`, `bun run typecheck`, the dependency policy checks, the changelog MDX lint and `release:check` |
+| `unit-tests` | `bun run test:coverage`, then the Codecov upload |
+| `dependency-audit` | `bun audit` and the informational Trivy scan |
+| `drift-gate` | `drizzle-kit check`, the canonical fingerprint test, and a `drizzle-kit generate` probe that fails when the schema has no committed migration |
+| `cutover-guards` | No admin code or admin RBAC in web, and no admin-subdomain migration |
+| `admin-static-gates`, `admin-design-gates` | No emoji icons, the root-path convention, the admin path allowlist, and no hard-coded colour values in admin components |
+| `renovate-config` | Validates `.github/renovate.json` |
+
+## What enforces the checks
+
+All four workflows (CI, CodeQL, Integration & E2E, Load & Security) run on every
+pull request, and their results show on it.
+
+The **Promote validated commit** workflow is what holds a commit back. It reruns
+CI and CodeQL, then Integration & E2E, on the `dev` commit before it
+fast-forwards `test`, and Load & Security before `pprd`. A failing job stops the
+run before the next branch moves. [Deployment](/content/docs/deployment)
+describes the promotion and the production approval.
+
+The committed rulesets describe the intended required checks:
+
+| Ruleset file | Branches | Would require |
+| --- | --- | --- |
+| `dev.json` | `dev` | One approving review; `CI Success`; CodeQL; Socket; `codecov/project`; `codecov/patch` |
+| `test.json` | `test` | `ci / CI Success`, `codeql / Analyze (javascript-typescript)`, `integration / Integration Success` |
+| `pprd-prod.json` | `pprd`, `prod` | The `test` checks plus `load-security / Load & Security Success` |
+
+<Warning>
+  None of these files is imported. On 01/12/2026 the only active ruleset,
+  "protect main branch", blocks deletion and force pushes on `dev`, `test`,
+  `pprd` and `prod`, and requires no reviews or checks. A pull request into
+  `dev` can therefore merge with failing checks. Only the repository owner
+  account can import rulesets.
+</Warning>
+
+The checks named `ci / …`, `codeql / …` and so on exist only on promotion runs,
+because a reusable workflow's checks are named after the calling job. Once
+`test.json` and `pprd-prod.json` are imported, a commit that hasn't passed a
+promotion run can't reach those branches, even by hand.
+
+## Synthetic checks
+
+`tests/synthetic/` holds Checkly checks, configured in `checkly.config.ts` to run
+from `ap-south-1` and `ap-southeast-1` against `CHECKLY_TARGET_URL` (default
+`https://theroyalglow.in`):
+
+| Check | Every |
+| --- | --- |
+| API health responds in under 500 ms | 5 minutes |
+| Homepage loads and services render | 10 minutes |
+| Booking dialog opens and time slots load | 15 minutes |
+| Sign-in page renders the Google button | 30 minutes |
+| Admin dashboard loads or redirects to sign-in | 30 minutes |
+
+No workflow deploys them. They are deployed with `npx checkly deploy
+--schedule-on-deploy`, and the Checkly dashboard shows whether they are live.
+
+<Warning>
+  The sign-in and admin dashboard checks expect a `/sign-in` page with the
+  heading "Sign in to Royal Glow". Neither exists: customers sign in on the
+  homepage, through Google One Tap or the Sign in button. Both checks fail until
+  they are updated.
+</Warning>
 
 ## Commands
 
-```bash
-bun run test              # Unit tests (excludes integration + E2E)
-bun run test:unit         # Unit tests only
-bun run test:integration  # Integration tests (requires Neon test branch)
-bun run test:e2e          # Playwright E2E
-bun run test:coverage     # Unit tests with coverage report
-```
+Run from the repository root.
 
-## Meticulous AI — Visual Regression
+| Command | Does |
+| --- | --- |
+| `bun run test` or `bun run test:unit` | All Vitest projects, live suites excluded |
+| `bunx vitest run --project web <path>` | One project, filtered by a path substring |
+| `bun run test:coverage` | The same run with coverage in `coverage/` |
+| `bun run test:integration` | The live suites, against `DATABASE_URL` |
+| `bun run test:e2e` | Web Playwright journeys |
+| `bun run --filter @rgss/admin test:e2e` | Admin Playwright specs |
+| `bun run --filter @rgss/cms test:e2e` | CMS Playwright spec |
+| `bun run --filter @rgss/invoice test:runtime` | Invoice Node runtime test |
+| `bun run lint` / `bun run typecheck` | Workspace lint and types |
+| `bun audit` | Dependency audit |
+| `bunx drizzle-kit check` (in `packages/db`) | Migration history check |
 
-Meticulous records real user sessions on pprd, then replays them as visual regression tests on every PR. Zero test code required — it learns from real usage.
+Vitest path filters are substrings, not globs: use `complete/route.test`, not a
+path containing `[id]`. A full `bunx vitest run` takes several minutes.
 
-**What Meticulous catches that Playwright doesn't:**
-
-- Subtle font rendering changes
-- 1px layout shifts after CSS changes
-- Colour/spacing regressions in components you didn't touch
-- Responsive breakpoint issues on real device viewports
+`bun run lint` doesn't cover every file (Playwright specs, for example), so also
+run `bunx biome check <changed files>`.

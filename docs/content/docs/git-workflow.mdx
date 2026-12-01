@@ -1,213 +1,176 @@
 ---
 title: Git Workflow
-description: Branch strategy, CI/CD pipeline, commit conventions, and database-per-environment for Royal Glow.
+description: Branches, pull requests, promotion, the Neon branch behind each environment, commit conventions, hooks and dependency updates.
 icon: git-branch
 ---
-> **Policy update (2026-09-09):** Environment promotions now use checked fast-forward updates through `promote.yml`, preserving identical commits without promotion PRs. Release Please targets `dev`. See `knowledge-base/branch-promotions.md` for the current procedure; older merge-based examples below are historical.
-
-
 
 <Info>
-  **In one line:** Collaborative workflow with four persistent branches
-  (`dev → test → pprd → prod`), each mapped to a Neon DB branch. Gates get
-  stricter at every stage, **no direct pushes to `prod`**, and commits follow
-  Conventional Commits.
+  **In one line:** work branches off `dev` and merges back through a reviewed,
+  usually squashed pull request. The **Promote validated commit** workflow then
+  fast-forwards the same commit through `test`, `pprd` and `prod`. There is no
+  `main` branch and no promotion pull request.
 </Info>
 
-## Branch Strategy
+## Branches
 
-The platform uses **4 persistent branches**, each mapped to an environment:
-
-| Branch | Environment | Neon Branch | Purpose |
-| --- | --- | --- | --- |
-| `prod` | Production | `prod` | Live traffic — real customers |
-| `pprd` | Pre-production | `pprd` | Final validation before going live |
-| `test` | Test / QA | `test` | Integration tests, CI |
-| `dev` | Development | `dev` | Active development work |
-
-**Flow direction:** `dev → test → pprd → prod`
-
-Work happens on `dev` (or short-lived feature branches off `dev`). Code must pass all CI gates at each stage before being promoted. **No direct pushes to `prod`.**
-
-## Branch Protection Rules
-
-| Branch | Protection |
-| --- | --- |
-| `prod` | Ruleset protections, production security/load gates |
-| `pprd` | Ruleset protections, integration and security/load gates |
-| `test` | Ruleset protections, CI and integration/E2E gates |
-| `dev` | Ruleset protections, CI and security gates |
-
-GitHub Rulesets are the only merge gate: a reviewed pull request into `dev` that
-satisfies the required status checks is merged directly. See
-[Engineering Workflow](/engineering/index) and
-[GitHub Rulesets](/github/rulesets) for the current policy.
-
-## Database Per Environment
-
-All environments use **Neon DB branches** within a single Neon project — no separate paid projects needed.
-
-| Branch | Neon Branch | Reset Policy |
+| Branch | Role | Neon branch |
 | --- | --- | --- |
-| `prod` | `prod` | Never reset — live customer data |
-| `pprd` | `pprd` | Auto-reset daily from `prod` + PII stripped |
-| `test` | `test` | Wiped and reseeded before each CI run |
-| `dev` | `dev` | Developer sandbox, scales to zero when idle |
+| `dev` | Integration branch; every pull request targets it | `dev` |
+| `test` | First promotion stage | `test` |
+| `pprd` | Pre-production stage | `pprd` |
+| `prod` | Production and the repository's default branch; Render and Mintlify build from it | `prod` |
 
-## Prod → pprd Data Replication
+The four branches always hold commits that were first merged into `dev`.
+`test`, `pprd` and `prod` move only by fast-forward, so a commit keeps its SHA
+and message at every stage. Branches may point at different commits while a
+promotion is under way.
 
-Every 24 hours, a GitHub Actions cron job uses the **Neon Branch Reset API** to sync pprd from prod.
+## Working on a change
 
 <Steps>
-<Step title="Reset the branch">
-Call the Neon API to reset the `pprd` branch from `prod`.
+<Step title="Branch from dev">
+  Use a prefix: `feat/`, `fix/`, `chore/` or `docs/`, followed by a short
+  kebab-case name. Codex tasks use `codex/<description>`.
 </Step>
-<Step title="Anonymise PII">
-Run a PII anonymisation script — names, phone numbers, and emails are replaced with fake data.
+<Step title="Keep it current">
+  Rebase onto `dev` when it moves; don't merge `dev` into your branch without a
+  reason.
 </Step>
-<Step title="Ready for UAT">
-pprd is now a clean, realistic copy of prod without real customer data.
+<Step title="Open a pull request into dev">
+  Open it early; a draft is fine. CI, CodeQL, Integration & E2E and Load &
+  Security run on it. See [Testing](/content/docs/testing) for what each checks.
+</Step>
+<Step title="Review and merge">
+  Get one approving review, then squash-merge. When the pull request's commits
+  must be kept, merge it once with the structural subject
+  `chore(merge): merge PR #<number>` and a plain or empty body, so Release
+  Please doesn't list its changes twice.
+</Step>
+<Step title="Promote">
+  Run **Promote validated commit** from `dev` with the target environment.
+  [Deployment](/content/docs/deployment#from-a-pull-request-to-production)
+  covers the checks, the production approval and the deploy that follows.
 </Step>
 </Steps>
 
-This is faster than `pg_dump` / `pg_restore` because Neon branching is a near-instant copy-on-write operation at the storage layer.
+To undo a change that has been promoted, land a revert on `dev` and promote it.
+Never force-push an environment branch: a release tag that falls out of history
+breaks Release Please, as happened with 0.3.0 in September 2026.
 
-```yaml
-# .github/workflows/replicate-prod-to-pprd.yml
-on:
-  schedule:
-    - cron: '0 1 * * *'  # 1 AM UTC daily
-```
+## Branch protection
 
-## CI/CD Pipeline
-
-Gates are cumulative — each stage adds checks on top of the previous one.
-
-<Tabs>
-<Tab title="PR to dev">
-
-```text
-✅ Lint + Format (Biome + Ultracite)
-✅ Type check (tsc --noEmit)
-✅ Unit tests (Vitest)
-```
-
-</Tab>
-<Tab title="PR to test">
-
-```text
-✅ Lint + Format
-✅ Type check
-✅ Unit tests
-✅ Integration tests (Neon test branch)
-✅ Playwright E2E tests
-✅ Lighthouse CI (performance ≥ 95; accessibility, best practices, SEO = 100)
-```
-
-</Tab>
-<Tab title="PR to pprd">
-
-```text
-✅ All tests from test branch
-✅ k6 load test against pprd environment
-✅ OWASP ZAP security scan
-✅ Smoke test Playwright suite
-```
-
-</Tab>
-<Tab title="PR to prod">
-
-```text
-✅ All CI gates passing
-✅ Manual approval required
-🚀 Deploy apps/web + apps/admin to AWS through SST
-```
-
-</Tab>
-</Tabs>
-
-## Commit Conventions
-
-Use **Conventional Commits** for clean history and automatic changelog generation:
-
-```text
-feat: add booking confirmation email
-fix: correct availability calculation for same-day slots
-chore: update dependencies
-docs: update testing plan
-test: add E2E test for admin booking flow
-refactor: extract pricing logic to service layer
-perf: cache service catalog in Upstash Redis
-security: add rate limiting to /api/leads
-```
-
-## Pre-Commit Hooks
-
-Every `git commit` automatically runs **Biome** lint + format on staged files via Husky + lint-staged:
-
-```bash
-# What runs on every commit (~200ms):
-biome check --write --staged
-```
-
-This catches formatting issues and obvious lint errors **before they ever reach CI** — saving pipeline minutes and avoiding "fix lint" commits.
-
-## Secrets Management
-
-| Secret | Where Stored |
+| Protection | State on 1 December 2026 |
 | --- | --- |
-| `DATABASE_URL_PROD/PPRD/TEST/DEV` | GitHub Actions encrypted secrets |
-| `DATABASE_URL_UNPOOLED_*` | GitHub Actions encrypted secrets |
-| `RESEND_API_KEY` | GitHub Actions encrypted secret |
-| `BETTER_AUTH_SECRET` | GitHub Actions encrypted secret |
-| `GOOGLE_OAUTH_CLIENT_ID/SECRET` | GitHub Actions encrypted secret |
+| Ruleset "protect main branch" | Active on `dev`, `test`, `pprd` and `prod`: blocks deletion and non-fast-forward pushes |
+| `.github/rulesets/dev.json` | Not imported. Would require one approving review and the CI, CodeQL, Socket and Codecov checks on pull requests into `dev` |
+| `.github/rulesets/test.json`, `pprd-prod.json` | Not imported. Would require the checks that only a promotion run produces |
+
+Until the committed rulesets are imported, review and passing checks on `dev`
+are a convention, not something GitHub enforces. Only the repository owner
+account can import rulesets. [GitHub Rulesets](/github/rulesets) describes them.
+
+## A Neon branch per environment
+
+All environments share one Neon project. Each Git branch name matches a Neon
+branch, but no Git event changes a database: migrations and resets are separate
+workflows.
+
+| Neon branch | What it holds |
+| --- | --- |
+| `prod` | Live data. Never reset |
+| `dev` | Development data. The local `.env.local` files point at it, and opt-in live suites and admin E2E journeys write throwaway rows to it and remove them |
+| `test` | Migrated with the others. CI doesn't use it: CI runs on a throwaway PostgreSQL on the runner |
+| `pprd` | Meant to be reset from `prod` daily and anonymised. That isn't happening; see below |
+
+Migrations are applied by dispatching `migrate.yml` for each branch, in the order
+`dev`, `test`, `pprd`, `prod`; migrations 0000–0045 were on all four on
+29 November 2026. Payload's `cms` schema uses `cms-migrate.yml`. Schema changes
+follow **generate → review → commit → migrate**, and a mistake is fixed with a
+new forward migration, never by editing an applied one.
+
+### pprd replication
+
+`replicate-prod-to-pprd.yml` runs daily at 01:00 UTC. When configured, it resets
+`pprd` from `prod` through the Neon API, runs `scripts/anonymize-preprod.ts` to
+mask phone numbers and replace names and emails, and pings the `PPRD_SYNC`
+heartbeat.
 
 <Warning>
-  **Never commit secrets to git.** Use `.env.local` locally (gitignored) and
-  GitHub Actions secrets in CI.
+  The workflow isn't configured. Its runs end green, but the replication job is
+  skipped: on 30 November 2026 the preflight reported `DATABASE_URL_PPRD`,
+  `NEON_PROD_BRANCH_ID` and `NEON_PPRD_BRANCH_ID` missing. `pprd` is therefore
+  not refreshed from `prod`. Add the secret and the two variables to turn it on;
+  the workflow needs no edit.
 </Warning>
 
-## Deployment
+## Commit messages
 
-<Tabs>
-<Tab title="AWS (current)">
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-- `apps/web` and `apps/admin`: Lambda (ARM64) + CloudFront + S3 per app through `sst.aws.Nextjs`
-- `deploy-aws.yml` on push to `prod`: GitHub OIDC → `bunx sst deploy --stage production`; when `AWS_DOMAINS_LIVE=true`, retry both public health endpoints up to 6 times with 15-second waits
-- Recovery: inspect SST/Pulumi logs, stack state, and both applications, then manually deploy a known-good `git_ref` if needed
-- Cloudflare remains authoritative DNS; SST manages only required validation and alias records
+```text
+<type>(<scope>): <subject>
 
-</Tab>
-<Tab title="Other workloads">
+<body: why the change was made>
 
-- Payload CMS (`apps/cms`) remains on Render
-- Invoice PDF service (`apps/invoicing`) remains on Cloud Run
-- Neon, Upstash, QStash, Ably, Resend, and Cloudflare R2 remain unchanged
+<footer: references, BREAKING CHANGE, Co-authored-by>
+```
 
-</Tab>
-</Tabs>
+| Type | Use for |
+| --- | --- |
+| `feat` | A new capability for users |
+| `fix` | A bug fix |
+| `perf` | A performance improvement |
+| `refactor` | A code change that neither fixes a bug nor adds a feature |
+| `test` | Adding or fixing tests |
+| `docs` | Documentation only |
+| `chore` | Tooling, dependencies and other changes with no effect on users |
 
-## Weekly Backup
+Write the subject in the imperative, lowercase after the type, with no trailing
+period, in 50 characters where possible and never more than 72. Release Please
+builds the version and changelog from these messages on `dev`; see
+[Versioning](/releases/versioning). Nothing checks commit messages
+automatically, so the review is the check.
 
-Every Sunday at 2 AM UTC, a GitHub Actions workflow:
+## Pre-commit hook
 
-<Steps>
-<Step title="Dump">
-Run `pg_dump` against the Neon `prod` branch.
-</Step>
-<Step title="Upload">
-Upload the compressed dump to Cloudflare R2 (`backups/weekly/`).
-</Step>
-<Step title="Retain">
-Keep 8 weeks of backups.
-</Step>
-<Step title="Heartbeat">
-Ping the BetterStack heartbeat on success.
-</Step>
-</Steps>
+Husky runs one hook, `.husky/pre-commit`:
 
-## Related
+```bash
+bunx lint-staged --hide-unstaged
+```
 
-- [Testing](/content/docs/testing) — Full CI gate specifications
-- [Deployment](/content/docs/deployment) — Platform configuration details
-- [Environment Variables](/content/docs/environment-variables) — All secrets and their purpose
+lint-staged runs `biome check --write --no-errors-on-unmatched` on staged
+`*.ts`, `*.tsx`, `*.json` and `*.css` files and adds the fixes to the commit. A
+Biome error that it can't fix stops the commit. Type checks and tests don't run
+locally on commit; CI runs them.
+
+## Dependency updates
+
+Renovate opens dependency pull requests against `dev`. The scheduled workflow
+`renovate-schedule.yml` requests a run on Monday, Wednesday and Friday at 00:00
+UTC.
+
+- Routine updates arrive in two batches, with at most two Renovate pull requests
+  open at a time.
+- Every major update waits for approval on the **Dependency updates** dashboard.
+- Nothing is merged automatically.
+- Security fixes are raised separately from the routine batches.
+
+`knowledge-base/dependency-automation.md` has the batching and migration rules.
+
+## Related pages
+
+<Columns cols={2}>
+  <Card title="Deployment" href="/content/docs/deployment">
+  Promotion, Deploy AWS and rollbacks
+</Card>
+  <Card title="Testing" href="/content/docs/testing">
+  The checks on pull requests and promotions
+</Card>
+  <Card title="Operations" href="/content/docs/operations">
+  Migrations, schedules and backups
+</Card>
+  <Card title="Environment Variables" href="/content/docs/environment-variables">
+  Secrets for each app and workflow
+</Card>
+</Columns>

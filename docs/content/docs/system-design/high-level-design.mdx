@@ -1,36 +1,42 @@
 ---
 title: High-Level Design
-description: Architecture overview, technology decisions matrix, data model, auth design, and API patterns for Royal Glow.
+description: Architecture overview, technology decisions matrix, data model, authorization design, and API patterns for Royal Glow.
 icon: network
 ---
 
 ## Executive Summary
 
-Royal Glow Salon & Spa is a premium beauty and wellness establishment in Bengaluru, India. This document describes the high-level design of the full-stack digital operations platform.
+Royal Glow Salon & Spa is a premium beauty and wellness business in Bengaluru,
+India, with more than one branch. This document describes the high-level design
+of its full-stack digital operations platform.
 
 <Info>
-  Royal Glow uses a **monolithic modular** monorepo on Next.js 16 + Neon. The customer and admin apps run on AWS Lambda behind CloudFront through SST, with Cloudflare retained for authoritative DNS and R2 storage. The platform is designed for 20k–50k users, India-first (DPDP, IST, paise, GST 18%), with Lighthouse ≥95 performance and 100 accessibility/SEO.
+  Royal Glow uses a **monolithic modular** monorepo on Next.js 16 + Neon. The
+  customer and admin apps run on AWS Lambda behind CloudFront through SST,
+  Payload CMS runs on Render, and the invoice portal runs on Cloudflare Workers.
+  The platform is India-first (DPDP, IST, paise, GST per branch and SAC code),
+  with Lighthouse targets of ≥95 performance and 100 accessibility/SEO.
 </Info>
 
-### Scale Targets
+### Scale and size
 
-| Name | Type | Description |
+| Name | Value | Description |
 | --- | --- | --- |
-| `Registered users` | `20,000–50,000` | Future-proof target |
-| `Daily active users` | `50–200` | Expected steady state |
 | `Concurrent users (peak)` | `50` | Load-test target |
-| `Application routes` | `~104 pages` | Customer (web) + admin (incl. staff self-service) + API |
-| `Database tables` | `38` | 15 Drizzle schema files |
-| `API endpoints` | `~90 route handlers` | Thin orchestrators across web + admin + jobs |
-| `Background jobs` | `19` | Scheduled + triggered + cron |
+| `Branches` | `Any number` | Rayasandra and Marathahalli in the seed data |
+| `Pages` | `55` | 23 web + 32 admin |
+| `Route handlers` | `126` | 22 web + 104 admin, including 28 job routes |
+| `Database tables` | `59` | 21 Drizzle schema files |
+| `Background jobs` | `28 routes + 1 workflow` | QStash schedules and delayed jobs, plus the GitHub Actions pprd sync |
 
 ### Key Constraints
 
 | Name | Type | Description |
 | --- | --- | --- |
 | `Solo developer` | `constraint` | No microservices, minimal ops overhead, single consistent stack |
-| `₹0/month infrastructure` | `constraint` | All free tiers at launch |
-| `India-first` | `constraint` | DPDP Act, IST timezone, INR (paise), GST 18% |
+| `Free tiers at launch` | `constraint` | Every external service starts on a free plan |
+| `India-first` | `constraint` | DPDP Act, IST business days, INR (paise), GST per branch and SAC code |
+| `Branch isolation` | `constraint` | People see only their branches; money and private notes stay with their branch |
 | `Premium brand` | `constraint` | Lighthouse ≥95 performance, 100 accessibility/SEO |
 
 ## Architecture Overview
@@ -42,13 +48,13 @@ Presentation  →  API (thin)  →  Business Logic  →  Data Access  →  Datab
 apps/{web,admin}  apps/{web,admin}/api  packages/business  packages/db  Neon PostgreSQL
 ```
 
-| Name | Type | Description |
-| --- | --- | --- |
-| `Presentation` | `apps/web + apps/admin (app, components)` | May import: business, db, types, errors. Must not import: nothing restricted. |
-| `API (thin)` | `apps/web/app/api + apps/admin/app/api` | May import: business, db, types, errors. Must not import: UI components. |
-| `Business Logic` | `packages/business` | May import: types, errors. Must not import: db, framework, UI. |
-| `Data Access` | `packages/db` | May import: types. Must not import: business, framework, UI. |
-| `Types/Validation` | `packages/types` | May import: nothing. Must not import: everything else. |
+| Layer | Location | May import | Must not import |
+| --- | --- | --- | --- |
+| Presentation | `apps/web`, `apps/admin` (app, components) | business, db, types, errors | — |
+| API (thin) | `apps/web/src/app/api`, `apps/admin/src/app/api` | business, db queries, types, errors | UI components |
+| Business Logic | `packages/business` | types, errors | db, framework, UI |
+| Data Access | `packages/db` | types | business, framework, UI |
+| Types/Validation | `packages/types` | — | everything else |
 
 ### Hosting Topology
 
@@ -56,76 +62,80 @@ apps/{web,admin}  apps/{web,admin}/api  packages/business  packages/db  Neon Pos
 Browser/PWA
     │ HTTPS
     ▼
-Cloudflare authoritative DNS (DNS only; no application compute)
+Cloudflare authoritative DNS (DNS-only aliases for web and admin)
     │
     ├── theroyalglow.in ──────── CloudFront ── Lambda (apps/web)
-    └── admin.theroyalglow.in ── CloudFront ── Lambda (apps/admin)
-                                      │
-                                      ├── SST sst.aws.Nextjs / OpenNext
-                                      ├── Neon PostgreSQL (dev/test/pprd/prod)
-                                      ├── Upstash Redis + QStash (rate limiting + jobs)
-                                      ├── Ably (realtime)
-                                      └── Cloudflare R2 (images, PDFs, backups)
-
-Unchanged workloads:
-    ├── Render Singapore (Payload CMS at cms.theroyalglow.in)
-    └── Cloud Run (@rgss/invoicing PDF render service)
+    ├── admin.theroyalglow.in ── CloudFront ── Lambda (apps/admin, incl. /api/jobs/*)
+    │                                 │
+    │                                 ├── Neon PostgreSQL (dev/test/pprd/prod)
+    │                                 ├── Upstash Redis (rate limits) + QStash (jobs)
+    │                                 ├── Ably (realtime)
+    │                                 ├── Resend (email) + Web Push
+    │                                 └── Cloudflare R2 (media, private PDFs, backups)
+    │
+    ├── cms.theroyalglow.in ──── Render Singapore (Payload CMS, cms schema in Neon)
+    └── invoice-staging.theroyalglow.in ── Cloudflare Worker (invoice portal: D1, R2,
+                                            Durable Objects, Cloudflare Access)
 ```
+
+PDF rendering follows Admin's `INVOICING_SERVICE_URL`: the signed Node renderer
+(`apps/invoice/src/node`) or the Worker, which serves the same contract.
 
 ## Technology Decisions Matrix
 
 | Category | Choice | Key Reason |
 | --- | --- | --- |
-| Framework | Next.js 16 (App Router) | SSR + SSG + API routes in one framework |
-| Toolchain | Bun | Fast installs, scripts, and monorepo workspace support |
-| Database | Neon PostgreSQL 16 | Branching, serverless, all jobs via QStash |
-| ORM | Drizzle ORM | Pure TypeScript, no runtime binary |
-| Auth | Better Auth | Self-hosted, Google OAuth, RBAC plugin |
-| Web + Admin Compute | AWS Lambda + CloudFront via SST `sst.aws.Nextjs` | ARM64 SSR Lambda and CloudFront distribution per app; OpenNext packaging |
-| CMS Hosting | Render (Singapore) | Payload CMS remains on its existing Node service |
-| PDF Rendering | Google Cloud Run | Existing invoicing service remains separate |
-| Realtime | Ably | 6M messages/mo free vs Pusher's 200k/day |
-| CMS | Payload CMS v3 | Self-hosted Next.js plugin, zero vendor lock-in |
-| Email (transactional) | Resend | Modern DX, React Email templates |
-| Email (marketing) | Brevo | Unsubscribe management, DPDP-compliant |
-| Rate Limiting + Queue | Upstash Redis + QStash | Redis stores distributed API rate-limit state; QStash runs background jobs. Catalogue and availability responses are not cached. |
-| File Storage | Cloudflare R2 | S3-compatible, zero egress fees; unchanged by AWS compute |
-| Analytics | PostHog | 1M events/mo, feature flags, DPDP-compliant |
-| Error Monitoring | Sentry | Guarded web/admin browser capture, wrapped API exceptions, and optional Cloud Run invoicing capture. Payload CMS and production source-map upload are not currently wired. |
-| Validation | Zod | TypeScript-native inference, industry standard |
-| Styling | Tailwind CSS v4 | Utility-first, design tokens |
-| Components | shadcn/ui + Radix | Copy-paste ownership, Radix accessibility |
+| Framework | Next.js 16 (App Router) | SSR + SSG + route handlers in one framework |
+| Toolchain | Bun + Turborepo | Fast installs, scripts, and monorepo task caching |
+| Database | Neon PostgreSQL | Branching, serverless, all jobs via QStash |
+| ORM | Drizzle ORM | Pure TypeScript, no runtime binary, `db.batch()` transactions |
+| Auth | Better Auth | Self-hosted Google OAuth with sessions in Neon |
+| Web + Admin compute | AWS Lambda + CloudFront via SST `sst.aws.Nextjs` | ARM64 SSR Lambda and CloudFront distribution per app |
+| CMS | Payload CMS v3 on Render | Self-hosted, owns content and the catalogue |
+| Invoice portal | Cloudflare Workers, D1, Durable Objects | Small, separate finance portal on the free plan |
+| PDF rendering | Takumi (Worker) or @react-pdf/renderer (Node) | Both read the issued invoice's snapshot |
+| Realtime | Ably | Branch-scoped, revocable token capabilities |
+| Email | Resend | Transactional and marketing mail from one provider |
+| Rate limiting + queue | Upstash Redis + QStash | Distributed rate limits; signed scheduled and delayed jobs |
+| File storage | Cloudflare R2 | S3-compatible, zero egress fees |
+| Analytics | PostHog + Clarity | Consent-gated product analytics and UX insight |
+| Error monitoring | Sentry | Separate web and admin projects |
+| Validation | Zod | TypeScript-native inference, shared contracts |
+| Styling | Tailwind CSS v4 | Utility-first, shared brand tokens |
+| Components | shadcn/ui-style + Radix | Owned code, accessible primitives |
 
 ## Data Architecture
 
 ### Database Strategy
 
-**Neon PostgreSQL 16** with Git-like branching.
+**Neon PostgreSQL** with Git-like branching.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| `prod` | `Production` | Never reset |
-| `pprd` | `Pre-production` | Auto-reset daily from prod + PII stripped |
-| `test` | `QA / CI` | Wiped and reseeded every CI run |
-| `dev` | `Development` | Developer sandbox |
+| `prod` | `Production` | Never reset; forward-migrated |
+| `pprd` | `Pre-production` | Reset from prod by the daily replication workflow, with PII anonymised |
+| `test` | `QA / CI` | May be reset from prod under the ratified data-loss policy |
+| `dev` | `Development` | Developer database; never reset, forward-migrated |
 
-### Data Model Overview (38 tables)
+### Data Model Overview (59 tables)
 
-| Domain | Tables | Key Entities |
+| Domain | Tables | Key entities |
 | --- | --- | --- |
 | Auth | 4 | `user`, `session`, `account`, `verification` |
 | Profiles | 2 | `customer_profile`, `staff_profile` |
-| Services | 3 | `service_category`, `service`, `service_staff` |
-| Scheduling | 4 | `staff_schedule`, `staff_time_off`, `holiday`, `waitlist` |
-| Bookings | 4 | `booking`, `booking_service`, `booking_note`, `booking_history` |
-| Billing | 2 | `invoice`, `invoice_item` |
-| SPA Memberships | 2 | `spa_membership`, `spa_membership_tier` |
+| Branches & tax | 4 | `branch`, `branch_setting`, `branch_tax_version`, `invoice_sequence` |
+| Services | 5 | `service_category`, `service`, `staff_service`, `service_branch`, `service_category_branch` |
+| Scheduling | 4 | `staff_schedule`, `staff_time_off`, `business_hour`, `holiday` |
+| Bookings | 6 | `booking`, `booking_service`, `booking_status_log`, `booking_reassignment`, `customer_booking_request`, `waitlist` |
+| Staff occupancy | 2 | `staff_occupancy`, `staff_work` |
+| Billing | 5 | `invoice`, `invoice_item`, `customer_payment`, `invoice_payment_allocation`, `invoice_issue_outbox` |
+| SPA memberships | 5 | `spa_membership_tier`, `spa_membership`, `membership_hold`, `membership_session_completion`, `membership_correction` |
 | Offers | 3 | `offer`, `offer_service`, `offer_redemption` |
-| CRM/Leads | 5 | `lead`, `lead_note`, `customer_tag`, `customer_tag_assignment`, `customer_note` |
-| Loyalty | 2 | `loyalty_account`, `loyalty_transaction` |
+| CRM & leads | 5 | `lead`, `lead_note`, `customer_tag`, `customer_tag_assignment`, `customer_note` |
+| Loyalty | 3 | `loyalty_account`, `loyalty_transaction`, `loyalty_allocation` |
+| Settlement | 4 | `settlement_period`, `settlement_entry`, `branch_settlement`, `settlement_position` |
 | Notifications | 2 | `notification`, `push_subscription` |
-| Branches | 1 | `branch` |
-| System | 5 | `daily_sales_summary`, `monthly_gst_summary`, `audit_log`, `system_setting`, `feature_flag_override` |
+| System | 5 | `daily_sales_summary`, `monthly_gst_summary`, `audit_log`, `system_setting`, `realtime_revocation` |
 
 ### Key Data Conventions
 
@@ -133,54 +143,54 @@ Unchanged workloads:
 | --- | --- | --- |
 | `Primary keys` | `text via nanoid()` | Prevents enumeration attacks |
 | `Money` | `integer (paise)` | ₹1,000.00 = 100000 |
+| `Tax rates` | `integer basis points` | 500 = 5%, per branch and SAC code |
 | `Timestamps` | `timestamptz` | Stored UTC, displayed IST |
 | `Date display` | `DD/MM/YYYY` | en-IN locale |
 | `Currency display` | `₹1,00,000.00` | Indian numbering |
 | `Soft deletes` | `not used` | Hard deletes with audit_log |
 | `Naming` | `snake_case` | Singular table names |
-| `Enums` | `native CREATE TYPE` | PostgreSQL enums |
-| `Snapshots` | `frozen` | Price/name on invoice_item and booking_service |
-| `GST` | `18% inclusive` | base = price ÷ 1.18 |
+| `Enums` | `native CREATE TYPE` | 27 PostgreSQL enums |
+| `Snapshots` | `frozen` | Price/name on booking_service and invoice_item; issuer and tax facts on invoice |
+| `Revisions` | `append-only` | Branch settings and tax versions are never edited |
 
 ### Current Data Paths and Planned Cache
 
 | Name | Type | Description |
 | --- | --- | --- |
-| `Current source` | `Neon PostgreSQL` | `/api/services` reads catalogue rows directly; `/api/availability` reads business-hours settings directly. |
-| `Current Redis use` | `Upstash Redis` | Distributed API rate-limit state only; no catalogue or availability response cache. |
-| `Planned cache` | `Upstash Redis` | Five-minute catalogue and conflict-aware availability caches may be added later; Neon remains authoritative. |
+| `Current source` | `Neon PostgreSQL` | `/api/services` reads catalogue rows directly; `/api/availability` reads the branch's settings directly. |
+| `Current Redis use` | `Upstash Redis` | Distributed API rate-limit state only. |
+| `Planned cache` | `Upstash Redis` | Five-minute catalogue and availability caches may be added later; Neon remains authoritative. |
 
 ## Authentication & Authorization
-
-### Auth Architecture
 
 <Tabs>
 
 <Tab title="Provider & Sessions">
 
 - **Provider:** Google OAuth 2.0 only (no email/password)
-- **Sessions:** PostgreSQL `session` table (HttpOnly, Secure, SameSite=Lax cookies)
-- **CSRF:** Built-in via Better Auth
+- **Sessions:** PostgreSQL `session` table (HttpOnly, Secure, SameSite=Lax cookies), shared across `.theroyalglow.in`
 - **Token type:** Session-based (not JWT) — revocable, server-validated
+- **Cache:** a signed session cookie cache for middleware; roles are never trusted from it
 
 </Tab>
 
-<Tab title="RBAC Model">
-
-Six roles in ascending privilege:
+<Tab title="Branch roles">
 
 ```text
 Customer → Staff → Receptionist → Manager → Owner → Developer
 ```
 
-| Role | Access |
-| --- | --- |
-| Customer | Public pages, own bookings/profile/gems |
-| Staff | Own schedule, assigned booking notes, leave requests |
-| Receptionist | Lowest admin role — bookings, billing, memberships, leave approvals |
-| Manager | Full operational access — staff, services, reports, settings |
-| Owner | Full business access including `admin.theroyalglow.in/users` |
-| Developer | Everything + `admin.theroyalglow.in/integrations`, `admin.theroyalglow.in/logs` |
+| Role | Held through | Access |
+| --- | --- | --- |
+| Customer | — | Public pages, own bookings, profile, membership and gems |
+| Staff | Active staff profile at one branch | Own schedule and leave |
+| Receptionist | Active staff profile at one branch | Lowest admin role — bookings, checkout, memberships, CRM, leads, leave |
+| Manager | `branch.manager_user_id` | Staff, schedules, closures, reports at their branches |
+| Owner | `branch.owner_user_id` | Their branches, Users & Roles, settlement statements |
+| Developer | `user.role` (exactly one) | Every branch, branch setup, settings, tax, integrations, logs |
+
+`requireBranchRole(minRole)` re-reads these relationships on every admin request
+and resolves the active branch; `user.role` alone is only a navigation hint.
 
 </Tab>
 
@@ -189,7 +199,7 @@ Customer → Staff → Receptionist → Manager → Owner → Developer
 <Steps>
 
 <Step title="Initiate">
-User clicks "Sign in with Google".
+The customer taps "Sign in with Google" (or "Sign in to Book"); booking and UTM context is saved to `sessionStorage`.
 </Step>
 
 <Step title="Consent">
@@ -197,19 +207,19 @@ Redirect to the Google consent screen (shows "Royal Glow Salon & Spa").
 </Step>
 
 <Step title="Callback">
-User grants consent and Google calls back with an auth code.
+Google calls back to the app's own `/api/auth/callback/google` with an auth code.
 </Step>
 
 <Step title="Exchange">
-Better Auth exchanges the code for tokens and creates/finds the user in the DB.
+Better Auth exchanges the code for tokens and creates or finds the user.
 </Step>
 
 <Step title="Session">
-A session is created and an HttpOnly cookie is set.
+A session is created and an HttpOnly cookie is set for `.theroyalglow.in`.
 </Step>
 
 <Step title="Route">
-Has a `customer_profile`? YES → homepage. NO → `/onboarding`.
+A first sign-in goes to `/onboarding`. A returning customer without a profile can keep browsing and is sent there when they book; one with a profile returns to where they were.
 </Step>
 
 </Steps>
@@ -223,10 +233,8 @@ Has a `customer_profile`? YES → homepage. NO → `/onboarding`.
 ### Thin API Layer Pattern
 
 ```text
-Request → Parse → Zod Validate → Business Logic → Response
+Request → Authenticate/authorize → Zod validate → Business logic → Query layer → Response
 ```
-
-API routes are thin orchestrators. No database queries in route handlers.
 
 ### Standard Response Shape
 
@@ -242,36 +250,36 @@ API routes are thin orchestrators. No database queries in route handlers.
 
 | Name | Type | Description |
 | --- | --- | --- |
-| `Auth` | `catch-all per app` | Better Auth on web + admin (`/api/auth/[...all]`) |
-| `Customer` | `~20 endpoints` | theroyalglow.in/api — authenticated + public |
-| `Admin` | `~50 endpoints` | admin.theroyalglow.in/api — role-gated |
-| `Background Jobs` | `19 jobs` | admin.theroyalglow.in/api/jobs — QStash signature |
-| `Webhooks` | `signature-verified` | Inbound integration webhooks |
+| `Auth` | `catch-all per app` | Better Auth on web and admin (`/api/auth/[...all]`) |
+| `Customer` | `22 route files` | `theroyalglow.in/api` — public and signed-in customer endpoints |
+| `Admin` | `76 route files` | `admin.theroyalglow.in/api` — branch-role-gated operations |
+| `Background jobs` | `28 route files` | `admin.theroyalglow.in/api/jobs` — QStash signature required |
+| `Invoice portal` | `Worker routes` | Signed `/internal/v1/*` ingestion and `/v1/invoices` render routes, each behind its own Access service token |
 
 ## Non-Functional Requirements
 
-| Name | Type | Description |
+Targets, not measured guarantees.
+
+| Name | Target | Description |
 | --- | --- | --- |
-| `Latency` | `< 100ms` | Global response time |
 | `Availability` | `99.9%` | Uptime |
 | `Security` | `DPDP Act 2023` | India privacy compliance |
-| `Lighthouse Performance` | `≥ 95` | CI gate |
-| `Lighthouse Accessibility` | `100` | CI gate |
-| `Lighthouse SEO` | `100` | CI gate |
-| `Cost` | `₹0/month` | Infrastructure |
-| `Scalability` | `50 concurrent` | Peak users |
-| `RPO` | `~0 seconds` | Neon PITR |
-| `RTO` | `< 5 minutes` | Recovery time objective |
+| `Lighthouse Performance` | `≥ 95` | CI gate on web |
+| `Lighthouse Accessibility` | `100` | CI gate on web |
+| `Lighthouse SEO` | `100` | CI gate on web |
+| `Scalability` | `50 concurrent` | Peak users in the load test |
+| `RPO` | `near zero` | Neon point-in-time recovery within plan retention |
+| `RTO (app rollback)` | `3–5 minutes` | Redeploy a known-good `git_ref` |
 | `Accessibility` | `WCAG 2.1 AA` | Compliance level |
 
 ## Related Pages
 
 <Columns cols={2}>
   <Card title="Low-Level Design" href="/content/docs/system-design/low-level-design">
-  State machines, sequences, indexes, and security implementation
+  Lifecycles, sequences, invariants, and security implementation
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
-  All 53 tables, enums, and ID formats
+  All 59 tables, enums, and ID formats
 </Card>
   <Card title="Architecture" href="/content/docs/architecture">
   Condensed architecture overview

@@ -1,151 +1,306 @@
 ---
 title: Environment Variables
-description: Environment-variable ownership, validation, and deployment boundaries for the Royal Glow platform.
+description: Where each app's configuration is defined, which values production supplies and from where, and which names are retired.
 icon: sliders-horizontal
 ---
 
-Royal Glow has four application contracts: `apps/web`, `apps/admin`, `apps/cms`, and `apps/invoicing`. The web and admin apps run on AWS Lambda + CloudFront through SST, the CMS stays on Render, and invoicing stays on Google Cloud Run. Cloudflare remains the authoritative DNS provider and R2 storage provider; it does not host application compute.
-
-<Warning>
-  No single table is the complete environment contract. Use each app's validator or configuration file as the source of truth. Web and admin use `@t3-oss/env-nextjs`; invoicing parses `process.env` with Zod at startup; Payload, Sentry configuration, SST, and workflows also own variables outside those two Next.js validators.
-</Warning>
-
 <Info>
-  Optional integrations degrade gracefully only where their implementation explicitly guards missing configuration. For example, optional Sentry DSNs disable Sentry and optional invoice-service caller settings produce an invoice email without a PDF attachment. Never assume every missing integration variable is safe.
+  **In one line:** each app validates its own variables (`apps/web/src/env.ts`,
+  `apps/admin/src/env.ts`, `apps/invoice/src/node/env.ts`), Payload reads its
+  own, and production gets them from SST Secrets and GitHub variables for web and
+  admin, Render for the CMS, and Wrangler for the invoice Worker. Nothing reads a
+  committed `.env` file in production.
 </Info>
 
-## Quick Start
+## Where variables are defined
 
-<Steps>
-<Step title="Create app-local files">
+| App | Defined in | Local template | Production source |
+| --- | --- | --- | --- |
+| `apps/web` | `apps/web/src/env.ts` (t3-env + Zod), plus a few direct reads | root `.env.example` | `sst.config.ts`: SST Secrets and GitHub variables |
+| `apps/admin` | `apps/admin/src/env.ts`, plus direct reads in jobs and notifications | `apps/admin/.env.example` | `sst.config.ts`: SST Secrets and GitHub variables |
+| `apps/cms` | `apps/cms/src/payload.config.ts` and its hooks | `apps/cms/.env.example` | Render service `rgss-cms` (`infra/render/render.yaml`) |
+| Invoice Node renderer | `apps/invoice/src/node/env.ts` (Zod, at startup) | `apps/invoice/.env.example` | The host's environment (Cloud Run service `rgss-invoicing`) |
+| Invoice Worker | `apps/invoice/src/env.ts` (bindings and settings) | `apps/invoice/wrangler.jsonc` (staging template) | Wrangler config, vars and secrets |
+| Workflows | `.github/workflows/*.yml` | — | GitHub secrets, variables and environments |
+
+`packages/db` has no validator of its own. It reads `DATABASE_URL` the first time
+a query runs, and `drizzle.config.ts` uses `DATABASE_URL_UNPOOLED` when it is set.
+
+## Local setup
 
 ```powershell
 Copy-Item .env.example apps/web/.env.local
 Copy-Item apps/admin/.env.example apps/admin/.env.local
 Copy-Item apps/cms/.env.example apps/cms/.env.local
+Copy-Item apps/invoice/.env.example apps/invoice/.env
 ```
 
-`apps/web/.env.example` does not exist. The root `.env.example` is the starting template for the customer app.
+The templates hold placeholders and some names that nothing reads any more (see
+[Retired and unused names](#retired-and-unused-names)). Fill in what the
+validator for your app asks for, and leave optional values unset.
 
-</Step>
-<Step title="Reconcile with authoritative contracts">
+<Warning>
+  Both templates contain `SKIP_ENV_VALIDATION="false"`. Validation is skipped
+  when the variable has **any** non-empty value, including `"false"`, so delete
+  that line from your `.env.local`. Use the variable only for builds that
+  deliberately run without credentials, as CI does.
+</Warning>
 
-Check the relevant source before filling values:
+Web and admin treat an empty string as unset (`emptyStringAsUndefined`), because
+GitHub renders an unset variable as `''`. Optional values can therefore stay
+blank, but a blank required value still fails.
 
-- `apps/web/src/env.ts`
-- `apps/admin/src/env.ts`
-- `apps/cms/src/payload.config.ts`
-- `apps/invoicing/src/env.ts`
-- `sst.config.ts`
-- active workflows under `.github/workflows/`
+## Web and admin
 
-</Step>
-<Step title="Generate VAPID keys if push is enabled">
+Both Next.js apps read these. In production, `sst.config.ts` passes the same
+value to both Lambdas, except where a row says otherwise.
 
-```powershell
-bunx web-push generate-vapid-keys
-```
-
-</Step>
-<Step title="Validate the affected app">
-
-```powershell
-bun run --filter=@rgss/web typecheck
-bun run --filter=@rgss/admin typecheck
-bun run --filter=@rgss/invoicing typecheck
-```
-
-Required values are validated when their owning module loads. Builds and cold starts can therefore fail when a required value is absent or malformed.
-
-</Step>
-</Steps>
-
-## Source-of-Truth Files
-
-| Scope | Authoritative contract | Local template | Validation behavior |
-| --- | --- | --- | --- |
-| Customer app | `apps/web/src/env.ts` | root `.env.example` | t3-env + Zod at build/runtime module load |
-| Admin app | `apps/admin/src/env.ts` | `apps/admin/.env.example` | t3-env + Zod at build/runtime module load |
-| Payload CMS | `apps/cms/src/payload.config.ts` and storage configuration | `apps/cms/.env.example` | Payload/config startup checks |
-| Invoice renderer | `apps/invoicing/src/env.ts` | no committed app-specific template | Zod parse at service startup |
-| AWS + DNS deployment | `sst.config.ts`, `.github/workflows/deploy-aws.yml` | GitHub secrets/variables + SST secrets | workflow and SST deployment checks |
-| DB migrations | migration workflows and `packages/db/drizzle.config.ts` | GitHub environment secrets | direct, unpooled connection required |
-
-Some framework bootstrap files intentionally read `process.env` directly. Current examples include the Sentry config files, which must initialize before app modules can import typed env helpers. Do not copy that exception into ordinary application code.
-
-## Core Ownership
-
-### Database
-
-| Variable | Owners | Requirement |
+| Variable | Required | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | web, admin, CMS | Application query connection. Web and admin use the same Neon branch for an environment. |
-| `DATABASE_URL_UNPOOLED` | admin, migration workflows | Required by admin's current validator and mandatory for migration/DDL workflows. It is not part of the web validator. |
+| `DATABASE_URL` | Yes | Neon pooled connection for queries |
+| `BETTER_AUTH_SECRET` | Yes, 32+ characters | Signs sessions. Must be identical in web and admin so the shared cookie validates in both |
+| `BETTER_AUTH_URL` | Yes | Each app's own origin (`https://theroyalglow.in`, `https://admin.theroyalglow.in`) |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Yes | The shared Google OAuth client |
+| `ABLY_PRIVATE_KEY` | Yes | Server key that signs Ably token requests |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Yes | Rate-limit state |
+| `QSTASH_TOKEN` | Yes | Publishing triggered jobs |
+| `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | Yes | Verifying QStash deliveries to job routes |
+| `INTERNAL_JOB_TOKEN` | No | Job authentication through the `x-internal-job-token` header, used only when no QStash signing keys are set |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Web: key required. Admin: read directly | Transactional email. The sender defaults to `Royal Glow <contact@theroyalglow.in>` |
+| `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web: key required. Admin: read directly | Signing web push messages |
+| `COOKIE_DOMAIN` | No | Overrides the session cookie domain. Unset, production uses `.theroyalglow.in` and development uses none |
+| `APP_ENV`, `COMMIT_SHA` | No | Environment and release labels for logs, Sentry and `/api/health` |
+| `NEXT_PUBLIC_APP_URL` | Yes | Each app's own origin, set per app by `sst.config.ts` |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Yes | Google sign-in in the browser |
+| `NEXT_PUBLIC_ABLY_KEY` | Yes | A flag, not a key: `enabled` turns the realtime client on. Browsers get tokens from the server |
+| `NEXT_PUBLIC_CMS_URL` | No | The Payload origin |
 
-Migrations use the direct Neon endpoint. Never substitute the pgBouncer/pooled URL for DDL.
+### Web only
 
-### Authentication
-
-`BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_OAUTH_CLIENT_ID`, and `GOOGLE_OAUTH_CLIENT_SECRET` are owned by both Next.js apps. `BETTER_AUTH_SECRET` must be byte-identical across web and admin within one environment so the `.theroyalglow.in` session cookie remains valid.
-
-### Invoice PDF Service
-
-| Variable | Callers | Invoice service |
+| Variable | Required | Purpose |
 | --- | --- | --- |
-| `INVOICING_SERVICE_URL` | Optional in web and admin | Not used by the service itself |
-| `INVOICE_PDF_HMAC_SECRET` | Optional until the integration is enabled; must match the service | Required |
-| `R2_BUCKET_NAME`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_BASE_URL` | Not the caller contract | Required by `apps/invoicing/src/env.ts` |
-| `SENTRY_DSN` | Not the caller contract | Optional; Sentry is disabled when absent |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Yes | R2 access |
+| `NEXT_PUBLIC_R2_PUBLIC_URL` | No | Public media origin; also enables the R2 probe in `/api/health` |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Yes | Web push public key |
+| `NEXT_PUBLIC_POSTHOG_KEY` (`phc_…`), `NEXT_PUBLIC_POSTHOG_HOST` | Yes | PostHog, loaded only after analytics consent |
+| `NEXT_PUBLIC_CLARITY_ID` | No | Microsoft Clarity, after analytics consent |
+| `NEXT_PUBLIC_META_PIXEL_ID` | No | Meta Pixel, after marketing consent |
+| `NEXT_PUBLIC_SENTRY_DSN` | No | Web Sentry project; Sentry is off when unset |
+| `NEXT_PUBLIC_ADMIN_URL` | No | Admin origin for links and redirects |
+| `REVALIDATE_SECRET` | No | Authenticates the CMS's calls to `/api/revalidate`. Must equal the CMS value; without it the route answers 503 and CMS edits wait for the one-hour cache |
+| `CONTACT_INBOX_EMAIL` | No | Where `/contact` enquiries go; defaults to the public address on the page |
 
-The caller intentionally falls back to sending the invoice email without a PDF attachment when the URL or shared HMAC secret is absent.
+### Admin only
 
-### Sentry
-
-| Variable | Owner | Requirement |
+| Variable | Required | Purpose |
 | --- | --- | --- |
-| `NEXT_PUBLIC_SENTRY_DSN` | web Sentry bootstrap files | Optional direct read; web Sentry is disabled when absent |
-| `NEXT_PUBLIC_ADMIN_SENTRY_DSN` | admin validator/bootstrap | Optional; admin Sentry is disabled when absent |
-| `SENTRY_DSN` | invoicing service | Optional |
-| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` | CI/source-map upload when configured | Workflow-only, not app-runtime contracts |
-| `COMMIT_SHA`, `APP_ENV` | Sentry release/environment metadata | Optional deployment metadata |
+| `DATABASE_URL_UNPOOLED` | Yes | Neon direct connection |
+| `NEXT_PUBLIC_ADMIN_SENTRY_DSN` | No | Admin's own Sentry project |
+| `NEXT_PUBLIC_WEB_ORIGIN` | No | Customer site origin for links in messages; defaults to `https://theroyalglow.in` |
+| `SLACK_WEBHOOK_URL` | No | The Developer's daily and weekly summary across branches. Use a channel only the Developer reads. Unset, the post is skipped |
+| `BETTER_STACK_HEARTBEAT_<NAME>` | No | Heartbeat URL a job pings on success. An unset name is a no-op |
+| `INVOICING_SERVICE_URL`, `INVOICE_PDF_HMAC_SECRET` | No | The invoice PDF renderer and the shared signing secret |
+| `INVOICE_PDF_ACCESS_CLIENT_ID`, `INVOICE_PDF_ACCESS_CLIENT_SECRET` | With the Worker | Cloudflare Access service token for the invoice Worker |
+| `INVOICE_ROSTER_URL`, `_SOURCE`, `_SECRET`, `_ACCESS_CLIENT_ID`, `_ACCESS_CLIENT_SECRET` | No | Publishes the staff roster to the invoice portal (`invoice-staff-roster` job) |
+| `INVOICE_EVENTS_URL`, `_SOURCE`, `_SECRET`, `_ACCESS_CLIENT_ID`, `_ACCESS_CLIENT_SECRET` | No | Publishes the invoice outbox to the portal (`invoice-outbox` job). The URL must end in `/internal/v1/invoice-events` |
+| `INVOICE_AUTOMATIC_EMAIL_BRANCH_ID`, `INVOICE_AUTOMATIC_EMAIL_START_AT` | No | Hands invoice email for one branch to the portal from a given time. Set both, together with the events publisher, or neither |
 
-### Cloudflare Boundary
+The heartbeat names the jobs use are `BIRTHDAY`, `CUSTOMER_STATS`,
+`GEMS_EXPIRE`, `GEMS_EXPIRY`, `LEAD_FOLLOWUPS`, `MEMBERSHIP_EXPIRE`,
+`MEMBERSHIP_EXPIRED_NOTICE`, `MEMBERSHIP_EXPIRY`, `MEMBERSHIP_NUDGES`,
+`MISSING_MANAGER`, `MONTHLY_GST`, `NIGHTLY_SALES`, `NOSHOW_CHECK`,
+`OFFER_EXPIRE`, `PENDING_CLOSEOUT`, `POST_SERVICE_FOLLOWUP`, `REMINDERS`,
+`SALES_SUMMARY`, `SERVICE_DRIFT`, `SESSION_CLEANUP`, `SETTLEMENT_CLOSE`,
+`STAFF_OVERRUN` and `STALE_BOOKING_ALERT`.
 
-Cloudflare variables remain for two active capabilities only:
+Development-only switches, ignored when `NODE_ENV=production`:
+`ADMIN_DEV_BYPASS_AUTH=1` shows the portal without a session, and
+`ADMIN_DEV_IMPERSONATE_EMAIL` makes every request act as that account (used by
+the local Playwright runs).
 
-| Capability | Variables | Where used |
+## Production wiring for web and admin
+
+`.github/workflows/deploy-aws.yml` runs `sst deploy`, and `sst.config.ts` decides
+what each Lambda receives. Next.js inlines `NEXT_PUBLIC_*` values at build time,
+so those come from GitHub variables in the build environment, never from SST
+Secrets.
+
+### SST Secrets
+
+Set per stage with `bunx sst secret set <Name> <value> --stage production`. SST
+keeps them in SSM Parameter Store.
+
+| Secret | Becomes | Apps |
 | --- | --- | --- |
-| Authoritative DNS | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_DEFAULT_ACCOUNT_ID` | GitHub Actions/SST deployment only; DNS records and ACM validation |
-| R2 object storage | `R2_*`, `NEXT_PUBLIC_R2_PUBLIC_URL`, `R2_PUBLIC_BASE_URL` as required by each owner | CMS media, invoice PDFs, and backup workflows |
+| `DatabaseUrl` | `DATABASE_URL` | Both |
+| `BetterAuthSecret` | `BETTER_AUTH_SECRET` | Both |
+| `GoogleOauthClientId`, `GoogleOauthClientSecret` | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Both |
+| `AblyPrivateKey` | `ABLY_PRIVATE_KEY` | Both |
+| `UpstashRedisRestUrl`, `UpstashRedisRestToken` | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Both |
+| `QstashToken`, `QstashCurrentSigningKey`, `QstashNextSigningKey` | The three `QSTASH_*` values | Both |
+| `InternalJobToken` | `INTERNAL_JOB_TOKEN` | Both |
+| `R2AccessKeyId`, `R2SecretAccessKey` | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Both |
+| `InvoicePdfHmacSecret` | `INVOICE_PDF_HMAC_SECRET` | Both |
+| `ResendApiKey`, `VapidPrivateKey` | `RESEND_API_KEY`, `VAPID_PRIVATE_KEY` | Both |
+| `RevalidateSecret` | `REVALIDATE_SECRET` | Web |
+| `BetterStackHeartbeatMissingManager`, `…ServiceDrift`, `…SettlementClose`, `…StaffOverrun` | The four matching `BETTER_STACK_HEARTBEAT_*` values | Admin |
+| `InvoicePdfAccessClientId`, `InvoicePdfAccessClientSecret` | The PDF Access token | Admin, when `INVOICING_SERVICE_URL` is the production Worker origin |
+| `InvoiceRosterSecret`, `InvoiceRosterAccessClientId`, `InvoiceRosterAccessClientSecret` | The roster secret and Access token | Admin, when the roster URL and source are set |
+| `InvoiceEventsSecret`, `InvoiceEventsAccessClientId`, `InvoiceEventsAccessClientSecret` | The events secret and Access token | Admin, when the events URL and source are set |
 
-The DNS token must have only the zone permissions SST needs. Do not inject DNS credentials into either Next.js app. Workers, Pages, Wrangler, and KV compute contracts are retired.
+Rehearsal stages (`rehearsal-*`) use the same names with a `Rehearsal` prefix.
 
-## Other Integration Contracts
+### Values fixed in `sst.config.ts`
 
-Web and admin validators currently own required auth, Ably, Upstash Redis, and QStash values. Web additionally owns required Resend, R2 access, VAPID, PostHog, and customer-facing public values. Optional web values include Meta CAPI, report destinations, heartbeat URLs, and invoice-service caller settings. Admin additionally owns optional invoice-service caller settings and its optional Sentry DSN.
+- `APP_ENV` is `prod` on the production stage.
+- `NEXT_PUBLIC_APP_URL` and `BETTER_AUTH_URL` are each app's own origin.
+- `VAPID_SUBJECT` is `mailto:contact@theroyalglow.in`.
+- Admin's `DATABASE_URL_UNPOOLED` is the deploy environment's value when set,
+  otherwise the `DatabaseUrl` secret.
 
-Exact requiredness can change. Check the current Zod schema rather than copying a static list from this page.
+### GitHub variables and secrets for the deploy
 
-## Platform Injection
-
-| Platform | Where to set values | Applied to |
+| Name | Kind | Purpose |
 | --- | --- | --- |
-| AWS Lambda + CloudFront through SST | SST Secrets for server values; GitHub Actions variables for `NEXT_PUBLIC_*` build values | `apps/web`, `apps/admin` |
-| Cloudflare DNS during AWS deploy | GitHub Actions secret `CLOUDFLARE_API_TOKEN` and variable `CLOUDFLARE_DEFAULT_ACCOUNT_ID` | DNS records only |
-| Render | Service environment settings | `apps/cms` |
-| Google Cloud Run | Service environment and secret settings | `apps/invoicing` |
-| GitHub Actions environments | Per-branch Neon and workflow secrets | migrations, backups, schedule registration, deploys |
+| `AWS_DEPLOY_ROLE_ARN` | Secret | IAM role the workflow assumes through GitHub OIDC |
+| `CLOUDFLARE_API_TOKEN` | Secret | DNS records only (Zone:Read + DNS:Edit) |
+| `CLOUDFLARE_DEFAULT_ACCOUNT_ID` | Variable | Cloudflare account for SST's DNS provider |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`, `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_ADMIN_SENTRY_DSN`, `NEXT_PUBLIC_CMS_URL`, `NEXT_PUBLIC_ADMIN_URL`, `NEXT_PUBLIC_META_PIXEL_ID`, `NEXT_PUBLIC_CLARITY_ID` | Variables | Browser build values |
+| `NEXT_PUBLIC_ABLY_KEY` | Variable | Passed through only when it is exactly `enabled` |
+| `R2_UPLOAD_BUCKET_NAME` with `R2_UPLOAD_PUBLIC_URL` | Variables | When both are set they replace `R2_BUCKET_NAME` and `NEXT_PUBLIC_R2_PUBLIC_URL` |
+| `R2_BUCKET_NAME`, `R2_ENDPOINT`, `NEXT_PUBLIC_R2_PUBLIC_URL` | Variables | Upload bucket, endpoint and media origin |
+| `QSTASH_URL` | Variable | Regional QStash origin; unset means `https://qstash.upstash.io` |
+| `INVOICING_SERVICE_URL`, `INVOICE_ROSTER_URL`, `INVOICE_ROSTER_SOURCE`, `INVOICE_EVENTS_URL`, `INVOICE_EVENTS_SOURCE`, `INVOICE_AUTOMATIC_EMAIL_BRANCH_ID`, `INVOICE_AUTOMATIC_EMAIL_START_AT` | Variables | Invoice portal integration (admin) |
+| `BETTER_STACK_INCIDENT_WEBHOOK` | Secret | Opens a Better Stack incident when the deploy fails |
 
-Production platforms inject values; committed `.env` files are not used in production.
+`sst.config.ts` refuses to deploy production when the invoice settings don't
+match the production portal:
 
-## Secret Safety
+- `INVOICING_SERVICE_URL` pointing at an invoice Worker host must be exactly
+  `https://invoice.theroyalglow.in`.
+- The roster and events publishers must use the production endpoints under
+  `https://invoice.theroyalglow.in/internal/v1/` with source `production`, or be
+  left unset.
+- The automatic email settings need both values and the events publisher.
 
-- Never commit `.env.local`, `.dev.vars`, credentials, tokens, or private keys.
-- Keep public identifiers separate from secrets; `NEXT_PUBLIC_*` values are embedded in browser bundles.
-- Use different Neon URLs per `dev`, `test`, `pprd`, and `prod`.
-- Rotate a credential immediately if it appears in logs, terminal output, screenshots, or chat context.
-- Preserve `.dev.vars` ignore rules even though Wrangler is retired; they protect plaintext secrets.
+### Not supplied in production
 
-## Inventory Maintenance
+These are read by the code but not passed to the Lambdas, so their defaults
+apply on AWS:
 
-Do not maintain a hand-counted total. Validators, guarded bootstrap reads, SST resources, and workflow-only variables evolve independently. When a contract changes, update its source file, relevant template, deployment wiring, and this ownership guide in the same change.
+| Variable | Effect today |
+| --- | --- |
+| `SLACK_WEBHOOK_URL` | The Developer's Slack summary is not posted |
+| `BETTER_STACK_HEARTBEAT_*` other than the four above | Those jobs ping no heartbeat |
+| `COMMIT_SHA` | `/api/health` reports `"version": "unknown"` (checked 01/12/2026) |
+| `RESEND_FROM_EMAIL` | Email is sent from `Royal Glow <contact@theroyalglow.in>` |
+| `CONTACT_INBOX_EMAIL` | Enquiries go to the address shown on `/contact` |
+| `COOKIE_DOMAIN` | Production uses `.theroyalglow.in` |
+| `NEXT_PUBLIC_WEB_ORIGIN` | Admin uses `https://theroyalglow.in` |
+| `META_PIXEL_ACCESS_TOKEN` | No Conversions API calls (the client isn't called anyway) |
+
+## CMS (Render)
+
+Set in the `rgss-cms` service on Render. `render.yaml` marks every secret
+`sync: false`, so values live only in the Render dashboard.
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon connection; Payload owns the `cms` schema |
+| `PAYLOAD_SECRET` | Payload signing secret, 32+ characters |
+| `PAYLOAD_PUBLIC_SERVER_URL` | `https://cms.theroyalglow.in` |
+| `WEB_APP_URL` | `https://theroyalglow.in`, allowed by CORS and CSRF and the target of revalidation calls |
+| `SERVICE_SYNC_ENABLED` | Catalogue sync to the app tables. Only the literal `false` turns it off: set it while seeding, or as the rollback switch |
+| `R2_BUCKET_NAME`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Media storage in `rgss-uploads`. Without all four, Payload stores media on local disk |
+| `R2_MEDIA_PUBLIC_URL` | Public HTTPS origin for media; blank serves files through Payload |
+| `RESEND_API_KEY`, `RESEND_FROM_ADDRESS`, `RESEND_FROM_NAME` | Payload's email adapter, active only with the key |
+| `REVALIDATE_SECRET` | Must equal web's value |
+
+`render.yaml` still contains `rgss-web` and `rgss-admin` service definitions with
+automatic deploys disabled. They are reactivation templates from before AWS;
+the CMS is the only app running on Render.
+
+## Invoice service
+
+### Node renderer
+
+`apps/invoice/src/node/env.ts` refuses to start without its required values.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `INVOICE_PDF_HMAC_SECRET` | Yes | Verifies admin's signed render requests |
+| `R2_BUCKET_NAME`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Yes | Where rendered PDFs are stored |
+| `R2_INVOICE_ACCESS` | No, default `public` | `private` serves PDFs only through authorised downloads. It must be `private` for the `rgss-invoices` bucket |
+| `R2_PUBLIC_BASE_URL` | When access is `public` | Base URL for legacy direct links |
+| `PORT` | No, default 8080 | Cloud Run injects it |
+| `SENTRY_DSN` | No | Error reporting |
+
+### Worker (portal)
+
+The committed `apps/invoice/wrangler.jsonc` describes the staging Worker
+`rgss-invoice-staging` with a placeholder D1 id and `BILLING_SOURCE=staging`. The
+production Worker serves `invoice.theroyalglow.in` with the
+`rgss-invoice-production` D1 database and the private `rgss-invoices` bucket.
+`apps/invoice/README.md` has the setup steps.
+
+| Name | Kind | Purpose |
+| --- | --- | --- |
+| `DB` | D1 binding | Portal database |
+| `FILES` | R2 binding | Invoice PDFs |
+| `PDF`, `REGISTER`, `ACCESS_SYNC` | Durable Object bindings | PDF rendering, the invoice register, Access policy sync |
+| `BILLING_SOURCE` | Var | Source label that admin's `INVOICE_EVENTS_SOURCE` and `INVOICE_ROSTER_SOURCE` must match |
+| `BILLING_EVENT_SECRET` | Secret | Verifies invoice events; equals admin's `INVOICE_EVENTS_SECRET` |
+| `INVOICE_ROSTER_SECRET` | Secret | Verifies roster syncs; equals admin's `INVOICE_ROSTER_SECRET` |
+| `INVOICE_PDF_HMAC_SECRET` | Secret | Verifies admin's signed PDF requests |
+| `INVOICE_PDF_RENDER_FROM` | Var | ISO time from which the Worker renders signed PDF requests. Before it, or unset, the Worker answers 503; invoices issued earlier get 409 |
+| `ACCESS_TEAM`, `ACCESS_AUDIENCE` | Vars | Verify the Cloudflare Access sign-in token |
+| `ACCESS_DEVELOPER_EMAIL` | Var | The approved Developer Gmail, for bootstrap |
+| `ACCESS_POLICY_SYNC_ENABLED`, `ACCESS_ACCOUNT_ID`, `ACCESS_POLICY_ID`, `ACCESS_GOOGLE_IDP_ID` | Vars | Keep the Access policy in step with the portal's grants |
+| `ACCESS_POLICY_TOKEN` | Secret | API token scoped to that one Access policy |
+| `INVOICE_EMAIL_ENABLED` | Var | The five-minute email sweep sends only when this is `true` |
+| `INVOICE_LEGACY_RESEND_ENABLED` | Var | `true` allows resending invoices imported without a Worker delivery record |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | Secret, var | Invoice email |
+| `RESEND_WEBHOOK_SECRET` | Secret | Verifies Resend's calls to `POST /webhooks/resend` |
+
+## Workflow secrets and variables
+
+| Workflow | Uses |
+| --- | --- |
+| `ci.yml` | `CODECOV_TOKEN` |
+| `deploy-aws.yml` | See [the deploy table](#github-variables-and-secrets-for-the-deploy) |
+| `migrate.yml` | `DATABASE_URL_UNPOOLED_DEV`, `_TEST`, `_PPRD`, `_PROD` |
+| `cms-migrate.yml` | The four `DATABASE_URL_UNPOOLED_*` secrets and `PAYLOAD_SECRET` |
+| `register-schedules.yml` | `QSTASH_TOKEN` (secret in the `production-aws` environment), `NEXT_PUBLIC_ADMIN_URL`, `QSTASH_URL` |
+| `weekly-backup.yml` | `DATABASE_URL_UNPOOLED_PROD`, `R2_BACKUP_ACCOUNT_ID`, `R2_BACKUP_WRITE_ACCESS_KEY_ID`, `R2_BACKUP_WRITE_SECRET_ACCESS_KEY`, `BETTER_STACK_HEARTBEAT_BACKUP`, `BETTER_STACK_INCIDENT_WEBHOOK` |
+| `pre-migration-backup.yml` | The four `DATABASE_URL_UNPOOLED_*` secrets, the R2 backup write credentials, `BETTER_STACK_INCIDENT_WEBHOOK` |
+| `monthly-backup-test.yml` | `R2_BACKUP_ACCOUNT_ID`, `R2_BACKUP_READ_ACCESS_KEY_ID`, `R2_BACKUP_READ_SECRET_ACCESS_KEY`, `BETTER_STACK_INCIDENT_WEBHOOK` |
+| `replicate-prod-to-pprd.yml` | `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_PROD_BRANCH_ID`, `NEON_PPRD_BRANCH_ID`, `DATABASE_URL_PPRD`, `BETTER_STACK_HEARTBEAT_PPRD_SYNC` |
+| `release-please.yml` | `RELEASE_PLEASE_TOKEN` |
+
+Backups use their own R2 credentials, separate from the app's and from the
+Cloudflare DNS token.
+
+## Retired and unused names
+
+| Name | Status |
+| --- | --- |
+| `DAILY_REPORT_EMAIL_RECIPIENTS` | Retired. Branch reports go to each branch's Owner and Manager, from branch roles. Still declared, optional, in web's validator |
+| `BETTER_STACK_HEARTBEAT_*`, `SLACK_WEBHOOK_URL`, `INVOICING_SERVICE_URL` in web | Declared in web's validator, but web has no job routes. Jobs run in admin |
+| `BETTER_AUTH_API_KEY` | Declared in web's validator; nothing reads it |
+| `META_PIXEL_ACCESS_TOKEN`, `META_CAPI_WEBHOOK_TOKEN`, `META_TEST_EVENT_CODE` | The Conversions API client exists but isn't called |
+| `BREVO_API_KEY` | Brevo isn't integrated |
+| `AISENSY_API_KEY`, `AISENSY_WEBHOOK_SECRET` | AiSensy isn't integrated |
+| `BETTER_STACK_TOKEN` | Not read by the apps |
+| `BETTER_STACK_API_TOKEN`, `BETTER_STACK_TEAM_NAME` | Used only by `scripts/provision-betterstack.ts` |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT` | Meant for source map upload, which no workflow does |
+| `NEON_API_KEY_RGSS`, `GITHUB_PAT_RGSS` and the other `*_RGSS` names | Developer MCP tooling. Set them in your OS user environment, not in `.env` files |
+
+## Secret safety
+
+- Never commit `.env`, `.env.local`, `.dev.vars` or any credential.
+- `NEXT_PUBLIC_*` values are visible to every browser. Never put a secret in one.
+- Heartbeat URLs are credentials: anyone holding one can mark a job healthy.
+- Use a different Neon connection for each of `dev`, `test`, `pprd` and `prod`.
+- Rotate a value at once if it appears in a log, a screenshot or a chat.
+- When you add or rename a variable, change its validator, the template, the
+  deployment wiring and this page together.

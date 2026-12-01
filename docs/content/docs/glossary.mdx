@@ -9,60 +9,70 @@ Plain-language definitions of every term used in this documentation. Written for
 ## A
 
 **Ably**
-The realtime messaging service used to push live updates to browsers — for example, when a booking status changes from "Pending" to "Confirmed", the customer's screen updates instantly without refreshing.
+The realtime messaging service used to push live updates to browsers — for example, when the salon confirms a booking, the customer's booking page updates without refreshing. Tokens only allow the branches a person works at, and are revoked when someone loses a role.
 
 **acquisition_source**
-Where a customer first came from when they signed up. Values: `organic` (found the website themselves), `gmb` (clicked from Google Maps), `walkin` (scanned the in-store QR code), `meta_ad` (came from a Meta/Instagram advertisement).
+Where a customer first came from when they signed up. Values: `organic` (found the website themselves), `gmb` (clicked from Google Maps), `walkin` (scanned the in-store QR code), `meta_ad` (came from a Meta/Instagram advertisement). Set once at onboarding and never overwritten.
+
+**Active branch**
+The one branch the admin portal is working on for you right now, chosen in the sidebar's branch switcher. Every list and action applies to it only.
 
 **Admin Portal**
-The staff-facing app at `admin.theroyalglow.in` — a separate Next.js app (`@rgss/admin`) served at root paths (no `/admin` prefix; the subdomain is the namespace). Only accessible to staff with the right role. Used for managing bookings, customers, billing, memberships, and more.
+The staff-facing app at `admin.theroyalglow.in` — a separate Next.js app (`@rgss/admin`) served at root paths (no `/admin` prefix; the subdomain is the namespace). Only accessible to people with a role at a branch. It also hosts the signed background-job routes.
 
 **AppError**
 A custom error class in `packages/errors/` that carries a machine-readable code, a human-readable message, and an HTTP status code. Used throughout the codebase to represent expected business errors.
 
 **App Router**
-The modern Next.js routing system (introduced in Next.js 13) that uses the `app/` directory. Royal Glow uses Next.js 16 with App Router.
+The modern Next.js routing system that uses the `app/` directory. Royal Glow uses Next.js 16 with App Router.
 
 ## B
 
 **Better Auth**
-The authentication library used for sign-in. Handles Google OAuth, session management, and role-based access control (RBAC).
+The authentication library used for sign-in. Handles Google OAuth and sessions; the branch roles themselves are relationships in the database.
 
 **Biome**
 The linting and formatting tool used instead of ESLint + Prettier. Written in Rust — about 100x faster than ESLint.
 
 **Booking Dialog**
-The 4-step modal that opens over the homepage when a customer clicks "Book Now". It is never a separate page — always a modal overlay.
+The 4-step modal that opens over the homepage when a customer clicks "Book Now": branch, date and time; categories; services; summary. It is never a separate page.
 
 **Booking Number**
-A human-readable identifier for each booking. Format: `BK-{branch_code}-{YYMM}-{H|S}-{5_random}`. Example: `BK-RS-2605-H-38291`. H = salon (hair/beauty), S = spa.
+A human-readable identifier for each booking. Format: `BK-{branch_code}-{YYMM}-{H|S}-{5_random}[-M]`. Example: `BK-RS-2605-H-38291`. H = salon (hair/beauty), S = spa, `-M` = membership session.
 
 **Branch**
-A physical salon location. Currently one branch: Rayasandra (code: `RS`). All bookings, invoices, and staff are scoped to a branch.
+A physical salon location with its own code (for example `RS`), hours, booking rules, tax rates, staff and invoice numbers. Rayasandra and Marathahalli are in the seed data; the Developer adds more. Bookings, invoices, leads and reports belong to a branch; customers, gems and memberships are shared.
+
+**Branch role**
+A role held at a branch: the Owner owns it, the Manager manages it, the Receptionist and Staff work at it. The database enforces these relationships.
 
 **Bun**
-The JavaScript runtime and package manager used instead of Node.js + npm/yarn. Faster installs, faster test runs, native TypeScript support.
+The JavaScript runtime and package manager used for installs, scripts and tests. Node.js is also used for Next.js tooling and the invoice renderer.
 
 ## C
 
 **CAPI (Conversions API)**
-Meta's server-side event tracking API. Sends purchase and lead events from the Next.js server directly to Meta — more reliable than browser-side tracking because it's unaffected by ad blockers or iOS privacy restrictions.
+Meta's server-side event tracking API. A best-effort client that sends a hashed `Lead` event exists in `apps/web/src/lib/meta/capi.ts`, but no route calls it yet.
+
+**Closure**
+A date a branch is closed (a holiday or a one-off closed day), stored in the `holiday` table. The branch's Manager or Owner adds them; only the Developer closes every branch at once.
 
 **Cloudflare R2**
-Cloudflare's file storage service (S3-compatible). Used for service images, gallery photos, PDF
-invoices, and database backups. Zero egress fees. R2 remains independent of application compute,
-so moving the web and admin apps to AWS did not change this storage integration.
+Cloudflare's S3-compatible file storage. Used for website and CMS media (`rgss-uploads`), private invoice PDFs (`rgss-invoices`) and database backups (`rgss-backups`). Zero egress fees.
 
 **CMS (Content Management System)**
-The Payload CMS v3 instance at `cms.theroyalglow.in`. Holds marketing content — blog posts, gallery, team bios, homepage banners, FAQ — **and the bookable service catalogue**: services and service categories are authored here, and an `afterChange` hook mirrors each write into `public.service` / `public.service_category` in the same transaction, which is what the booking engine reads. Bookings and billing remain in the custom admin portal (`admin.theroyalglow.in`).
+The Payload CMS v3 instance at `cms.theroyalglow.in`. Holds marketing content — blog posts, gallery, team bios, banners, FAQ, testimonials — **and the catalogue**: services, categories, prices, durations, gems costs, SAC codes, branch availability and offers. Its sync hooks mirror each save into the application tables in the same transaction.
 
 **Conventional Commits**
 A commit message format: `feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, etc. Used for clean git history and automatic changelog generation.
 
 ## D
 
+**Developer**
+The one account that maintains the software. It acts at every branch and alone creates branches, edits booking settings and tax rates, and uses integrations and logs.
+
 **DPDP Act**
-India's Digital Personal Data Protection Act 2023. Governs how personal data of Indian citizens must be collected, stored, and used. Royal Glow complies by collecting only necessary data, providing a Privacy Policy, and gating analytics behind cookie consent.
+India's Digital Personal Data Protection Act 2023. Governs how personal data of Indian citizens must be collected, stored, and used. Royal Glow complies by collecting only necessary data, recording consent, providing a Privacy Policy, and gating analytics behind cookie consent.
 
 **Drizzle ORM**
 The database query library used to interact with PostgreSQL. Pure TypeScript with no runtime binary, which keeps the data layer portable across local development, Lambda, and the Render-hosted CMS.
@@ -70,7 +80,7 @@ The database query library used to interact with PostgreSQL. Pure TypeScript wit
 ## E
 
 **Edge**
-CloudFront is the application delivery edge for `apps/web` and `apps/admin`; it serves static assets near users and routes dynamic requests to the AWS Lambda origins. Cloudflare remains authoritative DNS and R2 storage, not application compute.
+CloudFront is the application delivery edge for `apps/web` and `apps/admin`; it serves static assets near users and routes dynamic requests to the AWS Lambda origins. Cloudflare remains authoritative DNS and R2 storage, and hosts the invoice portal Worker.
 
 **E-E-A-T**
 Experience, Expertise, Authoritativeness, Trustworthiness — Google's framework for evaluating content quality. Relevant for SEO and AI search visibility.
@@ -78,34 +88,43 @@ Experience, Expertise, Authoritativeness, Trustworthiness — Google's framework
 ## F
 
 **Feature Flag**
-A switch that enables or disables a feature without deploying new code. Used via PostHog to gradually roll out new features or A/B test offers.
+A switch that enables or disables a feature without deploying new code. PostHog flags are the intended release mechanism.
 
 **Financial Year**
-India's financial year runs April–March. Used in invoice numbers: `INV-1-2627-92921` means branch 1, financial year 2026–27.
+India's financial year runs April–March. Invoice numbers carry it: `RS/2627/000123` is from financial year 2026–27.
 
 ## G
 
+**Gem batch**
+The gems from one earning: tied to the branch that issued the invoice, with its own 365-day expiry. Redemptions spend the earliest-expiring batches first.
+
 **Gems**
-The loyalty currency. Customers earn 1 gem per ₹100 spent on services (floor, not rounded). Gems expire after 365 days. Redeemable against specific catalogue services — not a general ₹ discount.
+The loyalty currency. Customers earn 1 gem per ₹100 spent on services (floor, not rounded). Gems expire after 365 days. Redeemable against specific catalogue services at any branch — not a general ₹ discount.
 
 **GMB (Google My Business)**
-The Google business listing for Royal Glow. Customers find the salon on Google Maps and can click through to book. The booking link uses `?utm_source=gmb` for attribution.
+The Google business listing (now Google Business Profile) for a branch. Customers find the salon on Google Maps and can click through to book. The booking link uses `?utm_source=gmb` for attribution.
 
 **GST**
-Goods and Services Tax — India's indirect tax. Royal Glow charges 18% GST (SAC code 999721) on all services. All prices are GST-inclusive. Back-calculation: `base = price ÷ 1.18`.
+Goods and Services Tax — India's indirect tax. All prices are GST-inclusive. Each branch has its own effective-dated rate per SAC code; each invoice line is taxed at the rate in force for its code, with CGST and SGST halves.
 
 ## H
 
 **Heartbeat**
-A ping sent to BetterStack when a scheduled job completes successfully. If BetterStack doesn't receive the ping within the expected window, it fires an alert. Used to monitor all 19 background jobs.
+A ping sent to Better Stack when a scheduled job completes successfully. If Better Stack doesn't receive the ping within the expected window, it fires an alert. Each heartbeat URL is a secret in the admin's SST stage.
+
+**Held up**
+A confirmed booking whose person is still with another customer and will start late. The overrun job flags it and tells the branch's front desk.
 
 ## I
 
 **Invoice Number**
-Format: `INV-{branch_number}-{financial_year}-{5_digit_random}`. Example: `INV-1-2627-92921`.
+Format: `{branch_prefix}/{financial_year}/{sequence}`, consecutive per branch and financial year. Example: `RS/2627/000123`. Invoices issued before this format keep their old numbers, like `INV-1-2627-92921`.
+
+**Invoice portal**
+The Cloudflare Worker app in `apps/invoice` where each branch's Owner, Manager and chartered accountant review invoices, download PDFs and registers, and review monthly GST. In staging at `invoice-staging.theroyalglow.in`.
 
 **IST (Indian Standard Time)**
-UTC+5:30. All timestamps are stored in UTC in the database and displayed in IST to users.
+UTC+5:30. All timestamps are stored in UTC in the database and displayed in IST to users. Business days, months and financial years are IST.
 
 ## J
 
@@ -115,27 +134,33 @@ A format for embedding structured data in web pages. Used for LocalBusiness, Ser
 ## L
 
 **Lead**
-A potential customer who submitted the `/book` form from a Meta/Instagram ad. Leads are tracked in the CRM pipeline: New → Contacted → Follow-up → Booked → Won/Lost.
+A potential customer who submitted the `/book` form from a Meta/Instagram ad. Each lead belongs to a branch and moves through the pipeline: New → Contacted → Follow-up → Booked → Won/Lost.
 
 **Lighthouse**
-Google's tool for measuring web page quality. Royal Glow requires: Performance ≥ 95, Accessibility = 100, Best Practices = 100, SEO = 100. These are enforced as CI gates.
+Google's tool for measuring web page quality. Royal Glow targets Performance ≥ 95, and Accessibility, Best Practices and SEO = 100.
+
+**Live invoicing**
+The Developer's switch that makes invoices real for every branch. While it is off, invoices are test invoices and may use provisional rates.
 
 **llms.txt**
-A plain-text file at the site root that helps AI systems (ChatGPT, Perplexity, Claude) understand the site quickly. The "robots.txt for AI models".
+A plain-text file at the site root that helps AI systems understand the site quickly. The "robots.txt for AI models".
 
 ## M
 
 **Membership**
-A SPA membership that gives a customer a block of hours to use across SPA services. Three tiers: Silver (8 hrs/₹10k), Gold (15 hrs/₹15k), Platinum (custom). Valid for 90 days.
+A SPA membership: a prepaid pool of SPA hours with an agreed price and an expiry date, usable at every branch. Tiers (Silver, Gold, Platinum…) are internal templates customers never see.
+
+**Membership hold**
+The minutes a booked or in-progress membership session sets aside. Free minutes are total − used − held. Completing the session uses them; cancelling, rejecting or a no-show gives them back.
 
 **Membership Session**
-When a SPA member uses their membership hours for a service. Recorded as a completed booking with ₹0 invoice. Hours are deducted from the membership balance.
+When a SPA member uses their membership for a service. Recorded as a booking with an `-M` number; completing it issues a ₹0 `membership_session` invoice.
 
 **Mintlify**
-The docs-as-code platform that publishes this documentation site. Content is MDX, navigation and redirects live in `docs/docs.json`, and Mintlify hosts the site and builds it from the repo on push — Git-backed publishing with no infrastructure of our own.
+The docs-as-code platform that publishes this documentation site. Content is MDX, navigation and redirects live in `docs/docs.json`, and Mintlify hosts the site and builds it from the repo on push.
 
 **Monorepo**
-A single Git repository containing multiple apps and packages. Royal Glow's monorepo contains four workspaces — `apps/web` (customer site), `apps/admin` (admin portal), `apps/cms` (Payload CMS), and `apps/invoicing` (Cloud Run PDF service) — plus shared `packages/` and `docs/` (this Mintlify-published documentation).
+A single Git repository containing multiple apps and packages. Royal Glow's monorepo contains four apps — `apps/web` (customer site), `apps/admin` (admin portal), `apps/cms` (Payload CMS), and `apps/invoice` (invoice portal and PDF renderer) — plus shared `packages/` and `docs/` (this documentation).
 
 **MSW (Mock Service Worker)**
 A library for mocking API calls in tests. Works at the network level — tests don't know they're hitting a mock.
@@ -143,18 +168,21 @@ A library for mocking API calls in tests. Works at the network level — tests d
 ## N
 
 **NAP**
-Name, Address, Phone — the three pieces of contact information that must be identical across all platforms (website, Google My Business, social media, directories) for local SEO.
+Name, Address, Phone — the three pieces of contact information that must be identical across all platforms (website, Google Business Profile, social media, directories) for local SEO.
 
 **Neon**
 The PostgreSQL database provider. Serverless, auto-scaling, with Git-like branching. Royal Glow uses one Neon project with four branches: `prod`, `pprd`, `test`, `dev`.
 
 **No-Show**
-When a customer doesn't arrive for a confirmed booking. After 4 no-shows within 90 days, future bookings require manager approval. Walk-in no-shows don't count.
+When a customer doesn't arrive for a confirmed booking. Reception marks it after the appointment ends; the count is shown on the customer record. Pending requests nobody actioned are closed as no-shows nightly without counting.
 
 ## O
 
 **Onboarding**
-The first-time setup flow after a new customer signs in with Google. Collects: phone number, date of birth, gender, and consent preferences. Redirects to `/onboarding` automatically.
+The first-time setup after a new customer signs in with Google. Collects name, phone number, date of birth, gender, and consent preferences at `/onboarding`.
+
+**Owner**
+The person who owns a branch. Every branch has exactly one; an Owner may own several and never performs services.
 
 ## P
 
@@ -162,54 +190,66 @@ The first-time setup flow after a new customer signs in with Google. Collects: p
 The smallest unit of Indian currency (₹1 = 100 paise). All money in the database is stored as integers in paise to avoid floating-point errors. ₹1,000 = `100000` paise.
 
 **Payload CMS**
-The content management system for marketing content. A Next.js plugin — self-hosted on Render, stores data in Neon, media in Cloudflare R2.
-
-**QStash scheduled jobs**
-All 14 scheduled background jobs (nightly sales summaries, membership/offer/gems expiry, session cleanup, GST summary, appointment reminders, etc.) run as QStash HTTP POST jobs that wake the Neon compute and execute their SQL. pg_cron was retired because the free-tier compute sleeps and would silently skip late-night runs.
+The content management system, built on Next.js. Hosted on Render, stores its data in its own `cms` schema in Neon, and media in Cloudflare R2.
 
 **PostHog**
-The product analytics platform. Tracks user behaviour, booking funnels, feature flags, and session replays. 1 million events/month free.
+The product analytics platform, loaded only after analytics consent. Tracks the booking funnel and other product events.
 
 **PWA (Progressive Web App)**
-A web app that can be installed on a phone like a native app. Royal Glow's PWA supports offline viewing of the service menu and booking history.
+A web app that can be installed on a phone like a native app. The customer site has a service worker, an offline page and web push.
 
 ## Q
 
 **QStash**
-Upstash's message queue service. Used to schedule and trigger background jobs: appointment reminders, birthday emails, lead follow-ups, sales reports, and more.
+Upstash's message queue service. It calls the admin app's signed `/api/jobs/*` routes on 23 schedules (two of them opt-in) and for delayed one-off jobs such as the 2-hour stale-booking alert. pg_cron was retired because the free-tier Neon compute sleeps and would silently skip late-night runs.
 
 ## R
 
 **RBAC (Role-Based Access Control)**
-The permission system. Six roles in hierarchy: Customer < Staff < Receptionist < Manager < Owner < Developer. Each role can only access routes and actions appropriate to their level.
+The permission system. Roles in hierarchy: Customer < Staff < Receptionist < Manager < Owner < Developer, held at branches. Every admin request re-reads the person's roles from the database and checks them for the active branch.
+
+**Reassignment**
+Work the dashboard lists when a confirmed booking has lost its assignee (they left, went on leave, aren't scheduled, or the booking moved) or is held up. It closes when someone is assigned, the booking starts, or it ends.
 
 **Render**
-The cloud hosting platform for the Payload CMS (`cms.theroyalglow.in`). Free tier, Singapore region (closest to India).
+The cloud hosting platform for the Payload CMS (`cms.theroyalglow.in`), Singapore region.
 
 **requestId**
 A unique identifier (`req_abc123xyz`) attached to every API request. Appears in error responses, Sentry events, and log lines — making it easy to trace a specific request across all systems.
 
+**Revision (branch settings)**
+A numbered, unchangeable copy of a branch's hours and booking rules. Each save adds the next one, and bookings record the revision that decided them.
+
 ## S
 
 **SAC Code**
-Service Accounting Code — India's GST classification for services. Royal Glow uses SAC 999721 (Beauty treatment services).
+Service Accounting Code — India's GST classification for services. Royal Glow uses `999721` (hair care), `999722` (facial, cosmetic care, manicure and pedicure), `999723` (spa and massage) and `999729` (other beauty treatments). A service uses its own code or its category's.
 
 **Sentry**
-The error monitoring platform. Captures unhandled exceptions with full stack traces, user context, and request details. 5,000 errors/month free.
+The error monitoring platform. Captures unhandled exceptions with stack traces and request details, with separate web and admin projects.
 
 **Server Component**
 A React component that renders on the server and sends HTML to the browser. No JavaScript is sent for the component itself. The default in Next.js App Router.
+
+**Settlement**
+What one branch owes another when a membership sold there is used, or gems it issued are spent, at the other branch. Entries close into monthly statements per pair of branches.
 
 **shadcn/ui**
 A component library where components are copy-pasted into your codebase (not installed as a dependency). Built on Radix UI primitives for accessibility.
 
 **Snapshot**
-A frozen copy of a value at a point in time. `booking_service.price_at_booking_paise` and `invoice_item.unit_price_paise` are snapshots — they preserve the price at the time of booking/invoicing, even if the service price changes later.
+A frozen copy of a value at a point in time. `booking_service.price_at_booking_paise`, `invoice_item.unit_price_paise` and an invoice's issuer and tax facts are snapshots — they preserve what applied at the time of booking or invoicing.
+
+**Split payment**
+Paying one checkout with two methods (for example part UPI, part cash). The two amounts must add up to the total.
 
 ## T
 
 **Tailwind CSS v4**
 The utility-first CSS framework used for styling. v4 uses native CSS cascade layers and design tokens.
+
+**Tax version**
+One branch's GST rate for one SAC code, in force from 00:00 IST on its date. Versions are never edited; a new rate is a new version. They start provisional and are marked reviewed after the tax review.
 
 **Turborepo**
 The monorepo task orchestration tool. Runs `build`, `dev`, `lint`, `test` in parallel across apps with incremental caching.
@@ -217,7 +257,7 @@ The monorepo task orchestration tool. Runs `build`, `dev`, `lint`, `test` in par
 ## U
 
 **Upstash**
-The serverless Redis and queue provider. Used for rate limiting (Redis) and background job scheduling (QStash).
+The serverless Redis and queue provider. Used for rate limiting (Redis) and background jobs (QStash).
 
 **UTM Parameters**
 URL parameters that track where traffic comes from. Example: `?utm_source=gmb&utm_campaign=spring-offers`. Persisted through the OAuth redirect via `sessionStorage`.
@@ -225,15 +265,15 @@ URL parameters that track where traffic comes from. Example: `?utm_source=gmb&ut
 ## V
 
 **VAPID Keys**
-Voluntary Application Server Identification keys — used to authenticate Web Push notifications. Generated once with `bunx web-push generate-vapid-keys`. Never change unless you intentionally rotate (which invalidates all existing push subscriptions).
+Voluntary Application Server Identification keys — used to authenticate Web Push notifications. Never change unless you intentionally rotate (which invalidates all existing push subscriptions).
 
 ## W
 
 **Walk-in**
-A customer who arrives at the salon without a prior booking. Walk-in bookings are created by the receptionist and skip the "Pending" status — they go directly to "Confirmed".
+A customer who arrives at the salon without a prior booking. Walk-in bookings are created by reception for an existing customer account and skip the "Pending" status — they go directly to "Confirmed".
 
 **withErrorHandler**
-A wrapper function that wraps API route handlers to catch errors and return standardised JSON error responses. All API routes use this wrapper.
+A wrapper function that wraps API route handlers to catch errors and return standardised JSON error responses. Most API routes use it; auth, health, job and webhook-style routes keep their own protocol-specific responses.
 
 ## Z
 
