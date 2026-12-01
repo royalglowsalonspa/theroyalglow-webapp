@@ -160,9 +160,36 @@ it('uses independent rehearsal settings and preserves production domains and sec
     aws: {
       Nextjs: class {
         readonly url = 'https://fixture.example.com'
+        readonly nodes: unknown
 
         constructor(name: string, options: unknown) {
           sites.set(name, options)
+          this.nodes = {
+            server: { nodes: { function: { name: `${name}-server` } } },
+            revalidationQueue: { nodes: { queue: { name: `${name}-revalidation.fifo` } } },
+          }
+        }
+      },
+    },
+  })
+  const alarms = new Map<string, Record<string, unknown>>()
+  const subscriptions: unknown[] = []
+  const alertTopic = 'arn:aws:sns:ap-southeast-1:012345678901:rgss-production-alerts'
+  vi.stubGlobal('aws', {
+    sns: {
+      Topic: class {
+        readonly arn = alertTopic
+      },
+      TopicSubscription: class {
+        constructor(_name: string, args: unknown) {
+          subscriptions.push(args)
+        }
+      },
+    },
+    cloudwatch: {
+      MetricAlarm: class {
+        constructor(name: string, args: Record<string, unknown>) {
+          alarms.set(name, args)
         }
       },
     },
@@ -233,6 +260,10 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientId')
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientSecret')
 
+  // Alarms are production-only (#197).
+  expect(alarms.size).toBe(0)
+  expect(subscriptions).toEqual([])
+
   sites.clear()
   secrets.clear()
   vi.stubGlobal('$app', { stage: 'production' })
@@ -240,6 +271,39 @@ it('uses independent rehearsal settings and preserves production domains and sec
   vi.stubEnv('INVOICING_SERVICE_URL', 'https://invoice.theroyalglow.in')
   await sstConfig.run?.()
   expect(dns).toHaveBeenCalledOnce()
+  expect([...alarms.keys()].sort()).toEqual(
+    ['Web', 'Admin']
+      .flatMap((app) =>
+        ['ServerErrors', 'ServerThrottles', 'ServerSlow', 'RevalidationBacklog'].map(
+          (alarm) => `${app}${alarm}`,
+        ),
+      )
+      .sort(),
+  )
+  expect(alarms.get('WebServerErrors')).toMatchObject({
+    name: 'rgss-production-web-server-errors',
+    namespace: 'AWS/Lambda',
+    metricName: 'Errors',
+    dimensions: { FunctionName: 'Web-server' },
+    threshold: 5,
+    alarmActions: [alertTopic],
+    okActions: [alertTopic],
+  })
+  expect(alarms.get('AdminServerSlow')).toMatchObject({
+    dimensions: { FunctionName: 'Admin-server' },
+    extendedStatistic: 'p95',
+    threshold: 5000,
+    evaluationPeriods: 2,
+  })
+  expect(alarms.get('AdminRevalidationBacklog')).toMatchObject({
+    namespace: 'AWS/SQS',
+    metricName: 'ApproximateAgeOfOldestMessage',
+    dimensions: { QueueName: 'Admin-revalidation.fifo' },
+    threshold: 900,
+  })
+  expect(subscriptions).toEqual([
+    { topic: alertTopic, protocol: 'email', endpoint: 'katbose.dev@gmail.com' },
+  ])
   expect(secrets).toContain('DatabaseUrl')
   expect(secrets).not.toContain('RehearsalDatabaseUrl')
   expect(sites.get('Web')).toMatchObject({
@@ -280,7 +344,9 @@ it('uses independent rehearsal settings and preserves production domains and sec
   vi.stubGlobal('$app', { stage: 'dev' })
   sites.clear()
   secrets.clear()
+  alarms.clear()
   await sstConfig.run?.()
+  expect(alarms.size).toBe(0)
   expect(sites.get('Admin')).toHaveProperty('environment')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_ROSTER_URL')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_ROSTER_SOURCE')

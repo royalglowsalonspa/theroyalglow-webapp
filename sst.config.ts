@@ -398,6 +398,88 @@ event.request.headers['${EDGE_TOKEN_HEADER}'] = { value: '${edgeViewerToken}' };
       },
     })
 
+    // ── Alarms (#197) ─────────────────────────────────────────────────────
+    // Production only. Per app: SSR function errors, throttles and slow p95,
+    // and the age of the oldest ISR revalidation message (a stalled queue keeps
+    // serving stale pages without an error anywhere). All notify one SNS topic,
+    // emailed to the Developer; AWS sends a confirmation link the first time.
+    // Thresholds catch outages, not noise. Eight alarms, within the always-free
+    // ten. BetterStack still probes /api/health; Sentry is separate (#198).
+    if (isProd) {
+      const alerts = new aws.sns.Topic('Alerts', { name: 'rgss-production-alerts' })
+      new aws.sns.TopicSubscription('AlertsEmail', {
+        topic: alerts.arn,
+        protocol: 'email',
+        endpoint: 'katbose.dev@gmail.com',
+      })
+      const notify = {
+        alarmActions: [alerts.arn],
+        okActions: [alerts.arn],
+        treatMissingData: 'notBreaching',
+      }
+      for (const [label, site] of [
+        ['Web', web],
+        ['Admin', admin],
+      ] as const) {
+        const app = label.toLowerCase()
+        const server = site.nodes.server
+        if (!server) throw new Error(`${label} has no server function to alarm on.`)
+        const FunctionName = server.nodes.function.name
+        const lambda = {
+          namespace: 'AWS/Lambda',
+          dimensions: { FunctionName },
+          period: 300,
+          ...notify,
+        }
+        new aws.cloudwatch.MetricAlarm(`${label}ServerErrors`, {
+          name: `rgss-production-${app}-server-errors`,
+          alarmDescription: `${label} server function: 5 or more errors in 5 minutes.`,
+          metricName: 'Errors',
+          statistic: 'Sum',
+          evaluationPeriods: 1,
+          threshold: 5,
+          comparisonOperator: 'GreaterThanOrEqualToThreshold',
+          ...lambda,
+        })
+        new aws.cloudwatch.MetricAlarm(`${label}ServerThrottles`, {
+          name: `rgss-production-${app}-server-throttles`,
+          alarmDescription: `${label} server function: throttled in the last 5 minutes.`,
+          metricName: 'Throttles',
+          statistic: 'Sum',
+          evaluationPeriods: 1,
+          threshold: 1,
+          comparisonOperator: 'GreaterThanOrEqualToThreshold',
+          ...lambda,
+        })
+        new aws.cloudwatch.MetricAlarm(`${label}ServerSlow`, {
+          name: `rgss-production-${app}-server-p95-duration`,
+          alarmDescription: `${label} server function: p95 duration over 5 s for 10 minutes (timeout 20 s web, 30 s admin).`,
+          metricName: 'Duration',
+          extendedStatistic: 'p95',
+          evaluationPeriods: 2,
+          threshold: 5000,
+          comparisonOperator: 'GreaterThanThreshold',
+          ...lambda,
+        })
+        $output(site.nodes.revalidationQueue).apply((queue) => {
+          if (!queue) return
+          new aws.cloudwatch.MetricAlarm(`${label}RevalidationBacklog`, {
+            name: `rgss-production-${app}-revalidation-backlog`,
+            alarmDescription: `${label} ISR revalidation: oldest message older than 15 minutes.`,
+            namespace: 'AWS/SQS',
+            metricName: 'ApproximateAgeOfOldestMessage',
+            dimensions: { QueueName: queue.nodes.queue.name },
+            statistic: 'Maximum',
+            period: 300,
+            evaluationPeriods: 1,
+            threshold: 900,
+            comparisonOperator: 'GreaterThanThreshold',
+            ...notify,
+          })
+        })
+      }
+    }
+
     return {
       web: web.url,
       admin: admin.url,
