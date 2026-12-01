@@ -172,8 +172,19 @@ Legend: [x] done and tested · [~] in progress · [ ] not started.
 
 ## Phase 6: books (SM-12)
 
-- [ ] Chart of accounts, derived journal from documents, trial balance, P&L per
-  branch and per GSTIN; manual journal entries with the period lock.
+- [x] D1 0038: chart of accounts `invoice_ledger_account` (22 accounts, fixed),
+  `invoice_journal_entry` with triggers (Owner only, balanced, manual accounts,
+  reversal mirrors once, month lock, never changed or deleted).
+- [x] `src/books-ledger.ts`: journal derived from invoices (per tender),
+  credit notes, refund payouts, approved cash-count variances, deposits,
+  supplier bills and payments; trial balance of the month; P&L. Test invoices
+  and credit notes are left out and counted.
+- [x] `/portal/books`: P&L, trial balance, journal, manual entry and reversal
+  forms for the Owner; Managers and the CA read. Tests: `test/books.test.mjs`
+  (derivation), two machine tests, a runtime scenario.
+- [ ] Balances brought forward and a balance sheet, books by GSTIN across
+  branches, a journal CSV for the CA (an audited export kind needs the
+  `invoice_report_export` CHECK widened by a table rebuild).
 
 ## Phase 7: Neon outbox and payment machines (SM-9, SM-14)
 

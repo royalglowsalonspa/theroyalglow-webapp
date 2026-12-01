@@ -303,10 +303,22 @@ receipts never change (the single allowed change: `has_split_payment` 0 → 1).
   them exist), and refusing every payout on an approved day (it would block
   refunds a count already includes).
 
-### SM-12 Journal entry (D1) — new
+### SM-12 Journal entry (D1 0038) — built
 
-`posted` only; balanced (sum of debits = sum of credits, both > 0); corrections
-are reversing entries; entries dated in a closed month are refused.
+`posted` → `reversed` (by its reversing entry); balanced (sum of debits = sum of
+credits, both > 0); corrections are reversing entries; entries dated in a
+closed month are refused.
+
+- Only manual entries are stored (`invoice_journal_entry`, lines as one JSON
+  array so an entry is balanced the moment it exists). The journal of the
+  documents is derived on read (`src/books-ledger.ts`, FD-6).
+- Posted by the branch Owner (the Developer included). Lines post only to
+  accounts open to manual entries: output GST, revenue and sales returns come
+  only from tax documents (FD-1).
+- A reversal mirrors its entry line for line, once (unique index), at the same
+  branch, on or after its date; a reversal isn't reversed.
+- Rejected: storing a copy of the derived journal (it would drift from the
+  documents), and editable entries.
 
 ### SM-13 Discussion thread (D1) — new
 

@@ -111,6 +111,7 @@ dashboardRoutes.get('/', async (c) => {
         <a href="/portal/statements${branch ? `?${new URLSearchParams({ branch })}` : ''}">Bank and provider statements</a>
         <a href="/portal/refunds${branch ? `?${new URLSearchParams({ branch })}` : ''}">Refund requests</a>
         <a href="/portal/expenses?${registerFilters.toString()}">Supplier bills and payments</a>
+        <a href="/portal/books?${registerFilters.toString()}">Books</a>
         ${canViewSettlement ? html`<a href="/portal/settlements?${registerFilters.toString()}">Branch settlement activity</a>` : ''}
         <a href="/portal/reports/invoices.csv?${registerFilters.toString()}">Download invoice register (CSV)</a>
         <a href="/portal/reports/line-tax.csv?${registerFilters.toString()}">Download line-tax register (CSV)</a>

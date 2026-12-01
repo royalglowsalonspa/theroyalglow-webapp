@@ -298,7 +298,25 @@ export const monthLockedTables = {
   invoice_monthly_close_draft: 'month',
   invoice_monthly_close_review: "its draft's month",
   invoice_statement_match: "its statement line's posting date",
+  invoice_journal_entry: 'entry_date',
 } as const
+
+/**
+ * A manual journal entry (SM-12, D1 0038). Posted once by the branch Owner,
+ * balanced, on accounts open to manual entries; never changed or deleted. A
+ * correction is a reversing entry that mirrors it line for line, once; a
+ * reversal is not itself reversed. The derived journal (src/books-ledger.ts)
+ * has no states: it is read from the documents.
+ */
+export const journalEntryStates = ['posted', 'reversed'] as const
+export type JournalEntryState = (typeof journalEntryStates)[number]
+
+export const journalEntryMachine = {
+  states: journalEntryStates,
+  initial: ['posted'],
+  transitions: [{ event: 'the Owner posts its reversing entry', from: ['posted'], to: 'reversed' }],
+  terminal: ['reversed'],
+} as const satisfies Machine<JournalEntryState>
 
 /**
  * A bank statement line's match (SM-11, D1 0037): to a cash deposit (credit),
@@ -390,6 +408,8 @@ export const immutableTables = [
   'invoice_discussion_thread',
   'invoice_discussion_entry',
   'invoice_month_close_event',
+  'invoice_ledger_account',
+  'invoice_journal_entry',
 ] as const
 
 /** Snapshots of Neon observations only move to a newer observation. */

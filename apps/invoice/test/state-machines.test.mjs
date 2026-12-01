@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir, readFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { LEDGER_ACCOUNTS } from '../src/books-ledger.ts'
 import {
   canTransition,
   cashDayMachine,
@@ -19,6 +20,7 @@ import {
   discussionMachine,
   discussionStates,
   immutableTables,
+  journalEntryMachine,
   monthCloseMachine,
   providerOutcomeMayReplace,
   providerStatuses,
@@ -1389,4 +1391,141 @@ test('a bank statement line is matched to one record that fits it, and unmatched
   for (const [from, to] of walk) {
     assert.ok(canTransition(statementLineMachine, from, to), `line moved ${from} → ${to}`)
   }
+})
+
+/** A manual journal entry of `lines`, posted as `by` (D1 0038). */
+function postEntry(
+  db,
+  {
+    id = randomUUID(),
+    branch = 'b1',
+    date = '2026-11-20',
+    memo = 'Salaries for November',
+    lines,
+    reverses = null,
+    by = 'owner@example.com',
+  },
+) {
+  db.prepare(`INSERT INTO invoice_journal_entry (id, branch_id, entry_date, memo, lines,
+      reverses_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`).run(
+    id,
+    branch,
+    date,
+    memo,
+    JSON.stringify(lines),
+    reverses,
+    by,
+  )
+  return id
+}
+const salaries = [
+  { account: '5300', debit: 50_000, credit: 0 },
+  { account: '1010', debit: 0, credit: 50_000 },
+]
+const mirror = (lines) =>
+  lines.map(({ account, debit, credit }) => ({ account, debit: credit, credit: debit }))
+
+test('the chart of accounts is the one the books derive to, and changes only by migration', async () => {
+  const db = await freshDatabase()
+  assert.deepEqual(
+    db
+      .prepare('SELECT code, name, kind, manual FROM invoice_ledger_account ORDER BY code')
+      .all()
+      .map((row) => ({ ...row, manual: row.manual === 1 })),
+    LEDGER_ACCOUNTS.map(({ code, name, kind, manual }) => ({ code, name, kind, manual })),
+  )
+  refused(
+    () => db.prepare("UPDATE invoice_ledger_account SET name = 'Till' WHERE code = '1000'").run(),
+    /only by migration/,
+  )
+  refused(() => db.prepare("DELETE FROM invoice_ledger_account WHERE code = '1000'").run())
+})
+
+test('a journal entry is posted balanced by the branch Owner, and corrected only by its reversal', async () => {
+  const db = await freshDatabase()
+  seedPeople(db)
+  const invalid = /posted by the branch Owner/
+  // Only the branch Owner (the Developer included) posts.
+  for (const by of ['manager@example.com', 'ca@example.com', 'other@example.com']) {
+    refused(() => postEntry(db, { lines: salaries, by }), invalid)
+  }
+  // Balanced, each line one side in whole paise, on accounts open to manual entries.
+  for (const lines of [
+    [salaries[0], { account: '1010', debit: 0, credit: 49_999 }],
+    [salaries[0], { account: '4000', debit: 0, credit: 50_000 }],
+    [salaries[0], { account: '2100', debit: 0, credit: 50_000 }],
+    [salaries[0], { account: '9999', debit: 0, credit: 50_000 }],
+    [
+      { account: '5300', debit: 100, credit: 100 },
+      { account: '1010', debit: 0, credit: 0 },
+    ],
+    [
+      { account: '5300', debit: 1.5, credit: 0 },
+      { account: '1010', debit: 0, credit: 1.5 },
+    ],
+    [
+      { account: '5300', debit: '100', credit: 0 },
+      { account: '1010', debit: 0, credit: '100' },
+    ],
+    [salaries[0], { account: '1010', debit: 0, credit: -50_000 }],
+  ]) {
+    refused(() => postEntry(db, { lines }), invalid)
+  }
+  refused(() => postEntry(db, { lines: [salaries[0]] }), invalid)
+  const posted = postEntry(db, { lines: salaries })
+  const elsewhere = postEntry(db, { lines: salaries, branch: 'b2', by: 'dev@example.com' })
+  // A replayed post stays a no-op.
+  db.prepare(`INSERT INTO invoice_journal_entry SELECT * FROM invoice_journal_entry WHERE id = ?
+    ON CONFLICT DO NOTHING`).run(posted)
+  refused(
+    () => db.prepare("UPDATE invoice_journal_entry SET memo = 'Edited' WHERE id = ?").run(posted),
+    /never changes/,
+  )
+  refused(() => db.prepare('DELETE FROM invoice_journal_entry WHERE id = ?').run(posted), /kept/)
+
+  const reversal = /mirrors the entry it reverses/
+  refused(() => postEntry(db, { lines: salaries, reverses: posted, date: '2026-11-21' }), reversal)
+  refused(
+    () => postEntry(db, { lines: mirror(salaries), reverses: posted, date: '2026-11-19' }),
+    reversal,
+  )
+  refused(() => postEntry(db, { lines: mirror(salaries), reverses: elsewhere }), reversal)
+  refused(() => postEntry(db, { lines: mirror(salaries), reverses: randomUUID() }), reversal)
+  refused(
+    () =>
+      postEntry(db, {
+        lines: [...mirror(salaries), { account: '1000', debit: 0, credit: 0 }],
+        reverses: posted,
+      }),
+    /state_machine/,
+  )
+  const state = (id) =>
+    db.prepare('SELECT COUNT(*) AS n FROM invoice_journal_entry WHERE reverses_id = ?').get(id).n
+      ? 'reversed'
+      : 'posted'
+  const before = state(posted)
+  const reversed = postEntry(db, { lines: mirror(salaries), reverses: posted, date: '2026-11-21' })
+  assert.ok(canTransition(journalEntryMachine, before, state(posted)))
+  assert.equal(state(posted), 'reversed')
+  // Reversed once; a reversal is not reversed.
+  refused(
+    () => postEntry(db, { lines: mirror(salaries), reverses: posted, date: '2026-11-22' }),
+    /UNIQUE/,
+  )
+  refused(
+    () => postEntry(db, { lines: salaries, reverses: reversed, date: '2026-11-22' }),
+    reversal,
+  )
+
+  // A closed month takes no entry dated in it; an entry of it is reversed in an open month.
+  const october = postEntry(db, { lines: salaries, date: '2026-10-31' })
+  const draft = saveCloseDraft(db, '2026-10')
+  reviewDraft(db, draft, 'reviewed')
+  closeEvent(db, '2026-10', 'closed', { draftId: draft })
+  refused(() => postEntry(db, { lines: salaries, date: '2026-10-15' }), /month is closed/)
+  refused(
+    () => postEntry(db, { lines: mirror(salaries), reverses: october, date: '2026-10-31' }),
+    /month is closed/,
+  )
+  postEntry(db, { lines: mirror(salaries), reverses: october, date: '2026-11-02' })
 })

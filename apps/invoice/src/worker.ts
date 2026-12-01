@@ -11,6 +11,7 @@ import {
 import { Hono } from 'hono'
 import { html } from 'hono/html'
 import { accessEmail, developerEmail } from './auth'
+import { booksRoutes } from './books-page'
 import { cashCloseRoutes } from './cash-close-page'
 import { collectionsRoutes } from './collections-page'
 import { ingestCollectionsSnapshot } from './collections-snapshot'
@@ -116,6 +117,7 @@ app.route('/portal/collections', collectionsRoutes)
 app.route('/portal/cash-close', cashCloseRoutes)
 app.route('/portal/expenses', expenseRoutes)
 app.route('/portal/statements', statementRoutes)
+app.route('/portal/books', booksRoutes)
 app.route('/portal/refunds', refundRoutes)
 app.route('/portal/discussions', discussionRoutes)
 app.route('/portal/settlements', settlementRoutes)

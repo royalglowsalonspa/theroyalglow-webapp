@@ -74,6 +74,7 @@ Every lifecycle in D1 is an explicit machine, listed in [`src/state-machines.ts`
 - **Supplier bill** (view `invoice_supplier_bill_state`: `unpaid`, `partly_paid`, `paid`, `voided`): a payment needs an open bill and a date on or after it, and fits the balance; a bill is voided only with no active payment; voids are one-way.
 - **Bank statement line** (D1 `0037`; its active row in `invoice_statement_match`, no row means unmatched): `unmatched → matched` by the branch Owner or Manager, to an active record of the branch with the line's direction and amount, dated on or before it; `matched → unmatched` once per match, with a reason. One active match per line and per record; a matched deposit or supplier payment can't be voided; matches are never edited or deleted, and a closed month locks them both ways.
 - **Cash refunds in the cash close** (D1 `0037`, view `invoice_cash_refund_day`): a count names at least the refunds the portal paid out in cash that day, an approval needs the same, and a cash payout on a day whose latest count is approved must already be inside it.
+- **Manual journal entry** (D1 `0038`, `invoice_journal_entry`): `posted → reversed`. Posted once by the branch Owner (the Developer included), balanced, each line a debit or a credit in whole paise on an account open to manual entries; never changed or deleted. The only correction is a reversing entry that mirrors it line for line, once, at its branch, on or after its date; a reversal is not reversed. A closed month takes no entry dated in it. The chart of accounts (`invoice_ledger_account`) changes only by migration.
 - **Forward only**: the access roster revision, and the collection, coverage and settlement snapshots.
 - **Never changed or deleted**: issued invoices, register and line-tax facts (a register fact may only gain its split-payment flag), originals, month close drafts, reviews and downloads, exports (including the credit-note register's, `invoice_report_export`), provider receipts, send reviews, statement imports and lines, access history, cash counts and approvals.
 
@@ -315,6 +316,26 @@ Use the assigned branch ID on every row, a posted date, the bank or provider ref
 Each imported line can be matched to the record it shows (D1 migration `0037`): a credit to a cash deposit linked in cash close, a debit to a supplier payment made by UPI, card or bank transfer, or to a refund paid back by bank. A line lists the active records of its branch with its direction and amount, dated on or before it, up to five; the deposit with the line's own reference, date and amount comes first, marked **Suggested**. Owners and Managers match and unmatch; the CA sees the matches. A match is a record someone confirms, never a guess the page makes. Unmatching needs a reason, and every match and unmatch stays in the history. While a line is matched, the deposit or payment it names can't be voided: the cash-close and supplier-bill pages show the match instead of the void form. A closed month refuses both matching and unmatching its lines until it is reopened.
 
 Staff verify the receiving account before matching. Native bank mappings, settlement fees, combined payouts and individual electronic receipts need account-specific fixtures.
+
+### Keep the books
+
+Apply D1 migration `0038_books.sql`. **Books** on the dashboard shows one branch's IST month: the profit and loss, the trial balance of the month's entries, and the journal. The journal is derived from the documents when the page is read, so there is no second copy to drift (finance-platform FD-6):
+
+| Document | Debit | Credit |
+| --- | --- | --- |
+| Invoice (reviewed tax rates) | Cash in drawer or Bank, per tender | Service or Membership revenue (taxable value), Output CGST, Output SGST |
+| Credit note | Sales returns, Output CGST, Output SGST | Refunds payable |
+| Refund paid back | Refunds payable | Cash in drawer or Bank |
+| Approved cash count with a variance | Cash in drawer (over) or Cash over and short (short) | the other one |
+| Cash deposit credited | Bank | Cash in drawer |
+| Supplier bill | the category's expense (net of GST), Input GST | Supplier payables |
+| Supplier payment | Supplier payables | Cash in drawer or Bank |
+
+A split payment is booked per tender from the invoice record. A difference of a paisa between the tenders and the tax facts goes to Rounding differences. Test invoices and credit notes (tax rates not reviewed) stay out, like they stay out of GST, and the page counts them. So does it count invoices without saved tax facts and cash days whose latest count waits for approval.
+
+The branch Owner (and the Developer) can post a manual entry for what no document records: salaries, rent paid outside the portal, opening balances. Each line is a debit or a credit; the debits must equal the credits. Output GST, revenue and sales returns come only from tax documents and can't take a manual line. An entry is never edited or deleted: **Reverse this entry** posts its mirror image, once, dated on or after it, in an open month. Managers and the CA read the books. Include `invoice_journal_entry` in D1 backups.
+
+The trial balance covers the month's entries, not balances brought forward. Books by GSTIN across branches, opening balances and a journal CSV are later slices.
 
 ### Review refund requests
 

@@ -20,7 +20,7 @@
     "types": "node -e \"require('node:fs').mkdirSync('.wrangler', { recursive: true })\" && wrangler types .wrangler/worker-configuration.d.ts",
     "typecheck": "bun run types && tsc --noEmit && tsc --project tsconfig.node.json",
     "lint": "biome check src test scripts wrangler.jsonc",
-    "test:runtime": "node --test test/runtime.test.mjs test/state-machines.test.mjs"
+    "test:runtime": "node --test test/runtime.test.mjs test/state-machines.test.mjs test/books.test.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1175.0",

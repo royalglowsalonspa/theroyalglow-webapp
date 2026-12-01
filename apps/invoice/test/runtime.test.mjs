@@ -5056,6 +5056,92 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
     )
 
     await t.test(
+      'books derive the month from its documents and take manual entries from the branch Owner',
+      async () => {
+        const path = '/portal/books'
+        const origin = 'https://invoice.staging.test'
+        const manager = await access('refund-manager.test@gmail.com')
+        const view = (identity, month = '2025-10') =>
+          call(`${path}?branch=branch-1&month=${month}`, { headers: identity })
+        const post = (suffix, identity, data) =>
+          call(`${path}${suffix}`, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin },
+            body: new URLSearchParams(data),
+          })
+        assert.equal((await view(other)).status, 404)
+        const caView = await view(financeCa)
+        assert.equal(caView.status, 200)
+        const caMarkup = await caView.text()
+        // The October supplier bill and its bank payment, from the statement scenario.
+        assert.match(caMarkup, /Linen supplier · LIN-25-10/)
+        assert.match(caMarkup, /5000 Consumables/)
+        assert.match(caMarkup, /2200 Supplier payables/)
+        assert.doesNotMatch(caMarkup, /Post a manual entry/)
+
+        const entry = {
+          branch: 'branch-1',
+          month: '2025-10',
+          id: randomUUID(),
+          date: '2025-10-31',
+          memo: 'October salaries',
+          account0: '5300',
+          debit0: '3000.00',
+          credit0: '',
+          account1: '1010',
+          debit1: '',
+          credit1: '3000',
+        }
+        assert.equal((await post('/entries', financeCa, entry)).status, 403)
+        assert.equal((await post('/entries', manager, entry)).status, 403)
+        assert.equal((await post('/entries', other, entry)).status, 404)
+        assert.equal((await post('/entries', owner, { ...entry, credit1: '2999.99' })).status, 422)
+        // Revenue and output GST come only from tax documents.
+        assert.equal((await post('/entries', owner, { ...entry, account1: '4000' })).status, 400)
+        const posted = await post('/entries', owner, entry)
+        assert.equal(posted.status, 303)
+        assert.equal(posted.headers.get('location'), `${path}?branch=branch-1&month=2025-10`)
+        assert.equal((await post('/entries', owner, entry)).status, 303)
+        assert.equal((await post('/entries', owner, { ...entry, memo: 'Changed' })).status, 409)
+        const ownerMarkup = await (await view(owner)).text()
+        assert.match(ownerMarkup, /October salaries/)
+        assert.match(ownerMarkup, /5300 Salaries and wages/)
+        assert.match(ownerMarkup, /Reverse this entry/)
+        const [, debits, credits] =
+          ownerMarkup.match(
+            /<th scope="row">Total<\/th><td><strong>([^<]+)<\/strong><\/td><td><strong>([^<]+)<\/strong>/,
+          ) ?? []
+        assert.ok(debits)
+        assert.equal(debits, credits)
+
+        const reverse = {
+          branch: 'branch-1',
+          month: '2025-10',
+          id: randomUUID(),
+          entry: entry.id,
+          date: '2025-11-01',
+          memo: 'Posted to the wrong month',
+        }
+        assert.equal((await post('/entries/reverse', financeCa, reverse)).status, 403)
+        assert.equal(
+          (await post('/entries/reverse', owner, { ...reverse, date: '2025-10-30' })).status,
+          409,
+        )
+        assert.equal((await post('/entries/reverse', owner, reverse)).status, 303)
+        assert.equal((await post('/entries/reverse', owner, reverse)).status, 303)
+        assert.equal(
+          (await post('/entries/reverse', owner, { ...reverse, id: randomUUID() })).status,
+          409,
+        )
+        const november = await (await view(owner, '2025-11')).text()
+        assert.match(november, /Posted to the wrong month/)
+        assert.match(november, /reverses an earlier entry/)
+        assert.doesNotMatch(await (await view(owner)).text(), /Reverse this entry/)
+      },
+    )
+
+    await t.test(
       'published outbox recovery preserves exact event bytes without reconstructing email history',
       async () => {
         const id = 'recovered-automatic'
@@ -5285,6 +5371,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         'SELECT * FROM invoice_cash_deposit_evidence ORDER BY id',
         'SELECT * FROM invoice_statement_entry ORDER BY branch_id, account, reference',
         'SELECT * FROM invoice_statement_match ORDER BY id',
+        'SELECT * FROM invoice_journal_entry ORDER BY id',
         'SELECT * FROM invoice_branch_settlement ORDER BY source, branch_id, month',
         'SELECT * FROM invoice_settlement_access ORDER BY email, branch_id',
         'SELECT * FROM invoice_settlement_grant_change ORDER BY id',
