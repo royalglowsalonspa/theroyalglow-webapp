@@ -114,6 +114,18 @@ status.theroyalglow.in
 └─ BetterStack (uptime monitoring)
 ```
 
+**Certificate authorities (CAA), checked 01/12/2026 (#205):** the apex `theroyalglow.in` carries `issue` and `issuewild` CAA records, and every subdomain inherits them unless it has its own. No subdomain has its own CAA records; `admin`, `www`, `docs` and `cms` are CNAMEs whose targets publish none, so the apex list decides. Allowed CAs, and who maintains each pair:
+
+| CA identifier | Used by | Maintained by |
+|---|---|---|
+| `amazonaws.com` | ACM certificates for the web and admin CloudFront distributions | SST (`sst.cloudflare.dns` writes this pair on every production deploy) |
+| `letsencrypt.org`, `pki.goog` | Render (`cms`), Mintlify (`docs`), BetterStack (`status`), Cloudflare-proxied names (`r2`, `media`, `invoice`) | Added by hand in Cloudflare after the AWS cutover (M2C/M2AWS.md); both are also Cloudflare Universal SSL CAs |
+| `ssl.com`, `digicert.com`, `comodoca.com` | Cloudflare Universal SSL for proxied names | Cloudflare, which adds its own CAs while a zone has CAA records |
+
+Management stays split: the hand-added pairs already exist, so declaring them in `sst.config.ts` would need a Pulumi import of each record first, and Cloudflare's own records can't be managed at all. A scheduled drift check is declined for now: a missing CA fails issuance or renewal for the one affected name only. Turn on certificate-expiry alerts for each BetterStack monitor so a failed renewal shows before the certificate lapses.
+
+**Adding a subdomain:** find which CA its host issues from (`curl -vI https://<name>` shows the issuer) and confirm that CA's identifier is in the list above before pointing DNS at it. If it isn't, add an `issue` record for it in Cloudflare (and `issuewild` if it needs wildcards) and add a row here.
+
 **Booking route contract:**
 - Homepage `Book Now` / `Book Appointment` opens the 4-step dialog over `/`; it never redirects to `/book`.
 - `https://theroyalglow.in/?book=1&utm_source=gmb` is the Google Maps/GMB deep-link and opens the same homepage dialog with source `gmb`.
