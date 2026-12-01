@@ -1,18 +1,25 @@
 ---
 title: Admin — Bookings
-description: Admin endpoints to list, view, approve, reject, assign, start, move, cancel, complete, and no-show bookings.
+description: Admin endpoints to list, view, record walk-ins, approve, reject, assign, start, move, cancel, complete, and no-show bookings.
 icon: clipboard-list
 ---
 
-Admin-side booking management. Every endpoint here calls `requireRole(...)`,
-which first resolves the Better Auth session (`UNAUTHENTICATED` 401 when there
-is none) and then checks the caller's role against the hierarchy
-`customer < staff < receptionist < manager < owner < developer`
-(`FORBIDDEN` 403 when the level is too low).
+Admin-side booking management at one branch. Every endpoint here calls
+`requireBranchRole('receptionist')`: it resolves the Better Auth session
+(`UNAUTHENTICATED` 401 when there is none), re-reads the caller's role and
+branches from the database, settles the **active branch** from the branch
+switcher's cookie, and requires at least Receptionist there (`FORBIDDEN` 403
+otherwise). The Developer acts at every branch.
+
+Reads and writes are limited to the active branch: a booking at another branch
+is `404 NOT_FOUND`. Writes carry `branchId`, the branch the page was rendered
+for; when the active branch has changed since, the write is refused with
+`409 BRANCH_CONTEXT_CHANGED` instead of landing at the other branch.
 
 <Info>
   **Base URL:** `admin.theroyalglow.in` · **Auth:** Better Auth session;
-  **minimum role `receptionist`** on every endpoint on this page. These paths
+  **minimum role `receptionist`** at the active branch on every endpoint on this
+  page. These paths
   carry **no `/admin` prefix** — the admin subdomain is the namespace, so the
   full URL is e.g. `admin.theroyalglow.in/api/bookings`. The customer app
   exposes its own, distinct `/api/bookings` on `theroyalglow.in` (see
@@ -23,13 +30,14 @@ is none) and then checks the caller's role against the hierarchy
 
 ## GET /api/bookings
 
-Lists all bookings across customers (admin view), newest first
-(`bookingDate` then `createdAt` descending). Each booking is returned with the
-customer's name and email and its `booking_service` snapshot rows (ordered by
-`displayOrder`). Optional query filters narrow the result set; this endpoint
-returns the full filtered list and does **not** paginate (no `meta`).
+Lists the active branch's bookings, newest first (`bookingDate` then
+`createdAt` descending). Each booking is returned with the customer's name and
+email and its `booking_service` snapshot rows (ordered by `displayOrder`).
+Optional query filters narrow the result set; this endpoint returns the full
+filtered list and does **not** paginate (no `meta`). `data.branchId` names the
+branch the list is for.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 GET /api/bookings?status=pending&serviceType=salon&date=2026-06-15
@@ -52,6 +60,7 @@ skips that filter.
 {
   "success": true,
   "data": {
+    "branchId": "br_rayasandra01",
     "bookings": [
       {
         "id": "bk_8f2a1c9e4d",
@@ -126,7 +135,7 @@ Unexpected/transient failure. `retryable: true`.
 Returns a single booking (any customer) with the customer's name and email and
 its `services` snapshot rows.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 GET /api/bookings/bk_8f2a1c9e4d
@@ -216,6 +225,95 @@ Unexpected/transient failure. `retryable: true`.
 
 ---
 
+## POST /api/bookings/new
+
+Records a walk-in at the active branch for an existing customer. The booking is
+created `confirmed` with `isWalkin: true`, skipping the pending queue, and one
+free person who performs the services is assigned to every line.
+
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
+
+```http
+POST /api/bookings/new
+Content-Type: application/json
+```
+
+At the counter only the branch's opening hours, the 30-minute grid and the
+past-date check apply; the customer lead time, booking window and booking limit
+don't. The branch must be operational and open that day, and every service
+offered there. No stale-booking alert or no-show check is queued, since the
+customer is present.
+
+### Request body
+
+Validated by `adminCreateWalkinSchema`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the form was rendered for. |
+| `customerId` | `string` | Yes | An existing customer account. A walk-in without an account can't be recorded; find or create the customer first. |
+| `serviceType` | `enum` | Yes | `salon` or `spa`. |
+| `bookingDate` | `string` | Yes | YYYY-MM-DD. |
+| `startTime` | `string` | Yes | HH:mm. |
+| `serviceIds` | `string[]` | Yes | At least one; every service active, of `serviceType` and offered at the branch. |
+| `notes` | `string` | No | Max 500 characters. |
+
+```json
+{
+  "branchId": "br_rayasandra01",
+  "customerId": "usr_abc123",
+  "serviceType": "salon",
+  "bookingDate": "2026-06-15",
+  "startTime": "16:00",
+  "serviceIds": ["svc_haircut001"]
+}
+```
+
+### Response
+
+`201 Created`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "bk_3c7d0a2b91",
+    "bookingNumber": "BK-RS-2606-H-51027",
+    "status": "confirmed"
+  }
+}
+```
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+The body fails the schema; the branch isn't operational; the customer wasn't
+found; a service is unknown, inactive, of the other type or not offered at the
+branch; or nobody at the branch is free to do the services then.
+
+</Accordion>
+<Accordion title="BOOKING_SLOT_UNAVAILABLE — 409">
+
+The branch is closed that day, or the slot is outside its hours, off the grid
+or in the past.
+
+</Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the form was rendered.
+
+</Accordion>
+<Accordion title="BRANCH_SETTINGS_INCOMPLETE — 409">
+
+The branch has no valid settings.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
 ## PATCH /api/bookings/[id]
 
 A single endpoint that performs one of three actions, selected by the `action`
@@ -230,7 +328,7 @@ discriminator. The body is validated by `adminBookingActionSchema`
 - **`assign`** — (re)assigns `staffId` to every service on the booking,
   regardless of status.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 PATCH /api/bookings/bk_8f2a1c9e4d
@@ -478,10 +576,12 @@ No booking with that id at the active branch.
 
 ## POST /api/bookings/[id]/complete
 
-Completes a booking at the counter: collects the in-person payment method,
-transitions the booking to `completed`, generates a GST-inclusive service
-invoice, awards loyalty gems, and (optionally) applies an offer. Only
-`confirmed` or `in_progress` bookings can be completed.
+Completes a booking at the counter: records how the customer paid (one method,
+or two methods split), transitions the booking to `completed`, issues the
+GST-inclusive service invoice from the branch's tax rates, awards loyalty gems,
+and optionally applies an offer or redeems gems. Only `confirmed` or
+`in_progress` bookings can be completed, and every line must have someone
+assigned: the invoice names who did the work.
 
 A SPA membership session is paid for with the membership's minutes. It
 completes from `in_progress` only (start it first with
@@ -491,7 +591,7 @@ invoice from the branch that performed it. When another branch sold the
 membership, the settlement entry is recorded in the same transaction. The
 response carries `remainingMinutes`, the membership's free minutes after it.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 POST /api/bookings/bk_8f2a1c9e4d/complete
@@ -506,24 +606,32 @@ Content-Type: application/json
 
 ### Request body
 
-`paymentMethod` is validated by `completeBookingSchema` (`@rgss/types`). The
-offer/gems fields are read defensively from the raw body alongside the parsed
-payload.
+Validated by `completeBookingSchema` (`@rgss/types`).
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `branchId` | `string` | Yes | The branch the page was rendered for. |
-| `paymentMethod` | `enum` | Yes, except for a membership session | cash, upi, or card. Ignored for a membership session. |
+| `paymentMethod` | `enum` | One of the two payment fields, except for a membership session | `cash`, `upi` or `card`: the whole amount paid one way. |
+| `paymentTenders` | `array` | One of the two payment fields, except for a membership session | Exactly two `{ method, amountPaise }` entries with different methods. They must add up to the invoice total after any discount. Can't be sent with `paymentMethod`. |
 | `offerId` | `string` | No | Apply one of the offers `GET /api/bookings/[id]/offers` lists. The discount covers only the lines whose service the offer's rule links (a combo needs all of them). Salon only; cannot be combined with gems; one offer per customer per IST day at any branch. |
-| `gemsRedeemedServiceId` | `string` | No | Presence signals a gems redemption on this booking. Mutually exclusive with offerId. |
-| `redeemGems` | `boolean` | No | Truthy value also signals a gems redemption (mutually exclusive with offerId). |
+| `gemsRedeemedServiceId` | `string` | No | Redeem gems for this line's service. The gem cost comes from the catalogue and the customer's balance; a client-supplied amount is never accepted. Can't be combined with `offerId`. |
+| `redeemGems` | `boolean` | No | Also marks a gems redemption. Can't be combined with `offerId`. |
+| `idempotencyKey` | `string` (UUID) | No | For membership sessions: a retry with the same key and body returns the first completion; the same key with a different body is `409 CONFLICT`. |
 
 ```json
 {
-  "paymentMethod": "upi",
+  "branchId": "br_rayasandra01",
+  "paymentTenders": [
+    { "method": "cash", "amountPaise": 50000 },
+    { "method": "upi", "amountPaise": 54000 }
+  ],
   "offerId": "cms_offer_12"
 }
 ```
+
+A split payment is stored as one `customer_payment` per tender, allocated to the
+invoice (`invoice_payment_allocation`). The invoice's `payment_method` is the
+first tender's.
 
 ### Response
 
@@ -562,15 +670,27 @@ discount applied (all amounts in paise).
       "updatedAt": "2026-06-15T06:30:00.000Z"
     },
     "invoice": {
-      "invoiceNumber": "INV-1-2627-92921",
+      "invoiceNumber": "RS/2627/000123",
       "totalPaise": 104000,
-      "gstPaise": 15864
+      "gstPaise": 4953,
+      "taxReviewStatus": "provisional"
     },
     "gemsEarned": 10,
-    "discountPaise": 26000
+    "discountPaise": 26000,
+    "gemsRedeemed": 0,
+    "gemsRedeemedServiceId": null
   }
 }
 ```
+
+The invoice number is `{branch prefix}/{financial year}/{sequence}`, consecutive
+per branch and financial year. `taxReviewStatus` is `provisional` while the
+branch's rate for any line hasn't passed the tax review; such an invoice is a
+test invoice. In the example the two lines were taxed at the provisional 5%.
+
+A membership session's response has the same shape with `totalPaise`,
+`gstPaise`, `gemsEarned`, `discountPaise` and `gemsRedeemed` all `0`, plus
+`remainingMinutes`.
 
 <Info>
   Gems are earned on the discounted total at 1 gem per ₹100 (floor) and expire
@@ -604,14 +724,19 @@ Caller's role is below `receptionist`.
 </Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
-Body fails `completeBookingSchema` (invalid `paymentMethod`, or none for a
-booking that isn't a membership session), or an offer or gems were sent for a
-membership session. `details` carries field errors.
+Body fails `completeBookingSchema`: no payment for a booking that isn't a
+membership session ("Choose how the customer paid."), both `paymentMethod` and
+`paymentTenders`, or two tenders with the same method. Also: tenders that don't
+add up to the total ("Payments must add up to the current total of …"),
+`paymentTenders` for a membership session, an offer or gems sent for a
+membership session, or a redeemed service that isn't on the booking. `details`
+carries field errors.
 
 </Accordion>
 <Accordion title="NOT_FOUND — 404">
 
-Booking not found, its branch not found, or a supplied `offerId` not found.
+Booking not found at the active branch, its branch not found, or a supplied
+`offerId` not found.
 
 </Accordion>
 <Accordion title="BOOKING_INVALID_STATUS_TRANSITION — 409">
@@ -619,6 +744,25 @@ Booking not found, its branch not found, or a supplied `offerId` not found.
 Booking is not `confirmed` or `in_progress`; a membership session is not
 `in_progress` ("Start this session before you complete it." when confirmed);
 or the session completed or changed meanwhile.
+
+</Accordion>
+<Accordion title="CONFLICT — 409">
+
+A line has nobody assigned ("Nobody is assigned to this booking. Assign who is
+doing it, then complete it."), or an `idempotencyKey` was reused with a
+different body.
+
+</Accordion>
+<Accordion title="TAX_CONFIGURATION_INCOMPLETE — 409">
+
+The branch has no tax rate in force for a line's SAC code, or a service has no
+SAC code. Nothing falls back to a default rate; the Developer adds the rate in
+Settings → Tax.
+
+</Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the page was rendered.
 
 </Accordion>
 <Accordion title="OFFER_EXPIRED — 409">
@@ -894,10 +1038,15 @@ it changed meanwhile.
 ## POST /api/bookings/[id]/noshow
 
 Marks a booking as `no_show`. Only a `confirmed` booking can be marked no-show
-(intended for use after the appointment window). No request body is required.
-No-show tier escalation is handled separately by a background job.
+(intended for use after the appointment window). The body is
+`{ "branchId": "<the branch the page was rendered for>" }` (`bookingNoShowSchema`).
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+Marking a no-show changes only the booking. It doesn't add to the customer's
+`noshowCount` or set `bookingRequiresApproval`: no job or trigger does, and a
+Manager edits both by hand on the customer record. See
+[No-show policy](/content/docs/features/no-show-policy).
+
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 POST /api/bookings/bk_8f2a1c9e4d/noshow

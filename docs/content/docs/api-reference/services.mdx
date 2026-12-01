@@ -253,7 +253,9 @@ GET /api/availability?date=2026-11-15&branchId=br_rayasandra01&durationMinutes=9
 the date is beyond its booking window ("Rayasandra is closed on Mondays.",
 "Rayasandra takes bookings up to 30 days ahead."), and `slots` is then empty;
 otherwise it is `null`. On a holiday or closure, `closure` names it and every
-slot is `available: false`; otherwise `closure` is `null`.
+slot is `available: false`; otherwise `closure` is `null`. `businessHours` gives
+the branch's opening and closing time that day, and is `null` when the branch is
+closed that weekday or a closure shuts it.
 
 ```json
 {
@@ -262,8 +264,9 @@ slot is `available: false`; otherwise `closure` is `null`.
     "slots": [
       { "startTime": "10:00", "endTime": "10:30", "available": false },
       { "startTime": "10:30", "endTime": "11:00", "available": true },
-      { "startTime": "19:30", "endTime": "20:00", "available": false }
+      { "startTime": "20:30", "endTime": "21:00", "available": false }
     ],
+    "businessHours": { "open": "10:00", "close": "21:00" },
     "closure": null,
     "notice": null
   }

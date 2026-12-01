@@ -1,104 +1,87 @@
 ---
 title: No-Show Policy
-description: How Royal Glow tracks missed appointments — the escalating tiers, the 90-day window, manager approval, automatic recovery, and why walk-ins never count.
+description: How Royal Glow handles missed appointments today — marking no-shows, the alerts and the nightly closeout, what is recorded on the customer, and which parts of the escalation policy are still to be built.
 icon: user-x
 ---
 
-A no-show is when a customer has a confirmed appointment and simply doesn't turn
-up. The occasional miss happens to everyone, so the policy is gentle at first and
-only adds friction for repeat offenders. There are **no fees, ever** — the only
-consequence is that frequent no-shows eventually need a manager to approve their
-bookings. This page explains how the tiers work and how a customer recovers.
+A no-show is when a customer has a confirmed appointment and doesn't turn up.
+There are **no fees, ever**. Today the platform alerts the front desk, lets
+reception mark the no-show, gives back anything the booking held, and keeps a
+count on the customer's record that managers can review and correct.
 
 <Info>
-  A booking is marked `no_show` automatically 15 minutes after its end time if it
-  was still `confirmed` and the customer never arrived. The policy applies only to
-  pre-booked appointments — see why walk-ins are excluded below.
+  **Nothing marks a confirmed booking as a no-show automatically.** A receptionist
+  might have extended a session without updating the system, so a human always
+  decides. The only automatic `no_show` is for pending requests the salon never
+  actioned, and those don't count against the customer.
 </Info>
 
-## What it is
+## How a no-show is recorded
 
-A fair, escalating system that protects the salon's calendar from repeated
-slot-hoarding without punishing honest mistakes. The first few misses are just
-noted; only a pattern of misses adds a check before future bookings.
+<Steps>
+<Step title="Alert">
+Fifteen minutes after a booking's scheduled end, the `noshow-check` job sends
+the branch front desk a push if the booking is still `confirmed`: "Booking #… for
+… appears to be a no-show. Mark accordingly." A reschedule queues a fresh check
+for the new time, and each person is alerted at most once per slot.
+</Step>
+<Step title="Mark">
+Reception opens the booking and presses **Mark No-Show**. Only a confirmed
+booking can be marked, and only after its scheduled end; a booking that changed
+meanwhile is refused with 409.
+</Step>
+<Step title="Release">
+Marking the no-show gives back anything the booking held: the gems of a gems
+redemption return to their batches, and a membership session's held minutes are
+released.
+</Step>
+</Steps>
 
-## How it works — the tiers
+### Pending requests nobody actioned
 
-No-shows accumulate on the customer's record. The consequence steps up as the
-count rises.
+A booking still `pending` once its appointment has ended is closed as `no_show`
+by the nightly `pending-booking-closeout` job at 22:00 IST, so it doesn't sit in
+the admin queue or the customer's My Bookings. Because the salon never confirmed
+it, the closeout doesn't count it against the customer, sends no notification,
+and writes no status-log entry.
 
-| Cumulative no-shows | Consequence |
+## What is recorded on the customer
+
+| Field | How it changes |
 | --- | --- |
-| 1st, 2nd, 3rd | `noshow_count` increments and a CRM note is added automatically. No restriction on booking. |
-| **4th** (within 90 days of the 1st) | `booking_requires_approval` is set to `true` — a manager must approve every future booking. A push and email go to the customer, and the **"No-Show Risk"** CRM tag is applied. |
-| **5th** (any time) | A warning note is added to all future bookings for the receptionist: *"Repeated no-shows — verify before confirming."* The receptionist can still override per booking. |
+| `noshow_count` | Shown on the customer page as "No-shows" across all branches. Managers and above can correct it (`PATCH /api/customers/[id]`). |
+| `booking_requires_approval` | A switch managers and above can set on the customer. |
+| `late_cancellation_count` | Increased automatically when the customer cancels within their branch's cut-off. |
 
 <Warning>
-  The 4th no-show only triggers approval-required if it falls **within 90 days**
-  of the first one. The window matters: misses spread thinly over a long period
-  don't escalate the same way a cluster of recent misses does.
+  **The escalation policy is designed but not automated yet.** The current code
+  doesn't increase `noshow_count` when a booking is marked as a no-show, doesn't
+  apply a "No-Show Risk" tag, and doesn't set or clear the approval requirement
+  by itself. Every online booking already starts as `pending` and needs
+  reception's approval.
 </Warning>
 
-## How it works — the "No-Show Risk" tag
+### The intended escalation
 
-Once a customer crosses the 4th-no-show threshold, two things happen together:
+The original policy, kept here for planning:
 
-- **`booking_requires_approval = true`** — their future bookings can't be
-  auto-confirmed; a manager reviews each one first.
-- **The "No-Show Risk" CRM tag** — applied to their profile so staff can see the
-  pattern at a glance in the customer list and on the booking screen.
+| Count | Intended consequence |
+| --- | --- |
+| 1 to 3 | A "No-Show Risk" tag, no restriction |
+| 4 or more within 90 days | Future bookings need a manager's approval |
+| Recovery | 3 consecutive completed bookings remove the tag and the requirement |
 
-## How it works — automatic recovery
-
-The policy is designed to forgive. A flagged customer earns their way back
-automatically:
-
-<AccordionGroup>
-<Accordion title="How does a customer clear the No-Show Risk flag?">
-Completing **3 consecutive bookings** with no no-show in between clears the flag:
-`booking_requires_approval` returns to `false` and the "No-Show Risk" tag is
-removed.
-</Accordion>
-<Accordion title="What happens if they miss again during recovery?">
-Any no-show **resets** the streak — `consecutive_completed_bookings` goes back to
-`0` — so the three completed bookings must be unbroken.
-</Accordion>
-</AccordionGroup>
-
-<Info>
-  Recovery is hands-off. No one at the salon has to manually clear the flag — the
-  system removes it the moment the customer completes their third consecutive
-  clean booking.
-</Info>
-
-## Why walk-ins don't count
-
-A walk-in booking is created by a receptionist only when the customer is already
-physically standing in the salon. There is no pre-reserved slot for them to miss,
-so a `no_show` status on a walk-in does **not** count toward the no-show tier.
-
-<Info>
-  The same fairness applies to salon-side cancellations. If the salon cancels a
-  booking — for example because a staff member went on leave — that is never
-  counted against the customer. See [Staff Scheduling & Leave](/content/docs/features/scheduling-leave).
-</Info>
+Walk-ins would never count: a walk-in is only created when the customer is
+already in the salon, so there is no slot to miss.
 
 ## How it relates to cancellations
 
-A no-show is different from a cancellation. Cancelling — even at short notice —
-is handled separately and never carries a fee.
-
-| Action | Counts as no-show? | Consequence |
+| Action | Counts as a no-show? | Consequence |
 | --- | --- | --- |
-| Cancel more than 4 hours before | No | Free, no record, slot released immediately. |
-| Cancel within 4 hours | No | Tagged in CRM, `late_cancellation_count` increments, a courtesy call. No fee. |
-| Don't show up at all | Yes | Counts toward the no-show tiers above. |
-
-## Where the thresholds live
-
-The no-show thresholds and the cancellation window are configuration keys, not
-hard-coded values. A manager can adjust them under `admin.theroyalglow.in/settings`, alongside
-other policy settings like the GST number and business hours.
+| The customer cancels before the branch's cut-off (4 hours by default) | No | Free; the slot is released. |
+| The customer cancels within the cut-off | No | Free; `late_cancellation_count` increases for reception to follow up. |
+| The salon cancels | No | Never counted against the customer. |
+| The customer doesn't show up | Yes | Reception marks the no-show, as above. |
 
 ## Related links
 
@@ -106,16 +89,13 @@ other policy settings like the GST number and business hours.
   <Card title="Booking System" href="/content/docs/features/booking">
   The booking lifecycle, including how a booking becomes a no-show.
 </Card>
-  <Card title="Staff Scheduling & Leave" href="/content/docs/features/scheduling-leave">
-  Why salon-side cancellations never count against the customer.
+  <Card title="Booking Rules" href="/content/docs/features/booking-rules">
+  Each branch's cancellation cut-off.
 </Card>
   <Card title="CRM & Lead Pipeline" href="/content/docs/features/crm-leads">
-  How the No-Show Risk tag and notes appear on a customer profile.
+  Where the counts and the approval switch appear on a customer.
 </Card>
   <Card title="Admin — Bookings API" href="/content/docs/api-reference/admin-bookings">
-  Marking a booking as no-show and the manager approval flow.
-</Card>
-  <Card title="Data Model" href="/content/docs/data-model">
-  The customer_profile no-show fields and customer_tag tables.
+  Marking a booking as a no-show.
 </Card>
 </Columns>

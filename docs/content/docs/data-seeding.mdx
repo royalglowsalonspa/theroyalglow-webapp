@@ -1,204 +1,140 @@
 ---
 title: Data Seeding
-description: Seed scripts, demo data, and environment-specific seeding strategy for Royal Glow.
+description: What the seed scripts create, how to give a new database its first Owner and Developer, and the synthetic fixtures CI uses.
 icon: sprout
 ---
 
 <Info>
-  **In one line:** Idempotent seed scripts provision production essentials in
-  every environment and add realistic demo data in non-prod. `prod` gets
-  essentials only, `pprd` is never seeded (it receives anonymised prod data), and
-  `dev`/`test` get full demo fixtures.
+  **In one line:** `bun run --filter=@rgss/db seed` inserts the reference data a
+  database needs (branches, settings, categories, services, membership tiers,
+  customer tags) and changes nothing that already exists. There is no demo data:
+  the demo step is a placeholder. CI builds its own synthetic fixtures on a
+  throwaway database.
 </Info>
 
-Seed scripts provision production essentials in every environment and add realistic demo data in non-production environments for development, testing, and stakeholder demos. Seeds are **idempotent** — running twice produces the same result (upsert, not duplicate insert).
+## Which databases get seeded
 
-## Seeding by Environment
+| Database | Seeded | How it gets data |
+| --- | --- | --- |
+| Neon `prod` | Reference data, once | Real data entered by the salon team |
+| Neon `pprd` | Never; the script refuses `APP_ENV=pprd` | Meant to be reset from `prod` daily and anonymised; the replication is [not configured yet](/content/docs/git-workflow#pprd-replication) |
+| Neon `dev`, `test` | Reference data | Developers and tests add their own rows |
+| CI databases | Synthetic rehearsal fixtures | `.github/actions/synthetic-postgres` |
 
-<Tabs>
-<Tab title="prod">
+Since the catalogue moved to Payload, services and categories are edited in the
+CMS. Seeding the app tables only bootstraps a new database; afterwards the CMS
+copies its changes into them in the same transaction as each save (see
+[Architecture](/content/docs/architecture#hosting-topology)).
 
-**Seeded:** Branch, categories, services, settings, membership tiers, customer tags.
+## Seeding the app database
 
-**Purpose:** Production bootstrap — real data added by staff.
+From `packages/db`, with `DATABASE_URL` pointing at the target branch:
 
-</Tab>
-<Tab title="pprd">
-
-**Not seeded** — receives daily data from prod via Neon branch reset + PII anonymization.
-
-**Purpose:** UAT with real-shaped data.
-
-</Tab>
-<Tab title="dev">
-
-**Seeded:** Prod essentials + demo staff, customers, bookings, offers, memberships, leads, loyalty.
-
-**Purpose:** Developer testing, UI development.
-
-</Tab>
-<Tab title="test">
-
-**Seeded:** Prod essentials + all roles/designations + deterministic fixtures with known IDs.
-
-**Purpose:** CI assertions, integration tests, RBAC testing.
-
-</Tab>
-</Tabs>
-
-<Warning>
-  **pprd is never seeded.** It receives real (anonymized) data via nightly Neon branch reset from prod. See [Git Workflow](/content/docs/git-workflow) for the replication process.
-</Warning>
-
-## Commands
-
-```bash
-# Seed everything for current environment (reads APP_ENV)
-bun run scripts/seed.ts
-
-# Seed specific modules
-bun run scripts/seed.ts --only=services,staff,offers
-
-# Reset and reseed (TRUNCATES all data first — dev/test only)
-bun run scripts/seed.ts --reset
-
-# Seed production essentials (safe — upserts only, no demo data)
-bun run scripts/seed-prod.ts
+```powershell
+$env:APP_ENV = 'dev'          # dev | test | prod; pprd is refused
+$env:SEED_OWNER_EMAIL = 'owner@example.com'   # only when branches are missing
+bun run seed
 ```
 
-<Warning>
-  **Safety guard:** `--reset` is blocked on `prod` — the script checks `APP_ENV`
-  and exits with an error if you try.
-</Warning>
+`seed` (`scripts/seed.ts`) checks `APP_ENV` and runs `scripts/seed-prod.ts`, which
+inserts in foreign-key order:
 
-## Seed Execution Order
+| Order | Table | Rows |
+| --- | --- | --- |
+| 1 | `branch` | Rayasandra (`RS`, number 1, operational, primary) and Marathahalli (`MH`, number 2, opens soon) |
+| 2 | `system_setting` | Salon contact details, gems earn rate (1%) and expiry (365 days), settlement (`shareBps` 10000, `gemValuePaise` 100), no-show thresholds |
+| 3 | `service_category` | 10: 7 salon, 3 SPA |
+| 4 | `service` | 57: 34 salon, 23 SPA |
+| 5 | `spa_membership_tier` | Silver (8 h, ₹10,000, 90 days), Gold (15 h, ₹15,000, 90 days), Platinum (custom hours and price, 90 days) |
+| 6 | `customer_tag` | VIP, Frequent Visitor, Inactive 60d+, Bridal, No-Show Risk, SPA Member, Referred |
 
-Dependencies matter — FK constraints require specific insertion order:
+Every insert uses `ON CONFLICT DO NOTHING`, so a second run changes nothing and
+existing rows keep their edited values. The data files are in
+`packages/db/scripts/data/`.
 
-```text
-1.  branch
-2.  system_setting
-3.  service_category
-4.  service
-5.  spa_membership_tier
-6.  customer_tag
-7.  user (staff)
-8.  user (customers)          ← dev/test only
-9.  customer_tag_assignment
-10. offer + offer_service
-11. booking + booking_service
-12. invoice + invoice_item
-13. spa_membership
-14. loyalty_account + loyalty_transaction
-15. lead + lead_note
-16. notification
-```
+Migrations, not the seed, create the rest of what a branch needs:
 
-## Production Essentials
+- Migration 0018 seeds a provisional 5% GST rate for SAC codes 999721, 999722,
+  999723 and 999729 at every branch.
+- Migration 0020 gives each branch its first `branch_setting` revision: the
+  default business hours and booking rules.
+- A branch created later copies the primary branch's current rates and settings.
 
-These are seeded in **all environments** including production.
+The `--reset` flag is accepted but has no effect beyond the `prod` guard: with
+`APP_ENV=prod` the script exits before doing anything.
 
-### Branch
+### Branches need an Owner
 
-The Rayasandra branch is the primary branch. A second branch (Marathahalli) is seeded with `status: 'opens_soon'` for future expansion.
+The database refuses a branch without an Owner (migration 0006). The seed
+therefore creates missing branches only when `SEED_OWNER_EMAIL` names an account
+that has signed in once. In one transaction it inserts the branches and makes that
+account their Owner. Without the variable it skips the branches and says why.
+An account that already holds another role, other than customer or owner, is
+refused.
 
-### Service Categories (10)
+## First Developer and role changes
 
-| Category | Type |
+Most role changes need a branch relationship, so they happen in the admin app:
+
+| Change | Where |
 | --- | --- |
-| Haircut & Styling | salon |
-| Hair Colouring / Treatment | salon |
-| Facial & Skincare | salon |
-| Waxing | salon |
-| Manicure & Pedicure | salon |
-| Makeup Services | salon |
-| Hair SPA & Head Therapies | salon |
-| Standard SPA Service | spa |
-| Premium SPA Service | spa |
-| VVIP SPA Service | spa |
+| A branch's Owner | Users & Roles, by the Developer |
+| Manager, Receptionist | Users & Roles, by the branch's Owner or the Developer |
+| Stylists and Therapists | Staff → Add staff |
+| First Developer on a new database | `bun run set-role <email> developer` |
+| Someone with no branch role back to customer | `bun run set-role <email> customer` |
 
-### SPA Services (23)
+`set-role` (`packages/db/scripts/set-role.ts`) reads `DATABASE_URL`, or takes it
+from `apps/admin/.env.local` or `apps/web/.env.local`. It sets only those two
+roles:
 
-Three tiers of SPA services, each available in 60-minute and 90-minute durations:
+- `developer` is refused when a Developer already exists. Only one account can
+  hold the role (unique index `user_one_developer`); replace them with the
+  one-transaction runbook in `knowledge-base/authentication.md`.
+- `customer` is refused by the database when the person still holds a branch
+  relationship, for example as a branch's Manager.
+- The account must have signed in once, so a `user` row exists.
 
-- **Standard SPA:** Swedish Therapy, Thai Therapy, Aroma Therapy
-- **Premium SPA:** Lomi Lomi Spa, Balinese Therapy, Deep Tissue Therapy
-- **VVIP SPA:** Hot Stone Massage, Kerala Potli Massage, Synchronic Massage, Body Polish Massage, Body Scrub & Cleansing (4 variants)
+## The CMS catalogue
 
-### Salon Services (~40)
+`apps/cms/scripts/seed-services.ts` was the one-time migration that copied
+`public.service_category` and `public.service` into Payload, keeping ids and
+timestamps. It skips ids already in `cms.*`, so it is safe to re-run. Run it
+with the sync off, otherwise every created document would be written back:
 
-Covering all 7 salon categories: haircuts, colouring/treatments, facials, waxing, manicure/pedicure, makeup, and hair spa.
-
-### Membership Tiers
-
-| Tier | Hours | Price | Validity |
-| --- | --- | --- | --- |
-| Silver | 8 hours | ₹10,000 | 90 days |
-| Gold | 15 hours | ₹15,000 | 90 days |
-| Platinum | Custom | Custom | 90 days |
-
-### System Settings
-
-Key-value pairs stored in the `system_setting` table:
-
-| Name | Type | Default | Description |
-| --- | --- | --- | --- |
-| `gst_rate` | `percentage` | `18%` | GST rate (SAC code 999721) |
-| `gems_earn_rate` | `percentage` | `1%` | Gems earned per spend (1 gem per ₹100) |
-| `gems_expiry` | `days` | `365` | Days after which earned gems expire |
-| `cancellation_window` | `hours` | `4` | Free-cancellation window before appointment |
-| `reschedule_limit` | `count` | `2` | Maximum reschedules per booking |
-| `noshow_approval_threshold` | `count` | `4` | No-shows in 90 days that trigger manager approval |
-
-### Customer Tags
-
-VIP, Frequent Visitor, Inactive 60d+, Bridal, No-Show Risk, SPA Member, Referred
-
-## Demo Data (Dev & Test Only)
-
-### Demo Staff (8 users — all roles covered)
-
-| Name | Role | Designation |
-| --- | --- | --- |
-| Siddharth Fernandes | developer | — |
-| Roshini Verma | owner | — |
-| Kavitha Nair | manager | — |
-| Divya Sharma | receptionist | — |
-| Anjali Reddy | staff | stylist (Senior — Bridal, Keratin) |
-| Priya Menon | staff | stylist |
-| Meera Iyer | staff | therapist (Senior — Deep tissue, Hot stone) |
-| Lakshmi Krishnan | staff | therapist |
-
-### Demo Customers (15 in dev, 5 in test)
-
-Realistic Indian women's names — target demographic. All demo emails use `@demo.test` domain — never accidentally sent real emails.
-
-Acquisition source coverage is intentional: organic root, GMB deep-link, in-store QR, and converted Meta ad leads are all represented.
-
-### Demo Bookings — All Statuses Represented
-
-| Status | Count | Notes |
-| --- | --- | --- |
-| `pending` | 2 | Awaiting receptionist confirmation |
-| `confirmed` | 2 | Upcoming appointments |
-| `completed` | 3 | Past bookings with invoices |
-| `cancelled` | 1 | Customer-cancelled |
-| `rejected` | 1 | Staff unavailable |
-| `no_show` | 1 | Customer didn't arrive |
-| `completed` (membership) | 1 | ₹0 membership session |
-
-### Demo Memberships
-
-- Active Gold — 5 hours used, 10 hours remaining
-- Active Silver — almost expired (7 days left), 2 hours remaining
-- Expired Gold — 6 hours forfeited (for testing expiry UI)
-
-## Verify Seed
-
-After seeding, run the verification script to check row counts and FK integrity:
-
-```bash
-bun run scripts/verify-seed.ts
+```powershell
+cd apps/cms
+$env:SERVICE_SYNC_ENABLED = 'false'
+bun run --env-file=.env.local scripts/seed-services.ts
 ```
 
-This checks that all expected tables have the correct row counts and that no FK constraints are violated.
+Set `SERVICE_SYNC_ENABLED` back afterwards. Only the literal value `false`
+disables the sync.
+
+## CI fixtures
+
+The live suites, Playwright journeys and load test run on a fresh PostgreSQL 18
+database on the runner, migrated and then seeded with synthetic data:
+
+- `packages/db/scripts/seed-multi-branch-rehearsal.sql` creates three test
+  branches (A and B with a shared Owner, C with its own), their settings, tax
+  rates, Managers, Receptionists, Stylists, Therapists, schedules, a closure,
+  customers, leads and membership tiers. It refuses to run unless the database is
+  named `rgss_rehearsal_<name>` on a loopback address, and unless invoicing is in
+  test mode.
+- `apps/cms/scripts/seed-multi-branch-rehearsal.ts` creates the matching
+  catalogue in Payload.
+
+No production data is copied into CI. [Testing](/content/docs/testing#live-suites)
+describes the run.
+
+## pprd anonymisation
+
+After each reset of `pprd` from `prod` (once the replication is configured),
+`scripts/anonymize-preprod.ts`:
+
+- masks `customer_profile.phone`, keeping the last five digits, and clears the UTM
+  attribution;
+- replaces each user's email and name with deterministic values.
+
+Everything else, including bookings, invoices and memberships, stays as copied.

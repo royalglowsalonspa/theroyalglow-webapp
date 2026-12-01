@@ -1,43 +1,51 @@
 ---
 title: Leads
-description: Public Meta-ad lead capture plus the admin lead pipeline (list, detail, status updates, notes).
+description: Public Meta-ad lead capture plus the admin lead pipeline (list, manual entry, detail, status updates, notes, and moving a lead to another branch).
 icon: target
 ---
 
 The lead surface has two halves. `POST /api/leads` on the customer site
-(`theroyalglow.in`) is the **only** unauthenticated write endpoint in this
-phase — it backs the `/book` Meta-ad landing page. The admin lead pipeline is a
-separate app served from `admin.theroyalglow.in` (its endpoints are
-`admin.theroyalglow.in/api/leads*`, with **no `/admin` path prefix** — the
-subdomain is the namespace) and requires a Better Auth session with at least the
-`receptionist` role.
+(`theroyalglow.in`) backs the `/book` Meta-ad landing page and needs no session.
+The admin pipeline runs on `admin.theroyalglow.in` (no `/admin` path prefix) and
+belongs to one branch at a time: every admin endpoint here calls
+`requireBranchRole('receptionist')` and works on the **active branch's**
+pipeline. A lead at another branch is `404 NOT_FOUND`, and writes carry
+`branchId`, the branch the page was rendered for (`409 BRANCH_CONTEXT_CHANGED`
+when it is no longer the active one).
 
 <Info>
   **Base URLs:** customer capture is `https://theroyalglow.in/api/leads`; the
-  admin pipeline endpoints are served from `https://admin.theroyalglow.in`
-  (e.g. `admin.theroyalglow.in/api/leads`, `.../api/leads/[id]`). There is **no
-  `/api/admin/` segment** anywhere. Roles are hierarchical: `customer` <
-  `staff` < `receptionist` < `manager` < `owner` < `developer`. A handler that
-  calls `requireRole('receptionist')` also admits `manager`, `owner`, and
-  `developer`. Phone numbers are normalised to canonical `+91XXXXXXXXXX` in the
-  business layer before storage. Lead pipeline:
-  `new → contacted → follow_up → booked → won/lost`.
+  admin pipeline is on `https://admin.theroyalglow.in`. Phone numbers are
+  normalised to `+91XXXXXXXXXX` before storage. Lead statuses:
+  `new → contacted → follow_up → booked → won`, with `lost` reachable from any
+  open status. Every status change is made by staff: nothing moves a lead to
+  `booked` or `won` when the person books or pays, and nothing sets
+  `convertedBookingId`.
 </Info>
 
 ## POST `theroyalglow.in/api/leads`
 
-Public lead capture from the Meta-ad landing page. The endpoint is per-IP
-rate-limited and strictly Zod-validated. It deliberately echoes back nothing
-beyond the created `leadId` (no PII). The `source` defaults to `meta_ad` when
-omitted.
+Public lead capture from the Meta-ad landing page, strictly Zod-validated. It
+returns only the new `leadId`, never the submitted details.
 
-**Minimum role:** Public — no session required (rate-limited per IP: 5 requests
-per 60s window).
+**Minimum role:** Public — no session required.
 
 ```http
 POST /api/leads
 Content-Type: application/json
 ```
+
+The lead joins the pipeline of the branch the ad link named (`branchId`) when it
+is a real, public branch, and otherwise the default branch, so every lead
+reaches a branch. `source` defaults to `meta_ad`. Nothing is sent to Meta: the
+endpoint has no verified marketing consent for the submitter.
+
+<Warning>
+  The rate limit is 5 requests per 60 seconds per key, and every anonymous caller
+  shares one key (`leads:unknown`), because the AWS setup has no trusted viewer-IP
+  header yet. Five submissions in a minute from anyone block the next visitor
+  until the window resets.
+</Warning>
 
 ### Request body
 
@@ -46,15 +54,12 @@ Validated by `createLeadSchema` (`@rgss/types`).
 | Name | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `name` | `string` | Yes |  | Trimmed, 1–120 characters. |
-| `phone` | `string` | Yes |  | Indian 10-digit mobile, optionally +91 or 0 prefixed. Normalised to +91XXXXXXXXXX. |
+| `phone` | `string` | Yes |  | Indian 10-digit mobile, optionally +91 or 0 prefixed. |
 | `email` | `string` | No |  | Must be a valid email if present. |
-| `serviceInterestedId` | `string` | No |  | Non-empty service id the lead is interested in. |
-| `source` | `string` | No | `meta_ad` | Max 40 chars. |
-| `utmSource` | `string` | No |  | Max 120 chars. |
-| `utmMedium` | `string` | No |  | Max 120 chars. |
-| `utmCampaign` | `string` | No |  | Max 120 chars. |
-| `utmContent` | `string` | No |  | Max 120 chars. |
-| `utmTerm` | `string` | No |  | Max 120 chars. |
+| `serviceInterestedId` | `string` | No |  | The service the lead is interested in. |
+| `source` | `string` | No | `meta_ad` | Max 40 characters. |
+| `utmSource`, `utmMedium`, `utmCampaign`, `utmContent`, `utmTerm` | `string` | No |  | Max 120 characters each. |
+| `branchId` | `string` | No |  | The branch the ad link named; a hint only. |
 
 ```json
 {
@@ -65,14 +70,13 @@ Validated by `createLeadSchema` (`@rgss/types`).
   "utmSource": "facebook",
   "utmMedium": "paid_social",
   "utmCampaign": "monsoon_glow_2026",
-  "utmContent": "carousel_v2",
-  "utmTerm": "facial"
+  "branchId": "br_rayasandra01"
 }
 ```
 
 ### Response
 
-Returns `201 Created` with only the new lead id.
+Returns `201 Created`.
 
 ```json
 {
@@ -86,19 +90,19 @@ Returns `201 Created` with only the new lead id.
 ### Errors
 
 <AccordionGroup>
-<Accordion title="RATE_LIMITED — 429">
-
-More than 5 requests from the same IP within the 60s window. `retryable: true`.
-
-</Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
 Body fails `createLeadSchema`. `details` carries the per-field errors.
 
 </Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
+<Accordion title="BRANCH_INACTIVE — 409">
 
-Unexpected/transient failure. `retryable: true`.
+No branch is accepting enquiries.
+
+</Accordion>
+<Accordion title="RATE_LIMITED — 429">
+
+The shared window is used up. `Retry-After` says when to try again.
 
 </Accordion>
 </AccordionGroup>
@@ -107,13 +111,12 @@ Unexpected/transient failure. `retryable: true`.
 
 ## GET `admin.theroyalglow.in/api/leads`
 
-Returns the lead pipeline, newest first. Each row is a flat lead enriched with
-the service-interest name plus two computed fields: `daysSinceCapture` (whole
-days since `createdAt`) and `isStale` (whether the lead has gone too long
-without movement for its status). Pass `?status=` to bucket a single column of
-the kanban board.
+Returns the active branch's pipeline, newest first. Each row is a flat lead with
+its service-interest name and two computed fields: `daysSinceCapture` (whole
+days since `createdAt`) and `isStale` (`true` for a `new` lead captured 48 hours
+or more ago). Pass `?status=` to load one column of the kanban board.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch
 
 ```http
 GET /api/leads?status=new
@@ -131,9 +134,11 @@ GET /api/leads?status=new
 {
   "success": true,
   "data": {
+    "branchId": "br_rayasandra01",
     "leads": [
       {
         "id": "ld_7Qx2aMce91",
+        "branchId": "br_rayasandra01",
         "name": "Priya Sharma",
         "phone": "+919876543210",
         "email": "priya@example.com",
@@ -143,8 +148,8 @@ GET /api/leads?status=new
         "utmCampaign": "monsoon_glow_2026",
         "utmMedium": "paid_social",
         "utmSource": "facebook",
-        "utmContent": "carousel_v2",
-        "utmTerm": "facial",
+        "utmContent": null,
+        "utmTerm": null,
         "assignedTo": null,
         "convertedBookingId": null,
         "lastContactedAt": null,
@@ -159,35 +164,14 @@ GET /api/leads?status=new
 }
 ```
 
-### Errors
-
-<AccordionGroup>
-<Accordion title="UNAUTHENTICATED — 401">
-
-No active session.
-
-</Accordion>
-<Accordion title="FORBIDDEN — 403">
-
-Session role is below `receptionist`.
-
-</Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
-
-Unexpected/transient failure. `retryable: true`.
-
-</Accordion>
-</AccordionGroup>
-
 ---
 
 ## POST `admin.theroyalglow.in/api/leads`
 
-Creates a lead manually from inside the admin portal (e.g. a phone enquiry).
-Identical body to the public endpoint, but `source` is fixed to `manual` by
-`manualLeadSchema` and the handler — it always overrides `source` to `manual`.
+Creates a lead in the active branch's pipeline from inside the admin portal, for
+example a phone enquiry. `source` is always `manual`.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch
 
 ```http
 POST /api/leads
@@ -196,21 +180,22 @@ Content-Type: application/json
 
 ### Request body
 
-Validated by `manualLeadSchema` (`@rgss/types`) — extends `createLeadSchema`
-with `source: 'manual'` (literal, defaults to `manual`).
+Validated by `manualLeadSchema`: the public fields, with `branchId` required as
+the rendered branch and `source` fixed to `manual`.
 
-| Name | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `name` | `string` | Yes |  | Trimmed, 1–120 characters. |
-| `phone` | `string` | Yes |  | Indian 10-digit mobile. Normalised to +91XXXXXXXXXX. |
-| `email` | `string` | No |  | Valid email if present. |
-| `serviceInterestedId` | `string` | No |  | Non-empty service id. |
-| `source` | `"manual"` | No | `manual` | Literal; defaults to manual and is forced to manual by the handler. |
-| `utm* fields` | `string` | No |  | utmSource / utmMedium / utmCampaign / utmContent / utmTerm — max 120 chars each. |
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the form was rendered for. |
+| `name` | `string` | Yes | Trimmed, 1–120 characters. |
+| `phone` | `string` | Yes | Indian 10-digit mobile. |
+| `email` | `string` | No | Valid email if present. |
+| `serviceInterestedId` | `string` | No | The service of interest. |
+| `utmSource` … `utmTerm` | `string` | No | Max 120 characters each. |
 
 ```json
 {
-  "name": "Walk-in Enquiry",
+  "branchId": "br_rayasandra01",
+  "name": "Phone enquiry",
   "phone": "+919812345678",
   "serviceInterestedId": "svc_haircut001"
 }
@@ -218,38 +203,19 @@ with `source: 'manual'` (literal, defaults to `manual`).
 
 ### Response
 
-Returns `201 Created` with the new lead id.
-
-```json
-{
-  "success": true,
-  "data": {
-    "leadId": "ld_3Kp9bWfa20"
-  }
-}
-```
+`201 Created` with `{ "leadId": "ld_3Kp9bWfa20" }`.
 
 ### Errors
 
 <AccordionGroup>
-<Accordion title="UNAUTHENTICATED — 401">
-
-No active session.
-
-</Accordion>
-<Accordion title="FORBIDDEN — 403">
-
-Session role is below `receptionist`.
-
-</Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
 Body fails `manualLeadSchema`. `details` carries per-field errors.
 
 </Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
 
-Unexpected/transient failure. `retryable: true`.
+The active branch changed after the form was rendered.
 
 </Accordion>
 </AccordionGroup>
@@ -258,23 +224,21 @@ Unexpected/transient failure. `retryable: true`.
 
 ## GET `admin.theroyalglow.in/api/leads/[id]`
 
-Returns a single lead enriched with its service-interest name, assigned-to user
-name, and the converted booking number (each `null` when absent), together with
-its notes (newest first).
+Returns one lead of the active branch with its service-interest name, the name of
+the person it is assigned to and the converted booking's number (each `null`
+when absent), its notes (newest first, with author names), and the branches it
+could be moved to.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch
 
 ```http
 GET /api/leads/ld_7Qx2aMce91
 ```
 
-### Path parameters
-
-| Name | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | Yes | Path. The lead id. |
-
 ### Response
+
+`destinations` lists the other branches that aren't shut down, and is empty
+unless the lead is still open (`new`, `contacted` or `follow_up`).
 
 ```json
 {
@@ -282,36 +246,30 @@ GET /api/leads/ld_7Qx2aMce91
   "data": {
     "lead": {
       "id": "ld_7Qx2aMce91",
+      "branchId": "br_rayasandra01",
       "name": "Priya Sharma",
       "phone": "+919876543210",
-      "email": "priya@example.com",
-      "serviceInterestedId": "svc_facialglow01",
       "status": "contacted",
       "source": "meta_ad",
-      "utmCampaign": "monsoon_glow_2026",
-      "utmMedium": "paid_social",
-      "utmSource": "facebook",
-      "utmContent": "carousel_v2",
-      "utmTerm": "facial",
-      "assignedTo": "usr_reception01",
+      "assignedTo": null,
       "convertedBookingId": null,
-      "lastContactedAt": "2026-06-01T09:10:00.000Z",
+      "lastContactedAt": "2026-06-01T08:00:00.000Z",
       "createdAt": "2026-06-01T05:30:00.000Z",
-      "updatedAt": "2026-06-01T09:10:00.000Z",
       "serviceName": "Glow Facial",
-      "assignedToName": "Reception Desk",
+      "assignedToName": null,
       "convertedBookingNumber": null
     },
     "notes": [
       {
-        "id": "ldn_1aB2cD3eF4",
+        "id": "lnote_01",
         "leadId": "ld_7Qx2aMce91",
-        "content": "Called, interested in a weekend slot.",
-        "authorId": "usr_reception01",
-        "authorName": "Reception Desk",
-        "createdAt": "2026-06-01T09:10:00.000Z"
+        "content": "Called, will confirm a date tomorrow.",
+        "authorId": "usr_staff09",
+        "authorName": "Divya",
+        "createdAt": "2026-06-01T08:01:00.000Z"
       }
-    ]
+    ],
+    "destinations": [{ "id": "br_marathahalli01", "name": "Marathahalli" }]
   }
 }
 ```
@@ -319,24 +277,9 @@ GET /api/leads/ld_7Qx2aMce91
 ### Errors
 
 <AccordionGroup>
-<Accordion title="UNAUTHENTICATED — 401">
-
-No active session.
-
-</Accordion>
-<Accordion title="FORBIDDEN — 403">
-
-Session role is below `receptionist`.
-
-</Accordion>
 <Accordion title="NOT_FOUND — 404">
 
-No lead with that id.
-
-</Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
-
-Unexpected/transient failure. `retryable: true`.
+No lead with that id in the active branch's pipeline.
 
 </Accordion>
 </AccordionGroup>
@@ -345,13 +288,11 @@ Unexpected/transient failure. `retryable: true`.
 
 ## PATCH `admin.theroyalglow.in/api/leads/[id]`
 
-Updates a lead's status, enforcing the pipeline state machine. When the new
-status is `contacted`, the handler also stamps `lastContactedAt`. Marking a lead
-`lost` requires a non-empty `reason`.
+Moves a lead to another status. Moving it to `contacted` also records
+`lastContactedAt`. Marking it `lost` needs a reason, which is saved as a note
+("Marked lost: …") in the same statement.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
-
-The allowed transitions (`assertLeadTransition`) are:
+**Minimum role:** `receptionist` at the active branch
 
 | From | Allowed to |
 | --- | --- |
@@ -359,102 +300,59 @@ The allowed transitions (`assertLeadTransition`) are:
 | `contacted` | `follow_up`, `booked`, `lost` |
 | `follow_up` | `booked`, `lost` |
 | `booked` | `won`, `lost` |
-| `won` | _(terminal — no moves)_ |
-| `lost` | _(terminal — no moves)_ |
+| `won`, `lost` | _(terminal — no moves)_ |
 
-Same-status moves are not in the map and are therefore rejected.
-
-```http
-PATCH /api/leads/ld_7Qx2aMce91
-Content-Type: application/json
-```
-
-### Path parameters
-
-| Name | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | Yes | Path. The lead id. |
+A move to the same status isn't allowed.
 
 ### Request body
 
-Validated by `updateLeadStatusSchema` (`@rgss/types`).
+Validated by `updateLeadStatusSchema`.
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the page was rendered for. |
 | `status` | `enum` | Yes | One of new, contacted, follow_up, booked, won, lost. |
-| `reason` | `string` | No | Max 500 chars. Required (non-empty) when status is lost. |
+| `reason` | `string` | When `status` is `lost` | Max 500 characters. |
 
 ```json
 {
+  "branchId": "br_rayasandra01",
   "status": "lost",
-  "reason": "Chose a competitor closer to home."
+  "reason": "Chose another salon closer to home."
 }
 ```
 
 ### Response
 
-Returns the updated lead row.
-
-```json
-{
-  "success": true,
-  "data": {
-    "lead": {
-      "id": "ld_7Qx2aMce91",
-      "name": "Priya Sharma",
-      "phone": "+919876543210",
-      "email": "priya@example.com",
-      "serviceInterestedId": "svc_facialglow01",
-      "status": "lost",
-      "source": "meta_ad",
-      "utmCampaign": "monsoon_glow_2026",
-      "utmMedium": "paid_social",
-      "utmSource": "facebook",
-      "utmContent": "carousel_v2",
-      "utmTerm": "facial",
-      "assignedTo": "usr_reception01",
-      "convertedBookingId": null,
-      "lastContactedAt": "2026-06-01T09:10:00.000Z",
-      "createdAt": "2026-06-01T05:30:00.000Z",
-      "updatedAt": "2026-06-02T11:00:00.000Z"
-    }
-  }
-}
-```
+`{ "lead": { … } }` with the updated lead row.
 
 ### Errors
 
 <AccordionGroup>
-<Accordion title="UNAUTHENTICATED — 401">
-
-No active session.
-
-</Accordion>
-<Accordion title="FORBIDDEN — 403">
-
-Session role is below `receptionist`.
-
-</Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
-Body fails `updateLeadStatusSchema`, or `status` is `lost` without a non-empty
-`reason`.
+Body fails the schema, or `lost` without a reason.
 
 </Accordion>
 <Accordion title="NOT_FOUND — 404">
 
-No lead with that id.
+No such lead in the active branch's pipeline.
 
 </Accordion>
 <Accordion title="BUSINESS_RULE_VIOLATION — 409">
 
-Illegal status transition (move not allowed by the state machine, including
-same-status moves).
+The move isn't in the table above ("Cannot move a lead from 'won' to 'lost'").
 
 </Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
+<Accordion title="CONFLICT — 409">
 
-Unexpected/transient failure. `retryable: true`.
+The lead changed status or moved branch after the page loaded ("This lead
+changed. Reload before updating its status.").
+
+</Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the page was rendered.
 
 </Accordion>
 </AccordionGroup>
@@ -463,51 +361,69 @@ Unexpected/transient failure. `retryable: true`.
 
 ## POST `admin.theroyalglow.in/api/leads/[id]/notes`
 
-Appends a note to a lead. The note's author is taken from the session, not the
-request body.
+Adds a note to a lead in the active branch's pipeline. The author is the
+signed-in user.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
-
-```http
-POST /api/leads/ld_7Qx2aMce91/notes
-Content-Type: application/json
-```
-
-### Path parameters
-
-| Name | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `string` | Yes | Path. The lead id. |
+**Minimum role:** `receptionist` at the active branch
 
 ### Request body
 
-Validated by `addLeadNoteSchema` (`@rgss/types`).
-
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the page was rendered for. |
 | `content` | `string` | Yes | Trimmed, 1–1000 characters. |
-
-```json
-{
-  "content": "Left a voicemail, will retry tomorrow morning."
-}
-```
 
 ### Response
 
-Returns `201 Created` with the new note.
+`201 Created` with `{ "note": { … } }`.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+Body fails `addLeadNoteSchema`.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+No such lead in the active branch's pipeline. The lead is locked while the note
+is written, so a note can't follow a lead that is being moved away.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## POST `admin.theroyalglow.in/api/leads/[id]/move`
+
+Moves an open lead (`new`, `contacted` or `follow_up`) to another branch's
+pipeline, for example when the person would rather visit that branch. The lead
+keeps its status and notes, loses its assignee, and the move is audited. The
+branch that moved it can no longer see it.
+
+**Minimum role:** `receptionist` at the active branch
+
+### Request body
+
+Validated by `moveLeadSchema`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the page was rendered for. |
+| `toBranchId` | `string` | Yes | One of the `destinations` from the lead's detail. |
+
+```json
+{ "branchId": "br_rayasandra01", "toBranchId": "br_marathahalli01" }
+```
+
+### Response
 
 ```json
 {
   "success": true,
   "data": {
-    "note": {
-      "id": "ldn_5gH6iJ7kL8",
-      "leadId": "ld_7Qx2aMce91",
-      "authorId": "usr_reception01",
-      "content": "Left a voicemail, will retry tomorrow morning.",
-      "createdAt": "2026-06-02T04:00:00.000Z"
-    }
+    "destination": { "id": "br_marathahalli01", "name": "Marathahalli" }
   }
 }
 ```
@@ -515,31 +431,21 @@ Returns `201 Created` with the new note.
 ### Errors
 
 <AccordionGroup>
-<Accordion title="UNAUTHENTICATED — 401">
-
-No active session.
-
-</Accordion>
-<Accordion title="FORBIDDEN — 403">
-
-Session role is below `receptionist`.
-
-</Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
-Body fails `addLeadNoteSchema` (empty or over-long content).
+The body fails the schema, or the destination is the same branch, shut down or
+unknown ("Choose another branch that is accepting leads.").
 
 </Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
+<Accordion title="NOT_FOUND — 404">
 
-Unexpected/transient failure. `retryable: true`.
+No such lead in the active branch's pipeline.
+
+</Accordion>
+<Accordion title="BUSINESS_RULE_VIOLATION — 409">
+
+The lead is `booked`, `won` or `lost` ("Only open leads can move to another
+branch.").
 
 </Accordion>
 </AccordionGroup>
-
-<Warning>
-  Unlike `GET`/`PATCH` on `/api/leads/[id]`, this handler does **not**
-  pre-check that the lead exists. Posting a note for a non-existent `id` fails on
-  the foreign-key constraint and surfaces as `INTERNAL_ERROR` (500) rather than
-  `NOT_FOUND`.
-</Warning>

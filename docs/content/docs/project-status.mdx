@@ -1,145 +1,171 @@
 ---
 title: Project Status
-description: Live snapshot of build progress and production-readiness — what's done, what's in flight, and the path to launch.
+description: Snapshot of what is released, what each environment runs, and what remains before Royal Glow opens real business activity on the platform.
 icon: gauge
 ---
 
-A candid, current snapshot of where the platform stands. Use this before
-planning a release or onboarding someone new.
+A dated snapshot of where the platform stands. Use it before planning a release
+or onboarding someone new, and check the linked workflows for anything newer.
 
-<Warning>
-  **Not launch-ready from the current working tree yet.** The codebase is
-  feature-complete through Phase 10, but an in-flight refactor must land and be
-  verified before promotion to production. Details below.
-</Warning>
+<Info>
+  **Snapshot date: 1 December 2026.** Sources: the Git branches, GitHub Actions run
+  history, and the launch record in
+  `.kiro/specs/multi-branch-support/rollout.md`. Live provider state can change
+  after this date.
+</Info>
 
 ## Build at a glance
 
 <Columns cols={2}>
-  <Card title="Codebase">
-  Feature-complete through Phase 10 — all 38 tables, both apps, CMS, docs, jobs, CI.
+  <Card title="Latest release">
+  **0.4.0** (24 November 2026) added multi-branch support. Fixes and the invoice
+  portal integration followed on `dev`.
 </Card>
-  <Card title="Branch">
-  Active development on `dev`. Promotion flow: dev → test → pprd → prod.
+  <Card title="Branches">
+  `dev`, `test` and `pprd` are at the same commit. `prod` is one commit behind
+  (the Worker-served Admin PDFs change).
 </Card>
-  <Card title="Blocker">
-  web → admin background-job relocation is mid-refactor and uncommitted.
+  <Card title="Production">
+  Web and admin run on AWS, the CMS on Render, and every Neon branch has
+  migrations 0000–0045.
 </Card>
-  <Card title="Payments">
-  Phase 1 = cash / UPI / card at the counter. No online gateway by design.
+  <Card title="Launch decision">
+  Pending at the last recorded check (26 November 2026): live invoicing off and
+  most QStash schedules not registered in production.
 </Card>
 </Columns>
 
-## What's built
+## What is built
 
 <Steps>
 
-<Step title="Data & domain">
-All **38 tables** across 13 domains in `packages/db` — schema, relations, and a
-full typed query layer.
+<Step title="Data and domain">
+**59 tables** in `packages/db` with 46 forward-only migrations. The database
+enforces the branch roles, staff occupancy, membership minute holds, tax
+snapshots, the settlement ledger and catalogue availability, so a direct write
+cannot break them.
 
 </Step>
 
-<Step title="Customer app (apps/web)">
-Homepage, services, the 4-step booking dialog, bookings, profile, membership,
-gems, offers, blog, gallery, legal pages, auth/onboarding, PWA, SEO, and consent.
+<Step title="Customer website (apps/web)">
+Homepage with the branch-first booking dialog, services, offers, gallery, blog,
+FAQ, account pages (bookings, profile, membership, gems, favourites,
+notifications), legal pages, onboarding, PWA, SEO, and consent.
 
 </Step>
 
-<Step title="Admin app (apps/admin)">
-Dashboard, bookings, billing, customers, leads, staff, schedule, leave,
-memberships, offers, services, branches, users, reports, logs, integrations —
-plus the full admin API surface.
+<Step title="Admin portal (apps/admin)">
+Dashboard, bookings and walk-ins, waitlist, customers, leads, staff, schedule,
+leave, memberships and tiers, offers (read-only), billing, reports, settlements,
+branches, users and roles, settings and tax versions, integrations, logs, and
+the staff self-service pages — all scoped to one active branch at a time.
 
 </Step>
 
 <Step title="Platform">
-CMS (`apps/cms`), this docs site, the invoicing service, **19 background jobs**,
-CI + deploy workflows, and a large unit/property test suite.
+Payload CMS (`apps/cms`) as the catalogue and offer authority, the invoice portal
+and PDF renderer (`apps/invoice`), **28 signed background-job routes**, CI,
+promotion and deployment workflows, backup and restore drills, and the unit,
+property, integration and browser test suites.
 
 </Step>
 
 </Steps>
 
-## What blocks production right now
+## What each environment runs
 
-<Danger>
-  These are sequenced — finish them in order before promoting to `prod`.
-</Danger>
+| Component | State on 1 December 2026 |
+| --- | --- |
+| Git branches | `dev`, `test`, `pprd` at `eff59a8`; `prod` at `5a0b192` (#320) |
+| Web and admin on AWS | Last production deploy on 27 November 2026 at `3a829dd` (#319). The invoice portal integration (#320) is promoted in Git but not yet deployed to AWS |
+| Neon databases | Migrations 0000–0045 applied to `dev`, `test`, `pprd` and `prod` on 29 November 2026 |
+| Payload CMS on Render | Deployed with the multi-branch candidate on 26 November 2026 |
+| Invoice portal (Cloudflare Worker) | Staging at `invoice-staging.theroyalglow.in`; the production configuration is prepared but not deployed |
+| PDF rendering | Not configured in production: the rollout deferred standalone invoicing, and no invoice PDFs are stored. Both the Worker and the Node renderer implement Admin's signed render contract |
+| QStash in production | Only `realtime-revocations` and `service-drift-reconcile` are registered; the other schedules wait for the launch decision |
+
+## Recorded launch evidence
+
+The 26 November 2026 production rollout recorded, among other checks:
+
+- the multi-branch candidate promoted through every branch with CI, integration,
+  browser, load and passive security checks passing;
+- an exact production backup restored in isolation, with asset bytes and both
+  migration ledgers verified, closing Gate 2 for that backup;
+- revocable tokens enabled on the deployed Ably key;
+- catalogue parity between Payload and the application tables (10 categories,
+  57 services, no checkout offers);
+- Rayasandra operational with synthetic staffing, and Marathahalli answering
+  booking requests as "Opening soon".
+
+## What remains before launch
 
 <AccordionGroup>
 
-<Accordion title="1 · The web → admin job refactor is mid-flight (uncommitted)">
+<Accordion title="Tax review and live invoicing">
 
-The `web-admin-separation-cleanup` work relocates all 19 background-job routes
-from `apps/web` to `apps/admin`. In the working tree, the web routes are deleted
-(uncommitted) and the new admin copies are untracked, alongside modified deploy
-workflows, `package.json`, and `env.ts`. **Nothing is committed**, so the build
-is in an indeterminate state until this lands.
-
-</Accordion>
-
-<Accordion title="2 · The refactor's final verification gate is unchecked">
-
-In that spec's `tasks.md`, tasks through 3.8 are complete, but **task 4 — the
-final checkpoint — is still open**. Task 4 requires: *typecheck + build BOTH
-apps green (no dangling `@/lib/*` imports) and both apps' health checks pass.*
-That confirmation has not happened.
+Every branch starts with a **provisional 5% rate** for the covered SAC codes.
+Invoices stay test invoices until the CA review approves each branch's rates,
+legal name and GSTIN, and the Developer turns on **Live invoicing** in Settings.
+See [Billing & invoicing](/content/docs/features/billing-invoicing).
 
 </Accordion>
 
-<Accordion title="3 · Possible schema ↔ migration drift">
+<Accordion title="Real branch data and staffing">
 
-There is a single baseline migration. Some schema files were edited after it was
-generated. The CI **Drift Gate** rejects schema changes without a matching
-committed migration. Run `bun run generate` + `drizzle-kit check`; migrate any
-emitted SQL before `prod`.
+Real legal names, GSTINs, addresses and hours for each branch, real Owner,
+Manager and staff assignments, and each Stylist's and Therapist's services and
+weekly shifts. The recorded staffing at Rayasandra was synthetic, with no
+service mappings or shifts.
+
+</Accordion>
+
+<Accordion title="Schedules, heartbeats and notifications">
+
+Register the remaining QStash schedules after the go decision, load the missing
+Better Stack heartbeat URLs into the production SST stage, and verify first
+deliveries. See [Background jobs](/content/docs/background-jobs).
+
+</Accordion>
+
+<Accordion title="Invoice portal rollout">
+
+Deploy the production Worker, its Access policies and D1 migrations, configure
+the opt-in `invoice-outbox` and `invoice-staff-roster` publishers, and verify
+email delivery before turning it on. The staging checks and the remaining steps
+are in `apps/invoice/README.md`.
+
+</Accordion>
+
+<Accordion title="Deploy the promoted code">
+
+Deploy the commit on `prod` to AWS through **Deploy AWS**, then confirm the health
+endpoints and runtime configuration. A Git promotion alone does not deploy.
 
 </Accordion>
 
 </AccordionGroup>
 
-## Before you can launch (ops checklist)
-
-<Info>
-  None of this is code-blocked — every integration no-ops without a key. This is
-  provisioning + verification. See the full
-  [Launch Runbook](/content/docs/operations) and [Deployment](/content/docs/deployment).
-</Info>
-
-| Area | Action |
-| --- | --- |
-| **Secrets** | SST Secrets for web/admin server values; GitHub Actions variables for build-time/public config; Cloudflare token/account ID are DNS-only |
-| **DNS** | `theroyalglow.in`, `www`, `admin`, `status`, `docs` + SSL |
-| **OAuth** | Google consent-screen approval (can take days — start early) |
-| **Data** | Seed the Neon `prod` branch; create the first Owner |
-| **CI gates** | lint · typecheck · unit · E2E · Lighthouse (a11y = 100) · k6 · security |
-| **Monitoring** | BetterStack monitors + job heartbeats live, or crons fail silently |
-| **Backups** | `weekly-backup.yml` wired to R2 buckets + secrets |
-
 ## Path to launch
 
 <Steps>
 
-<Step title="Land the refactor">
-Commit the web → admin job relocation; confirm both apps typecheck and build
-green (closes task 4).
+<Step title="Finish the data and tax review">
+Owner-approved branch details, staffing and closures; CA-approved rates and
+issuer details for every branch.
 
 </Step>
 
-<Step title="Clear schema drift">
-`bun run generate` + `drizzle-kit check`; commit any new migration.
+<Step title="Run Gate 3">
+Quiesce, capture and verify a release backup, promote and migrate, deploy the
+approved artifacts, and verify production before reopening, as set out in the
+[launch runbook](/content/docs/operations).
 
 </Step>
 
-<Step title="Provision">
-Keys, DNS, email-domain verification, Google OAuth approval; seed `prod`.
-
-</Step>
-
-<Step title="Pass the gates & promote">
-Green CI at the T-24h gate, then promote `dev → test → pprd → prod` following the
-[Launch Runbook](/content/docs/operations).
+<Step title="Reopen on a recorded go decision">
+Switch live invoicing on, register the schedules, resume writers in dependency
+order, and verify the first genuine invoice and job deliveries.
 
 </Step>
 

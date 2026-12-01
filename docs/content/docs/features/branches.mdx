@@ -1,0 +1,160 @@
+---
+title: Branches & Roles
+description: How Royal Glow runs several branches — branch details and status, who holds which role where, the branch switcher, closures, shutdown, and what customers share across branches.
+icon: store
+---
+
+<Info>
+  **In plain language:** Royal Glow can run any number of branches, including
+  franchises with a different Owner. Each person on the team works at specific
+  branches and sees only those. Customers are shared: the same account, gems and
+  SPA membership work at every branch.
+</Info>
+
+The seed data creates two branches: **Rayasandra** (code `RS`, number 1,
+operational) and **Marathahalli** (code `MH`, number 2, opening soon). The
+Developer adds further branches in the admin portal, with no code change. The
+live status of each branch is on the **Branches** page.
+
+## A branch
+
+| Part | What it holds |
+| --- | --- |
+| Identity | Unique number and code (both fixed once created), name, display order, primary flag |
+| Contact | Address, city, state, pincode, phone, email, Google Maps link and place ID, coordinates |
+| Status | `operational`, `temporarily_closed` (with a reason), `opens_soon`, or `shutdown`; opening and closing dates |
+| Invoicing | Legal name, GSTIN and the 1–4 character invoice prefix (fixed after the first invoice) |
+| People | Its Owner (required) and its Manager (optional) |
+| Settings | Its own opening hours and booking rules, as revisions — see [Booking rules](/content/docs/features/booking-rules) |
+| Tax | Its own effective-dated GST rates per SAC code — see [Billing & invoicing](/content/docs/features/billing-invoicing) |
+
+Only operational branches take bookings. The booking dialog lists the others as
+"Opening soon", "Temporarily closed" or "Closed".
+
+## Who holds which role
+
+A branch role is a relationship in the database, not just a label on the user.
+Database constraints and deferred triggers (migrations `0004`–`0006`) keep these
+rules true even against a direct write.
+
+| Role | Held through | Rules |
+| --- | --- | --- |
+| **Owner** | `branch.owner_user_id` | Every branch has exactly one. An Owner may own several branches and never performs services. |
+| **Manager** | `branch.manager_user_id` and an active staff profile | At most one per branch; may manage several branches with one staff identity, at one branch per weekday. A branch's Owner and Manager are different people. |
+| **Receptionist** | An active staff profile at the branch | At most one per branch. |
+| **Staff** (Stylist, Therapist) | An active staff profile at the branch | Any number. |
+| **Developer** | `user.role` | Exactly one account; acts at every branch. |
+
+### Who changes what
+
+| Change | Where | Who |
+| --- | --- | --- |
+| Create a branch (with its Owner), edit details, change status, shut down, delete | **Branches** (`/branches`) | Developer |
+| Owner handover | **Users & Roles** (`/users`) | Developer |
+| Choose or remove the Manager or Receptionist | **Users & Roles** | The branch's Owner, or the Developer |
+| Add, edit or remove Stylists and Therapists | **Staff** (`/staff`) | The branch's Manager, its Owner, or the Developer |
+
+- Nobody changes their own role, and the Developer account is never changed in
+  the app.
+- Adding staff searches existing accounts by phone, email or name (at least
+  three characters, at most ten results). Someone without an account signs in
+  once at theroyalglow.in first. Re-adding a removed person reactivates their
+  earlier staff profile.
+- Replacing a holder names the person the screen showed, so a concurrent change
+  is refused with 409 instead of being overwritten.
+- Someone who loses their last role becomes a Customer and is signed out; their
+  account, customer data and history are kept. Their open realtime tokens are
+  revoked as well.
+- Removing someone from a branch takes them off their future bookings there,
+  which then wait on the dashboard for someone else.
+
+## The active branch
+
+The admin portal works on **one branch at a time**. People with more than one
+branch pick it in the sidebar's branch switcher, which stores the choice in a
+cookie (`PUT /api/me/branch`).
+
+- The cookie is only a preference: every page and API re-reads the person's
+  roles from the database and never uses a branch they can't act on.
+- A record from another branch reads as not found.
+- Every write carries the branch its page was rendered for. A tab left open
+  across a branch switch gets 409 `BRANCH_CONTEXT_CHANGED` instead of writing
+  into the newly selected branch.
+- Live updates and cached lists are keyed by branch and reset on a switch.
+
+## Shared and branch-owned data
+
+| Shared by every branch | Belongs to one branch |
+| --- | --- |
+| Customer accounts, contact details, consents and preferences | Bookings, waitlist entries and leads |
+| Tags, gems and SPA memberships | Invoices, payments and reports |
+| Visit history (date, branch and services) | Closures, settings, tax rates and staff schedules |
+| Notes marked **shared** | Notes marked **branch** (the default) |
+
+Money stays with its branch. A customer's lifetime value, spend and invoices on
+the admin customer page show only the active branch's figures; visit and
+no-show counts cover every branch.
+
+## Closures and holidays
+
+A closure closes a branch for a date (a holiday or a one-off closed day). The
+branch's Manager or Owner adds and removes them in the closures panel on the
+**Schedule** page (`/api/closures`); only the Developer can close **every**
+branch on a date.
+A closed date offers no times to customers. Bookings made for a day before it
+was closed are listed on the dashboard as **bookings on closed days** until each
+is moved, cancelled or rejected.
+
+## A branch without a Manager
+
+An operational branch with no Manager shows a banner on its dashboard, with an
+"Assign a Manager" link for the Owner and the Developer. Each affected Owner
+also gets one email a day at 10:00 IST listing their branches without a Manager
+(the `missing-manager-reminder` job). The reminders stop as soon as a Manager
+is assigned or the branch stops being operational.
+
+## Shutting down and deleting a branch
+
+<Steps>
+<Step title="Check">
+The branch editor first shows what is still open: the Manager, the people
+working there, bookings still to happen, unpaid invoices and open waitlist
+entries.
+</Step>
+<Step title="Shut down">
+The shutdown is refused (409, with the list) while anything is open. Once shut
+down, the database refuses new bookings and financial activity there, and its
+history stays readable.
+</Step>
+<Step title="Delete (optional)">
+Only a shut-down branch with no remaining records can be deleted. If its Owner
+owns no other branch, they become a Customer in the same transaction. The audit
+history is kept.
+</Step>
+</Steps>
+
+## Services at each branch
+
+Payload CMS decides where each category and service is offered: **All
+branches** (the default, which includes branches added later) or a chosen list.
+A service is offered at a branch only when both it and its category are. The
+booking dialog, walk-ins, checkout, gems redemption and membership sessions all
+filter on it, and the database refuses a booking line for a service its branch
+doesn't offer. Prices and offers are the same at every branch.
+
+## Related links
+
+<Columns cols={2}>
+  <Card title="Admin & Staff Guide" href="/content/docs/product/admin-staff-guide">
+  What each role does day to day.
+</Card>
+  <Card title="Settlements" href="/content/docs/features/settlements">
+  What branches owe each other when a customer uses hours or gems elsewhere.
+</Card>
+  <Card title="Branches & settings API" href="/content/docs/api-reference/branches-settings">
+  Branches, closures, settings, tax versions, users and the active branch.
+</Card>
+  <Card title="Authentication" href="/content/docs/authentication">
+  Sessions, the role model and how the Developer is replaced.
+</Card>
+</Columns>

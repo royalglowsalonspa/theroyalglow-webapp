@@ -60,7 +60,8 @@ icon: triangle-alert
 | `401` | `UNAUTHENTICATED` | No session, expired session |
 | `403` | `FORBIDDEN` | Authenticated but lacks permission |
 | `404` | `NOT_FOUND` | Resource doesn't exist |
-| `409` | `CONFLICT` / domain-specific | Slot taken, duplicate booking |
+| `409` | `CONFLICT` / domain-specific | Slot taken, stale branch or settings, missing tax rate, person busy |
+| `410` | `ENDPOINT_GONE` | Retired admin catalogue and offer writes |
 | `422` | `BUSINESS_RULE_VIOLATION` | Valid data but violates business rule |
 | `429` | `RATE_LIMITED` | Upstash Ratelimit threshold exceeded |
 | `500` | `INTERNAL_ERROR` | Unhandled exception, DB failure |
@@ -98,44 +99,18 @@ Logged at `error` level. Sentry captures with full context.
 
 ## Error Code Registry
 
-All error codes are centralised in `packages/errors/codes.ts` — no magic strings:
+All error codes are centralised in `packages/errors/src/codes.ts` — no magic
+strings. The registry currently holds these codes:
 
-```ts
-export const ErrorCode = {
-  // Generic
-  VALIDATION_ERROR: 'VALIDATION_ERROR',
-  INTERNAL_ERROR: 'INTERNAL_ERROR',
-  UNAUTHENTICATED: 'UNAUTHENTICATED',
-  FORBIDDEN: 'FORBIDDEN',
-  NOT_FOUND: 'NOT_FOUND',
-  RATE_LIMITED: 'RATE_LIMITED',
-  UPSTREAM_ERROR: 'UPSTREAM_ERROR',
-
-  // Booking domain
-  BOOKING_SLOT_UNAVAILABLE: 'BOOKING_SLOT_UNAVAILABLE',
-  BOOKING_ALREADY_CANCELLED: 'BOOKING_ALREADY_CANCELLED',
-  BOOKING_MAX_RESCHEDULES: 'BOOKING_MAX_RESCHEDULES',
-  BOOKING_CANCEL_WINDOW_PASSED: 'BOOKING_CANCEL_WINDOW_PASSED',
-
-  // Membership domain
-  MEMBERSHIP_EXPIRED: 'MEMBERSHIP_EXPIRED',
-  MEMBERSHIP_INSUFFICIENT_HOURS: 'MEMBERSHIP_INSUFFICIENT_HOURS',
-  MEMBERSHIP_ALREADY_ACTIVE: 'MEMBERSHIP_ALREADY_ACTIVE',
-  MEMBERSHIP_NOT_STARTED: 'MEMBERSHIP_NOT_STARTED', // sold to start later (409)
-
-  // Staff occupancy (409): the person is still with another customer, or has
-  // another booking at that time. Reception waits or assigns someone else.
-  STAFF_BUSY: 'STAFF_BUSY',
-
-  // Gems domain
-  GEMS_INSUFFICIENT_BALANCE: 'GEMS_INSUFFICIENT_BALANCE',
-  GEMS_SERVICE_NOT_REDEEMABLE: 'GEMS_SERVICE_NOT_REDEEMABLE',
-
-  // Offer domain
-  OFFER_EXPIRED: 'OFFER_EXPIRED',
-  OFFER_NOT_APPLICABLE: 'OFFER_NOT_APPLICABLE',
-} as const
-```
+| Group | Codes |
+| --- | --- |
+| Generic | `VALIDATION_ERROR`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `CONFLICT`, `BUSINESS_RULE_VIOLATION`, `RATE_LIMITED`, `TIMEOUT`, `ENDPOINT_GONE`, `INTERNAL_ERROR`, `UPSTREAM_ERROR`, `SERVICE_UNAVAILABLE` |
+| Booking | `BOOKING_SLOT_UNAVAILABLE`, `BOOKING_ALREADY_CANCELLED`, `BOOKING_INVALID_STATUS_TRANSITION`, `BOOKING_LIMIT_REACHED`, `BOOKING_MAX_RESCHEDULES`, `BOOKING_RESCHEDULE_WINDOW_PASSED`, `BOOKING_CANCEL_WINDOW_PASSED`, `BOOKING_TERMS_CHANGED`, `ONBOARDING_REQUIRED` |
+| Branches and settings | `BRANCH_ACCESS_NONE`, `BRANCH_CONTEXT_CHANGED`, `BRANCH_INACTIVE`, `BRANCH_NOT_EMPTY`, `BRANCH_SHUTDOWN_BLOCKED`, `BRANCH_SETTINGS_INCOMPLETE`, `SETTINGS_CHANGED`, `SCHEDULE_DAY_ELSEWHERE`, `LEAVE_ALREADY_DECIDED`, `STAFF_BUSY` |
+| Tax and invoices | `TAX_CONFIGURATION_INCOMPLETE`, `INVOICE_ALREADY_PAID`, `INVOICE_GENERATION_FAILED` |
+| Memberships | `MEMBERSHIP_EXPIRED`, `MEMBERSHIP_INSUFFICIENT_HOURS`, `MEMBERSHIP_ALREADY_ACTIVE`, `MEMBERSHIP_NOT_STARTED` |
+| Gems, offers, catalogue | `GEMS_INSUFFICIENT_BALANCE`, `GEMS_SERVICE_NOT_REDEEMABLE`, `OFFER_EXPIRED`, `OFFER_NOT_APPLICABLE`, `OFFER_MAX_USAGE_REACHED`, `CATALOGUE_CHANGED` |
+| Settlement | `SETTLEMENT_ALREADY_PAID`, `SETTLEMENT_SETTINGS_INVALID` |
 
 ## AppError Class
 
@@ -209,15 +184,15 @@ export async function createBooking(input: CreateBookingInput) {
 
 ## Request ID Correlation
 
-Every request gets a unique ID attached in middleware:
+`withErrorHandler` takes the request's `x-request-id` header when present and
+otherwise generates one:
 
 ```ts
-const requestId = `req_${nanoid(12)}`
-requestHeaders.set('x-request-id', requestId)
-response.headers.set('x-request-id', requestId)
+const requestId = req.headers.get('x-request-id') ?? `req_${nanoid(12)}`
 ```
 
-This ID appears in every error response, every Sentry event, and every log line — making it trivial to trace a specific request across all systems.
+The ID appears in the error response, the Sentry event and the log line, so a
+specific request can be traced across systems.
 
 ## Sentry Integration
 
@@ -231,15 +206,26 @@ This ID appears in every error response, every Sentry event, and every log line 
 
 ## Rate Limiting
 
-All rate limiting runs in Next.js middleware via `@upstash/ratelimit` backed by Upstash Redis. Applied **before** auth checks or any business logic.
+Rate limits run in the route helpers, not in middleware, and answer `429
+RATE_LIMITED` with `Retry-After`:
 
-| Endpoint | Window | Limit |
-| --- | --- | --- |
-| `POST /api/bookings` | 1 min | 5 |
-| `POST /api/leads` | 1 min | 3 |
-| `GET /api/availability` | 10s | 10 |
-| `GET /api/services` | 10s | 20 |
-| `GET /api/health` | 10s | 30 |
+| Surface | Limit |
+| --- | --- |
+| Admin APIs, in the session check | 20 requests per 10 seconds per user (Upstash sliding window; allowed through when Redis is unavailable) |
+| Public web writes (`POST /api/leads`, `POST /api/contact`) | A sliding window per key (Upstash, else in memory); public callers share one anonymous key until a trusted viewer-IP header exists |
+
+See [Security](/content/docs/security#rate-limiting).
+
+## Database refusals
+
+Rules enforced by PostgreSQL surface as driver errors, which the query layer
+maps to domain errors. Drizzle wraps Postgres errors, so the mapping reads the
+`cause` chain (`queries/driver-errors.ts`): a trigger-raised check violation
+carries a constraint name (for example `booking_service_branch_availability` →
+409 `CONFLICT` saying the service is no longer offered), an exclusion violation
+(`23P01`) on `staff_occupancy` or `staff_work` is reported as the person being
+booked or still working then (`assigneeRefusal` in `queries/reassignments.ts`),
+and `ON DELETE RESTRICT` raises `23001`.
 
 ## Client-Side Error Handling
 
@@ -260,4 +246,6 @@ Fall back to displaying `error.message` in a toast.
 </Accordion>
 </AccordionGroup>
 
-React Error Boundaries catch rendering errors at the route level. Each route group has its own `error.tsx` that reports to Sentry and shows a retry button.
+Rendering errors are caught by each app's root `global-error.tsx`, which reports
+to Sentry when it is configured and offers a retry. There are no per-route
+`error.tsx` boundaries today.

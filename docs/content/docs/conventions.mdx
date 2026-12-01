@@ -24,32 +24,51 @@ Formatting to rupees happens only at display time, in Indian digit grouping:
 formatINR(149900) // → "₹1,499.00"
 ```
 
-GST is 18% and **inclusive** — back-calculated from the displayed price:
+Prices are GST-**inclusive**, and there is no built-in rate. Each invoice line is
+taxed at its branch's rate for its SAC code, in **basis points** (500 = 5%), by
+`prepareInvoiceTax` in `packages/business/src/invoicing/tax.ts`:
 
 ```ts
-const base = Math.round(inclusivePaise / 1.18)
-const gst = inclusivePaise - base
+// per line, after its share of any discount
+const taxable = roundHalfUp((amountPaise * 10_000) / (10_000 + rateBps))
+const tax = amountPaise - taxable // CGST = floor(tax / 2), SGST = tax − CGST
 ```
+
+Reuse the shared helpers (`formatINR`, the tax and rounding functions) instead
+of writing new arithmetic.
 
 ## Dates & time
 
 - Stored as `timestamptz` (UTC); displayed in **IST** (UTC+5:30).
+- Business dates, months and financial years are **IST** (`istToday`,
+  `istMonthBounds` in `@rgss/business`). Never rely on the machine timezone.
 - Display format is **DD/MM/YYYY** via `formatDateIN`.
-- API payloads use ISO-8601 strings.
+- API payloads use ISO-8601 strings, `YYYY-MM-DD` dates and `HH:MM` times.
+
+## Branch context
+
+- Branch-owned admin handlers start with `requireBranchRole(minRole)` and
+  constrain every query by `ctx.branch.id`; a record from another branch reads as
+  not found.
+- Every branch-owned write sends the `branchId` its page was rendered for;
+  `assertRenderedBranch` answers 409 `BRANCH_CONTEXT_CHANGED` when it is no longer
+  the active branch.
+- A request-supplied branch ID never grants access. Jobs read the branch from
+  the row, never from their payload.
+- Every admin route is classified in `apps/admin/src/lib/api/route-policy.ts`.
 
 ## Layer rules (strict)
 
-API routes are **thin orchestrators**: parse → Zod `safeParse` → call business
-logic / queries → return JSON. No DB queries live in route handlers' own logic
-beyond calling the query layer.
+API routes are **thin orchestrators**: authorize → Zod `safeParse` → call
+business logic and the query layer → return JSON. SQL lives in `packages/db`.
 
-| Name | Type | Description |
-| --- | --- | --- |
-| `Presentation` | `apps/web/src/app, components` | May import: business, db, types, errors. Must not import: nothing restricted. |
-| `API (thin)` | `apps/web/src/app/api` | May import: business, db, types, errors. Must not import: UI components. |
-| `Business logic` | `packages/business` | May import: types, errors. Must not import: db, framework, UI. |
-| `Data access` | `packages/db` | May import: types. Must not import: business, framework, UI. |
-| `Types` | `packages/types` | May import: nothing. Must not import: everything else. |
+| Layer | Location | May import | Must not import |
+| --- | --- | --- | --- |
+| Presentation | `apps/web/src/app`, `apps/admin/src/app`, components | business, db, types, errors | — |
+| API (thin) | `apps/web/src/app/api`, `apps/admin/src/app/api` | business, db queries, types, errors | UI components |
+| Business logic | `packages/business` | types, errors | db, framework, UI |
+| Data access | `packages/db` | types | business, framework, UI |
+| Types | `packages/types` | — | everything else |
 
 ## API response envelope
 
@@ -142,6 +161,30 @@ A dependency (e.g. Ably) is not configured.
 
 <Accordion title="INTERNAL_ERROR — 500">
 Unexpected error (retryable).
+</Accordion>
+
+<Accordion title="ONBOARDING_REQUIRED — 403">
+A booking or gems redemption from a signed-in customer without a completed profile.
+</Accordion>
+
+<Accordion title="BRANCH_ACCESS_NONE — 403 · BRANCH_CONTEXT_CHANGED — 409">
+The person holds no role at any branch, or a form rendered for one branch was submitted after switching to another.
+</Accordion>
+
+<Accordion title="BRANCH_SETTINGS_INCOMPLETE · SETTINGS_CHANGED — 409">
+The branch's booking settings are missing or unreadable (never replaced with defaults), or someone saved the settings since the screen was loaded.
+</Accordion>
+
+<Accordion title="TAX_CONFIGURATION_INCOMPLETE — 409">
+An invoice line has no rate in force for its SAC code at the branch, or a service has no SAC code. There is no fallback rate.
+</Accordion>
+
+<Accordion title="STAFF_BUSY — 409">
+A booking can't start because its assignee is still doing work that clashes with it.
+</Accordion>
+
+<Accordion title="ENDPOINT_GONE — 410">
+A retired admin write endpoint (services, categories, offers) whose data is now authored in Payload CMS.
 </Accordion>
 
 </AccordionGroup>

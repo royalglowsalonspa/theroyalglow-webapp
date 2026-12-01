@@ -3,9 +3,28 @@ title: Platform Implementation Report
 description: Audit findings, implemented controls, activation steps, and follow-up work.
 icon: clipboard-check
 ---
-> **Policy update (2026-09-09):** Environment promotions now use checked fast-forward updates through `promote.yml`, preserving identical commits without promotion PRs. Release Please targets `dev`. See `knowledge-base/branch-promotions.md` for the current procedure; older merge-based examples below are historical.
+<Warning>
+  **This is a historical record** of the September 2026 platform audit. Much of
+  it has changed since. On 1 December 2026:
 
-> **Policy update:** Mergify has been removed from the project. `.mergify.yml`, the `Mergify Config` workflow, and the `Mergify Merge Protections` required check no longer exist, and the `merge-ready` label no longer automates anything. GitHub Rulesets are now the only merge gate: an approving review plus the required status checks, then a direct merge. No merge queue, priority rules, or freeze mechanism is configured. Every Mergify reference below is historical.
+  - Promotion uses checked fast-forwards through `promote.yml`: no promotion
+    pull requests, no merge commits between environment branches and no
+    `prod → dev` sync. Release Please targets `dev`.
+  - Mergify has been removed, with `.mergify.yml`, its workflow, its required
+    check and the `merge-ready` automation. No merge queue is configured.
+  - The committed rulesets are still not imported. The active ruleset, "protect
+    main branch", now targets all four branches with deletion and force-push
+    protection only.
+  - The Payload advisory exception is gone: Payload is 3.94.1 and `bun audit`
+    runs with no allowlist.
+  - Integration, browser, load and ZAP checks run against a throwaway database
+    and servers on the runner, so `DATABASE_URL_TEST` and `PPRD_URL` are no longer
+    needed and those jobs no longer skip.
+  - The platform version is 0.4.0.
+
+  For the current state, see [Engineering Workflow](./index), [CI/CD](./ci-cd),
+  [GitHub Rulesets](../github/rulesets) and [Testing](/content/docs/testing).
+</Warning>
 
 
 

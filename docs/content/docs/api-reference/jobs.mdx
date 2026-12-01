@@ -8,76 +8,80 @@ The routes under `/api/jobs/*` are **machine-invoked endpoints**, not part of th
 customer/admin API. They are called by [Upstash QStash](https://upstash.com/docs/qstash)
 — either on a fixed schedule or enqueued with a delay when a business event
 occurs — and they perform the platform's background automations: reminders,
-report emails, nudges, follow-ups, and stale-state checks. They are hosted in
-`apps/admin` and served from `admin.theroyalglow.in/api/jobs/*`.
+reports, nudges, follow-ups, maintenance, settlement and invoice publishing.
+They are hosted in `apps/admin` and served from
+`admin.theroyalglow.in/api/jobs/*`.
 
 <Info>
   **Base URL:** `admin.theroyalglow.in` · **Auth:** `Upstash-Signature` header
   (no session). These are **`POST` endpoints invoked by QStash**, not by browsers
   or API clients. Each route reads the raw request body once, verifies the
-  `Upstash-Signature` header via `verifyQStashSignature`, and returns **`401
-  Unauthorized`** if verification fails. They deliberately do **not** use the
-  `{ success, data }` envelope or `withErrorHandler` — instead they return a
-  minimal `{ "success": true, ... }` JSON on success and a **non-2xx** on
-  failure so QStash retries. On success each route pings a BetterStack
-  heartbeat. External integrations (Resend, Brevo, web-push, Slack) are
-  **guarded extension points** — when their keys are absent the send is a no-op
-  + log, and the job still completes and returns `200`.
+  signature via `verifyQStashSignature`, and returns **`401 Unauthorized`** if
+  verification fails. They deliberately do **not** use the `{ success, data }`
+  envelope or `withErrorHandler` — they return a minimal `{ "success": true, ... }`
+  JSON on success and a **non-2xx** on failure so QStash retries. External
+  integrations (Resend, web push, Slack, Ably) are guarded: when their keys are
+  absent the send is a no-op + log, and the job still returns `200`.
 </Info>
 
 ## Job summary
 
-All 19 routes are `POST`. "Scheduled" jobs are fired by a QStash schedule;
-"Triggered" jobs are enqueued with a delay by an application event. There are
-**21 scheduled** and **5 triggered** QStash routes under `/api/jobs/*`. One
-further automation — the **`pprd` DB sync** — runs as a **GitHub Actions cron**
-(not an HTTP route, so it is not listed here). Schedules and cadences are from
-[`background-jobs.md`](https://github.com/royalglowsalonspa); times shown in IST.
+All 28 routes are `POST`. Schedules come from `JOB_SCHEDULES` in
+`apps/admin/src/lib/jobs/schedules.ts` (cron in UTC; IST shown).
 
 <Tabs>
 <Tab title="Scheduled">
 
-| Route | Schedule / cadence | What it does |
+| Route | Schedule | What it does |
 | --- | --- | --- |
-| `POST /api/jobs/appointment-reminders` | Every 15 min, 8:00 AM–10:00 PM IST | Notifies customers of `confirmed` bookings entering the 24h or 1h reminder window (push + email). One send per booking + window. |
-| `POST /api/jobs/membership-expiry` | Daily 12:30 AM IST (`0 19 * * *` UTC) | Push-notifies the owning customer of active memberships expiring in exactly 30, 7, or 1 days. |
-| `POST /api/jobs/birthday-emails` | Daily 9:30 AM IST (`0 4 * * *` UTC) | Sends a birthday offer (email + in-app) to customers whose DOB is today and who have marketing consent. |
-| `POST /api/jobs/lead-followups` | Daily 10:30 AM IST (`0 5 * * *` UTC) | Pushes a follow-up reminder to the assigned staff for `follow_up` leads not contacted in 48h. Unassigned leads are skipped. |
-| `POST /api/jobs/gems-expiry-reminder` | Daily 10:30 AM IST (`0 5 * * *` UTC) | Push-only reminder to customers whose earned gems expire in exactly 7 days (one combined total per customer). |
-| `POST /api/jobs/membership-usage-nudges` | Daily randomized batch (`30 5 * * *` UTC = 11:00 AM IST) | Picks a random subset (max 20/run) of active members with unused hours and nudges them (push) to use their SPA time. |
-| `POST /api/jobs/daily-sales-report` | Daily 10:30 PM IST (`0 17 * * *` UTC) | Builds the day's sales report from paid invoices/bookings and posts it to Slack + emails the report recipients. |
-| `POST /api/jobs/weekly-report` | Monday 9:00 AM IST (`30 3 * * 1` UTC) | Same as the daily report over the last 7 days, plus a week-over-week comparison. Slack + email. |
-| `POST /api/jobs/nightly-sales-summary` | Daily 11:30 PM IST (`0 18 * * *` UTC) | Aggregates the previous IST day's paid invoices + bookings into one `daily_sales_summary` row per branch. Idempotent upsert. |
-| `POST /api/jobs/membership-auto-expire` | Daily 12:00 AM IST (`30 18 * * *` UTC) | Flips active SPA memberships past their expiry to `expired` (hard expiry). Status-guarded UPDATE. |
-| `POST /api/jobs/offer-auto-expire` | Daily 12:05 AM IST (`35 18 * * *` UTC) | Deactivates offers whose `end_date` has passed the current IST calendar date. |
-| `POST /api/jobs/gems-auto-expire` | Daily 12:10 AM IST (`40 18 * * *` UTC) | Gives back the gems of redemptions whose booking ended without them, then expires only the unspent gems of each earned batch past its 365-day window: one `expired` transaction per batch, naming it, and the balance decremented by what expired. Idempotent: a rerun finds nothing unspent. Returns `{ success, batches, gems, returned }`. |
-| `POST /api/jobs/session-cleanup` | Sunday 2:30 AM IST (`0 21 * * 0` UTC) | Deletes expired Better Auth session rows from the Neon-backed session store. |
-| `POST /api/jobs/monthly-gst-summary` | 1st of month 1:00 AM IST (`30 19 1 * *` UTC) | Aggregates the previous IST month's paid `service` + `membership_purchase` invoices into `monthly_gst_summary` (SAC 999721). |
-| `POST /api/jobs/pending-booking-closeout` | Daily 10:00 PM IST (`30 16 * * *` UTC) | Sets every booking still `pending` after its IST end time to `no_show`. Status-guarded UPDATE; does not touch the customer's no-show count. Returns `{ success, closed }`. |
-| `POST /api/jobs/customer-stats-reconcile` | Daily 12:20 AM IST (`50 18 * * *` UTC) | Recomputes `customer_profile` visits, LTV, and first/last visit from completed bookings + paid invoices, writing only changed rows. Returns `{ success, changed }`. |
-| `POST /api/jobs/settlement-close` | Daily 12:30 AM IST (`0 19 * * *` UTC) | Closes every ended IST month not closed yet into cross-branch settlement statements: one per pair of branches with membership-session or gems entries, netted, plus each branch's net position. Idempotent: a closed month is never closed twice. Returns `{ success, months }`. |
-| `POST /api/jobs/service-drift-reconcile` | Daily 12:15 AM IST (`45 18 * * *` UTC) | Compares the CMS service catalogue with the booking catalogue and reports any divergence. Read-only: it never repairs; the heartbeat is pinged only on a clean run. |
-| `POST /api/jobs/missing-manager-reminder` | Daily 10:00 AM IST (`30 4 * * *` UTC) | Emails each Owner, once a day, the operational branches they own that have no Manager. |
-| `POST /api/jobs/realtime-revocations` | Daily 12:25 AM IST (`55 18 * * *` UTC), also queued by role changes | Confirms pending realtime token revocations with Ably and closes expired ones. |
-| `POST /api/jobs/staff-overrun-check` | Every 15 min, 7:30 AM–10:15 PM IST (`*/15 2-16 * * *` UTC) | Flags confirmed bookings due within 15 minutes whose person is still with another customer and expected more than 10 minutes late (open reassignment work, reason `overrun`, assignee kept), and pushes their branch front desk the names of up to three people free to take it. Alert only: the start stays refused until the earlier work completes. Returns `{ success, flagged, heldUp, notified }`. |
+| `POST /api/jobs/appointment-reminders` | Every 15 min (`*/15 * * * *`) | Notifies customers of `confirmed` bookings entering the 24h or 1h window (push + email, with branch details). One send per booking and window. |
+| `POST /api/jobs/membership-expiry` | Daily 09:00 IST (`30 3 * * *`) | Alerts members whose membership expires in exactly 30, 7, or 1 days (membership alerts on). |
+| `POST /api/jobs/birthday-emails` | Daily 08:00 IST (`30 2 * * *`) | Birthday offer (email + in-app) for customers whose DOB is today and who have marketing consent. |
+| `POST /api/jobs/membership-usage-nudges` | Daily 10:00 IST (`30 4 * * *`) | Nudges a random subset of active members with unused time; skips recently nudged members. |
+| `POST /api/jobs/gems-expiry-reminder` | Daily 09:30 IST (`0 4 * * *`) | Push-only reminder for unspent gems expiring in exactly 7 days, one per customer. |
+| `POST /api/jobs/lead-followups` | Daily 11:00 IST (`30 5 * * *`) | One push per person for `follow_up` leads not contacted in 48h: the assignee, else the lead's branch front desk. |
+| `POST /api/jobs/missing-manager-reminder` | Daily 10:00 IST (`30 4 * * *`) | Emails each Owner, once a day, the operational branches they own that have no Manager. |
+| `POST /api/jobs/daily-sales-report` | Daily 22:30 IST (`0 17 * * *`) | Per-branch report (by issuer GSTIN) to each branch's Owner and Manager; all-branch summary to the Developer by email and Slack. |
+| `POST /api/jobs/weekly-report` | Monday 08:00 IST (`30 2 * * 1`) | The same over the last 7 IST days, with week-over-week comparisons. |
+| `POST /api/jobs/pending-booking-closeout` | Daily 22:00 IST (`30 16 * * *`) | Sets every booking still `pending` after its IST end to `no_show`; doesn't touch the no-show count. Returns `{ success, closed }`. |
+| `POST /api/jobs/nightly-sales-summary` | Daily 23:30 IST (`0 18 * * *`) | Upserts one `daily_sales_summary` row per branch for the IST day. |
+| `POST /api/jobs/membership-auto-expire` | Daily 00:00 IST (`30 18 * * *`) | Cancels unstarted sessions of lapsed memberships, then marks them `expired`. Returns `{ expired, cancelledSessions }`. |
+| `POST /api/jobs/offer-auto-expire` | Daily 00:05 IST (`35 18 * * *`) | Deactivates legacy admin-made offers (`cms_id IS NULL`) past their end date. |
+| `POST /api/jobs/gems-auto-expire` | Daily 00:10 IST (`40 18 * * *`) | Returns gems of redemptions that didn't happen, then expires only each lapsed batch's unspent gems. Returns `{ success, batches, gems, returned }`. |
+| `POST /api/jobs/service-drift-reconcile` | Daily 00:15 IST (`45 18 * * *`) | Compares Payload's catalogue and offer rules with the application tables. Read-only; heartbeat only on a clean run. |
+| `POST /api/jobs/customer-stats-reconcile` | Daily 00:20 IST (`50 18 * * *`) | Recomputes `customer_profile` visits, LTV and first/last visit, writing only changed rows. Returns `{ success, changed }`. |
+| `POST /api/jobs/realtime-revocations` | Daily 00:25 IST (`55 18 * * *`), also queued by role changes | Confirms pending realtime token revocations with Ably, retries failures, closes expired rows. |
+| `POST /api/jobs/settlement-close` | Daily 00:30 IST (`0 19 * * *`) | Closes every ended IST month into statements per pair of branches and net positions per branch. Returns `{ success, months }`. |
+| `POST /api/jobs/monthly-gst-summary` | 01:00 IST on the 2nd (`30 19 1 * *`) | Rebuilds the previous IST month's `monthly_gst_summary` per branch, issuer GSTIN and SAC code. |
+| `POST /api/jobs/session-cleanup` | Sunday 02:30 IST (`0 21 * * 0`) | Deletes expired Better Auth session rows. |
+| `POST /api/jobs/staff-overrun-check` | Every 15 min, 07:30–22:15 IST (`*/15 2-16 * * *`) | Flags confirmed bookings due within 15 minutes whose person is expected more than 10 minutes late (reassignment reason `overrun`, assignee kept) and pushes the branch front desk up to three free people. Returns `{ success, flagged, heldUp, notified }`. |
+
+</Tab>
+<Tab title="Opt-in scheduled">
+
+Marked `optIn: true`: a full registration skips them; register with
+`--jobs invoice-outbox,invoice-staff-roster` after staged delivery succeeds.
+
+| Route | Schedule | What it does |
+| --- | --- | --- |
+| `POST /api/jobs/invoice-outbox` | Every 15 min (`*/15 * * * *`) | Publishes pending issued-invoice snapshots from `invoice_issue_outbox` to the invoice portal Worker, HMAC-signed, with a byte-stable body for exact replays. No-ops until `INVOICE_EVENTS_*` is configured. |
+| `POST /api/jobs/invoice-staff-roster` | Every 15 min (`*/15 * * * *`) | Publishes the verified branch Owner and Manager assignments to `/internal/v1/staff-roster`. No-ops until `INVOICE_ROSTER_URL` is set. |
 
 </Tab>
 <Tab title="Triggered">
 
 | Route | Delay | What it does |
 | --- | --- | --- |
-| `POST /api/jobs/post-service-followup` | +24h after `booking` → `completed` | Sends a review-request email (Brevo/Resend) — only when the booking completed and the customer has marketing consent. |
-| `POST /api/jobs/stale-booking-alert` | +2h after booking created | If still `pending`, alert every receptionist. Alert only — closing an unactioned booking is the pending-booking closeout's job. |
-| `POST /api/jobs/noshow-check` | +15 min after booking `end_time` | If the booking is still `confirmed` past its end, alert receptionists to review. Never auto-marks a no-show. |
-| `POST /api/jobs/membership-expired-notice` | +1h after `spa_membership.expires_at` | Sends a final "membership expired" renewal email to the owning customer. |
-| `POST /api/jobs/invoice-pdf` | Enqueued at booking completion | Renders the GST invoice PDF via the standalone Cloud Run invoicing service (`@rgss/invoicing`) over HMAC-signed HTTP, stores the PDF URL on the invoice, and emails the customer their invoice with the PDF attached. Degrades to a no-attachment email when the service is unconfigured/errors. |
+| `POST /api/jobs/stale-booking-alert` | +2h after booking created | If still `pending`, pushes the booking's branch front desk, each person once. |
+| `POST /api/jobs/noshow-check` | +15 min after booking end, re-queued on reschedule | If still `confirmed` past its current end, alerts the branch front desk. Never auto-marks a no-show. |
+| `POST /api/jobs/post-service-followup` | +24h after completion | Review-request email with the branch's Google Maps link, only with marketing consent. |
+| `POST /api/jobs/membership-expired-notice` | +1h after `spa_membership.expires_at` | Final "membership expired" email. |
+| `POST /api/jobs/invoice-pdf` | Straight after a service invoice is issued | Sends an HMAC-signed render request to `INVOICING_SERVICE_URL` (Node renderer or Worker), records the private PDF path, and emails the customer with the PDF unless the portal owns delivery. |
 
 </Tab>
 </Tabs>
 
 ## Invocation contract
-
-Every job route follows the same thin orchestration shape:
 
 <Steps>
 <Step title="Method">
@@ -91,20 +95,18 @@ route returns `401 Unauthorized` and does **no work**.
 
 </Step>
 <Step title="Success">
-The route does its work, pings its BetterStack heartbeat (`pingHeartbeat(...)`),
+The route does its work, pings its Better Stack heartbeat (`pingHeartbeat(...)`),
 and returns `200` with a small JSON body.
 
 </Step>
 <Step title="Failure">
-On any internal error the route returns a **non-2xx** (`500 Job failed`). QStash
-treats non-2xx as a failure and **retries with exponential backoff** (up to 3
-retries by default), so heavy lifting must be idempotent.
+On an internal error the route returns a **non-2xx** (`500 Job failed`). QStash
+retries with exponential backoff, so every job is idempotent.
 
 </Step>
 <Step title="Idempotency">
-Scheduled notification jobs dedupe via a `notification` log row keyed by
-recipient + type (+ booking where relevant), so re-runs and QStash retries never
-double-send.
+Notification jobs dedupe via a `notification` row keyed by recipient + type (+
+booking where relevant); maintenance jobs use guarded or recompute-style SQL.
 
 </Step>
 </Steps>
@@ -118,8 +120,7 @@ Content-Type: application/json
 <Info>
   **Not for direct client use.** These endpoints are intended to be called only
   by QStash. Requests without a valid `Upstash-Signature` are rejected with
-  `401`. There is no session/role check and no `{ success, data }` envelope —
-  do not call them from the web app or from API integrations.
+  `401`. There is no session/role check and no `{ success, data }` envelope.
 </Info>
 
 ### Signature verification & local fallback
@@ -155,37 +156,39 @@ production**.
 
 On success each route calls `pingHeartbeat(name)`, which fetches
 `process.env['BETTER_STACK_HEARTBEAT_' + name]`. If that variable is unset the
-ping is a **no-op** (the job still succeeds); the helper never throws.
+ping is a **no-op** (the job still succeeds); the helper never throws. In
+production the URLs are SST secrets in the admin stage.
 
-| Name | Type | Description |
+| Route | Heartbeat name | Environment variable |
 | --- | --- | --- |
-| `appointment-reminders` | `REMINDERS` | Env var: BETTER_STACK_HEARTBEAT_REMINDERS |
-| `membership-expiry` | `MEMBERSHIP_EXPIRY` | Env var: BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRY |
-| `birthday-emails` | `BIRTHDAY` | Env var: BETTER_STACK_HEARTBEAT_BIRTHDAY |
-| `lead-followups` | `LEAD_FOLLOWUPS` | Env var: BETTER_STACK_HEARTBEAT_LEAD_FOLLOWUPS |
-| `gems-expiry-reminder` | `GEMS_EXPIRY` | Env var: BETTER_STACK_HEARTBEAT_GEMS_EXPIRY |
-| `membership-usage-nudges` | `MEMBERSHIP_NUDGES` | Env var: BETTER_STACK_HEARTBEAT_MEMBERSHIP_NUDGES |
-| `daily-sales-report` | `NIGHTLY_SALES` | Env var: BETTER_STACK_HEARTBEAT_NIGHTLY_SALES |
-| `weekly-report` | `NIGHTLY_SALES (shared)` | Env var: BETTER_STACK_HEARTBEAT_NIGHTLY_SALES |
-| `post-service-followup` | `POST_SERVICE_FOLLOWUP` | Env var: BETTER_STACK_HEARTBEAT_POST_SERVICE_FOLLOWUP |
-| `stale-booking-alert` | `STALE_BOOKING_ALERT` | Env var: BETTER_STACK_HEARTBEAT_STALE_BOOKING_ALERT |
-| `noshow-check` | `NOSHOW_CHECK` | Env var: BETTER_STACK_HEARTBEAT_NOSHOW_CHECK |
-| `membership-expired-notice` | `MEMBERSHIP_EXPIRED_NOTICE` | Env var: BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRED_NOTICE |
-| `nightly-sales-summary` | `SALES_SUMMARY` | Env var: BETTER_STACK_HEARTBEAT_SALES_SUMMARY |
-| `membership-auto-expire` | `MEMBERSHIP_EXPIRE` | Env var: BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRE |
-| `offer-auto-expire` | `OFFER_EXPIRE` | Env var: BETTER_STACK_HEARTBEAT_OFFER_EXPIRE |
-| `gems-auto-expire` | `GEMS_EXPIRE` | Env var: BETTER_STACK_HEARTBEAT_GEMS_EXPIRE |
-| `session-cleanup` | `SESSION_CLEANUP` | Env var: BETTER_STACK_HEARTBEAT_SESSION_CLEANUP |
-| `monthly-gst-summary` | `MONTHLY_GST` | Env var: BETTER_STACK_HEARTBEAT_MONTHLY_GST |
-| `pending-booking-closeout` | `PENDING_CLOSEOUT` | Env var: BETTER_STACK_HEARTBEAT_PENDING_CLOSEOUT |
-| `customer-stats-reconcile` | `CUSTOMER_STATS` | Env var: BETTER_STACK_HEARTBEAT_CUSTOMER_STATS |
-| `settlement-close` | `SETTLEMENT_CLOSE` | Env var: BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE |
+| `appointment-reminders` | `REMINDERS` | `BETTER_STACK_HEARTBEAT_REMINDERS` |
+| `membership-expiry` | `MEMBERSHIP_EXPIRY` | `BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRY` |
+| `birthday-emails` | `BIRTHDAY` | `BETTER_STACK_HEARTBEAT_BIRTHDAY` |
+| `lead-followups` | `LEAD_FOLLOWUPS` | `BETTER_STACK_HEARTBEAT_LEAD_FOLLOWUPS` |
+| `gems-expiry-reminder` | `GEMS_EXPIRY` | `BETTER_STACK_HEARTBEAT_GEMS_EXPIRY` |
+| `membership-usage-nudges` | `MEMBERSHIP_NUDGES` | `BETTER_STACK_HEARTBEAT_MEMBERSHIP_NUDGES` |
+| `daily-sales-report`, `weekly-report` | `NIGHTLY_SALES` (shared) | `BETTER_STACK_HEARTBEAT_NIGHTLY_SALES` |
+| `post-service-followup` | `POST_SERVICE_FOLLOWUP` | `BETTER_STACK_HEARTBEAT_POST_SERVICE_FOLLOWUP` |
+| `stale-booking-alert` | `STALE_BOOKING_ALERT` | `BETTER_STACK_HEARTBEAT_STALE_BOOKING_ALERT` |
+| `noshow-check` | `NOSHOW_CHECK` | `BETTER_STACK_HEARTBEAT_NOSHOW_CHECK` |
+| `membership-expired-notice` | `MEMBERSHIP_EXPIRED_NOTICE` | `BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRED_NOTICE` |
+| `nightly-sales-summary` | `SALES_SUMMARY` | `BETTER_STACK_HEARTBEAT_SALES_SUMMARY` |
+| `membership-auto-expire` | `MEMBERSHIP_EXPIRE` | `BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRE` |
+| `offer-auto-expire` | `OFFER_EXPIRE` | `BETTER_STACK_HEARTBEAT_OFFER_EXPIRE` |
+| `gems-auto-expire` | `GEMS_EXPIRE` | `BETTER_STACK_HEARTBEAT_GEMS_EXPIRE` |
+| `session-cleanup` | `SESSION_CLEANUP` | `BETTER_STACK_HEARTBEAT_SESSION_CLEANUP` |
+| `monthly-gst-summary` | `MONTHLY_GST` | `BETTER_STACK_HEARTBEAT_MONTHLY_GST` |
+| `pending-booking-closeout` | `PENDING_CLOSEOUT` | `BETTER_STACK_HEARTBEAT_PENDING_CLOSEOUT` |
+| `customer-stats-reconcile` | `CUSTOMER_STATS` | `BETTER_STACK_HEARTBEAT_CUSTOMER_STATS` |
+| `service-drift-reconcile` | `SERVICE_DRIFT` | `BETTER_STACK_HEARTBEAT_SERVICE_DRIFT` |
+| `missing-manager-reminder` | `MISSING_MANAGER` | `BETTER_STACK_HEARTBEAT_MISSING_MANAGER` |
+| `settlement-close` | `SETTLEMENT_CLOSE` | `BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE` |
+| `staff-overrun-check` | `STAFF_OVERRUN` | `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN` |
 
 <Info>
-  `invoice-pdf` is the exception — it does **not** ping a heartbeat. Instead it
-  returns a `200` with an outcome flag (`attached`, `reason`, `sent`) describing
-  whether the PDF was rendered and attached, falling back to a no-attachment
-  invoice email when the Cloud Run render service is unconfigured or errors.
+  `invoice-pdf`, `invoice-outbox`, `invoice-staff-roster` and
+  `realtime-revocations` don't ping a heartbeat. `invoice-pdf` returns an
+  outcome flag (`attached`, `reason`, `sent`) instead.
 </Info>
 
 ## Response shapes
@@ -193,8 +196,7 @@ ping is a **no-op** (the job still succeeds); the helper never throws.
 <Tabs>
 <Tab title="Scheduled (processed)">
 
-Scheduled jobs that iterate records return a `processed` count of how many
-notifications were sent in that run:
+Scheduled jobs that iterate records return a count of what they did in that run:
 
 ```json
 { "success": true, "processed": 3 }
@@ -212,8 +214,7 @@ The report jobs (`daily-sales-report`, `weekly-report`) return only success:
 </Tab>
 <Tab title="Triggered">
 
-Triggered jobs return an action/outcome flag describing what they did for the
-single record in the payload:
+Triggered jobs return an outcome flag for the single record in the payload:
 
 ```json
 { "success": true, "sent": true }
@@ -226,15 +227,12 @@ single record in the payload:
 </Tab>
 <Tab title="stale-booking-alert">
 
-`stale-booking-alert` reports both the action it took and how many people were
-notified:
-
 ```json
 { "success": true, "action": "alerted", "notified": 2 }
 ```
 
 `action` is either `none` (booking no longer pending) or `alerted` (still
-pending → receptionists alerted).
+pending → the branch front desk alerted).
 
 </Tab>
 <Tab title="Failures">
@@ -260,18 +258,18 @@ Job failed
 
 ## Triggered job payloads
 
-The five triggered jobs are enqueued with a JSON body identifying the single
-record to act on. The body is parsed defensively — a missing or malformed
-payload yields `{}`, and the route simply does nothing (still `200`) rather
-than erroring.
+The triggered jobs are enqueued with a JSON body identifying the single record to
+act on. The body is parsed defensively — a missing or malformed payload yields
+`{}`, and the route does nothing (still `200`) rather than erroring.
 
-| Name | Type | Description |
-| --- | --- | --- |
-| `post-service-followup` | `object` | Request body: `{ "bookingId": "<id>" }` |
-| `stale-booking-alert` | `object` | Request body: `{ "bookingId": "<id>" }` |
-| `noshow-check` | `object` | Request body: `{ "bookingId": "<id>" }` |
-| `membership-expired-notice` | `object` | Request body: `{ "membershipId": "<id>" }` |
-| `invoice-pdf` | `object` | Request body: `{ "invoiceId": "<id>" }` |
+| Route | Request body |
+| --- | --- |
+| `post-service-followup` | `{ "bookingId": "<id>" }` |
+| `stale-booking-alert` | `{ "bookingId": "<id>" }` |
+| `noshow-check` | `{ "bookingId": "<id>" }` |
+| `membership-expired-notice` | `{ "membershipId": "<id>" }` |
+| `invoice-pdf` | `{ "invoiceId": "<id>" }` |
+| `realtime-revocations` | `{}` |
 
 ```json
 { "bookingId": "bk_8f1c9a2e7d04" }
