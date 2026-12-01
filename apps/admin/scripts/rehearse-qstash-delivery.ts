@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Client } from '@upstash/qstash'
 import { rehearsalDomain, rehearsalQStashOrigin } from '../../../scripts/release/rehearsal-config'
-import { JOB_SCHEDULES } from '../src/lib/jobs/schedules'
+import { JOB_DISPATCHER, JOB_SCHEDULES, type JobSchedule } from '../src/lib/jobs/schedules'
 
 const INVOICE_JOB = '/api/jobs/invoice-pdf'
 const PRODUCTION_ADMIN_ORIGIN = 'https://admin.theroyalglow.in'
@@ -15,6 +15,8 @@ type Environment = Readonly<Record<string, string | undefined>>
 
 class QStashCheckError extends Error {}
 
+// One active dispatcher schedule runs the default jobs, so a default job with
+// a schedule of its own runs twice. Opt-in jobs keep a schedule of their own.
 async function verifySchedules(origin: string, schedules: Pick<Client['schedules'], 'list'>) {
   const registered = (await schedules.list()).flatMap((schedule) => {
     const url = URL.parse(schedule.destination)
@@ -22,17 +24,17 @@ async function verifySchedules(origin: string, schedules: Pick<Client['schedules
       ? [{ schedule, path: url.pathname.replace(/\/$/, '') }]
       : []
   })
-  const expectedPaths = new Set(JOB_SCHEDULES.map((job) => job.path))
+  const expectedPaths = new Set([JOB_DISPATCHER.path, ...JOB_SCHEDULES.map((job) => job.path)])
   const unexpected = registered
     .filter(({ path }) => !expectedPaths.has(path))
     .map(({ schedule, path }) => ({ scheduleId: schedule.scheduleId, path }))
-  const checks = JOB_SCHEDULES.map((job) => {
+  const checkSchedule = (job: JobSchedule, required: boolean) => {
     const matches = registered.filter(({ path }) => path === job.path)
     const [match] = matches
     if (!match)
       return {
         job: job.key,
-        status: job.optIn ? ('not-configured' as const) : ('missing' as const),
+        status: required ? ('missing' as const) : ('not-configured' as const),
       }
     if (matches.length !== 1) {
       return { job: job.key, status: 'duplicate' as const, count: matches.length }
@@ -51,14 +53,28 @@ async function verifySchedules(origin: string, schedules: Pick<Client['schedules
       status: issues.length ? ('mismatch' as const) : ('verified' as const),
       ...(issues.length ? { issues } : {}),
     }
-  })
+  }
+  const checks = [
+    checkSchedule(JOB_DISPATCHER, true),
+    ...JOB_SCHEDULES.map((job) => {
+      if (job.optIn) return checkSchedule(job, false)
+      const own = registered.filter(({ path }) => path === job.path)
+      return own.length
+        ? {
+            job: job.key,
+            status: 'scheduled-directly' as const,
+            scheduleIds: own.map(({ schedule }) => schedule.scheduleId),
+          }
+        : { job: job.key, status: 'dispatched' as const }
+    }),
+  ]
   return {
     origin,
     checks,
     unexpected,
     verified:
       !unexpected.length &&
-      checks.every(({ status }) => status === 'verified' || status === 'not-configured'),
+      checks.every(({ status }) => ['verified', 'not-configured', 'dispatched'].includes(status)),
   }
 }
 

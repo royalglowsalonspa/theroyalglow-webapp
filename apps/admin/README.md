@@ -150,7 +150,7 @@ apps/admin/
 ├── src/components/ui/        Reusable controls, tables, panels, and UI states
 ├── src/lib/admin/            Client API helpers, navigation, and display formatting
 ├── src/lib/api/              Sessions, roles, errors, rate limits, audit logging
-├── src/lib/jobs/             QStash verification, enqueue, schedules, heartbeats
+├── src/lib/jobs/             QStash verification, enqueue, schedules, dispatcher, heartbeats
 ├── src/lib/notifications/    Notification dispatch and email/web-push providers
 ├── src/lib/realtime/         Ably capabilities, token requests, and publishing
 ├── src/lib/auth-server.ts    Better Auth configuration
@@ -209,24 +209,38 @@ notices. See the [job guide](../../knowledge-base/background-jobs.md) for the wi
 operational context; the schedule definitions and route files are the executable
 source of truth.
 
-From **`apps/admin`**, with the intended environment's `QSTASH_TOKEN` and public
-`NEXT_PUBLIC_APP_URL` configured. Set `QSTASH_URL` if that token uses a regional
-endpoint other than the default EU origin.
+The QStash Free plan allows 10 active schedules, fewer than these jobs, so QStash
+holds one schedule for them. The hourly `job-dispatcher` calls
+[`/api/jobs/dispatch`](src/app/api/jobs/dispatch/route.ts), which publishes each
+job due in that hour as a message delivered at the job's own cron minute
+([`dispatch.ts`](src/lib/jobs/dispatch.ts)). A retried tick reuses each run's
+deduplication ID, so QStash sends no run twice. The dispatcher pings
+`BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` only after publishing every run; if it
+stops, every scheduled job stops.
+
+Register schedules from **`apps/admin`**, with the intended environment's
+`QSTASH_TOKEN` and public `NEXT_PUBLIC_APP_URL` configured. Set `QSTASH_URL` if
+that token uses a regional endpoint other than the default EU origin.
 
 ```sh
 bun run register-schedules --dry
-bun run register-schedules
-bun run register-schedules --dry --jobs settlement-close,staff-overrun-check
+bun run register-schedules --jobs job-dispatcher
+bun run register-schedules --dry --jobs invoice-staff-roster
 ```
 
-The dry run only reads remote schedules and prints the plan. Registration creates
-missing schedules and keeps matching active schedules. A full registration updates
-an active mismatch by its existing QStash ID. A scoped registration fails before
-writes if a selected schedule differs. Paused or duplicate schedules require
-explicit resolution in either mode. GitHub Actions defaults to a dry run and
-accepts the same comma-separated scope through its `jobs` input. QStash must be able
-to reach the configured admin origin. Definitions removed from the array are never
-automatically deleted by this script.
+The dry run only reads remote schedules and prints the plan. Registering the
+dispatcher creates it, or keeps a matching active one, and deletes the per-job
+schedules it replaces at the same origin: those jobs would otherwise run twice. At
+the plan's schedule limit it first deletes one replaced schedule to make room.
+Until the dispatcher's first tick, it publishes the replaced jobs' remaining runs
+of the current hour, so the change skips none. Without `--jobs`, a differing
+active dispatcher is updated in place by its QStash ID; a scoped registration
+fails before writes instead. Paused or duplicate selected schedules require
+explicit resolution in either mode. A default job key cannot be selected, because
+the dispatcher runs it. GitHub Actions defaults to a dry run and takes the same
+comma-separated keys through its `jobs` input. QStash must be able to reach the
+configured admin origin. A schedule for a path no longer defined here is left in
+place, and the workflow's `verify` operation reports it as unexpected.
 
 The optional `invoice-staff-roster` job publishes current branch owner and manager
 assignments to the Cloudflare invoice portal every 15 minutes. It requires

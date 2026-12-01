@@ -27,18 +27,30 @@ report emails, nudges, follow-ups, and stale-state checks. They are hosted in
 
 ## Job summary
 
-All 19 routes are `POST`. "Scheduled" jobs are fired by a QStash schedule;
+All routes are `POST`. "Scheduled" jobs run at the times their crons name;
 "Triggered" jobs are enqueued with a delay by an application event. There are
-**21 scheduled** and **5 triggered** QStash routes under `/api/jobs/*`. One
-further automation — the **`pprd` DB sync** — runs as a **GitHub Actions cron**
-(not an HTTP route, so it is not listed here). Schedules and cadences are from
+**21 scheduled** and **5 triggered** QStash routes under `/api/jobs/*`, plus
+the **job dispatcher** that runs the scheduled ones. One further automation —
+the **`pprd` DB sync** — runs as a **GitHub Actions cron** (not an HTTP route,
+so it is not listed here). Schedules and cadences are from
 [`background-jobs.md`](https://github.com/royalglowsalonspa); times shown in IST.
+
+<Info>
+  The QStash Free plan allows 10 active schedules, fewer than the scheduled
+  jobs. One hourly QStash schedule therefore calls `POST /api/jobs/dispatch`,
+  which publishes every scheduled job due in that hour as a QStash message
+  delivered at the job's own cron minute. Each job route receives the same
+  signed, bodyless `POST` a schedule of its own would send. The two opt-in
+  invoice-portal jobs (`invoice-outbox`, `invoice-staff-roster`) keep their own
+  schedules and are not dispatched.
+</Info>
 
 <Tabs>
 <Tab title="Scheduled">
 
 | Route | Schedule / cadence | What it does |
 | --- | --- | --- |
+| `POST /api/jobs/dispatch` | Hourly, on the hour (`0 * * * *` UTC) | The one QStash schedule for the jobs below. Publishes each job due in the hour, timed to its cron minute and deduplicated per run, so a retried tick never sends a run twice within QStash's 10-minute deduplication window. Answers `500` with `Retry-After: 60` if any run was not published. Returns `{ success, window, runs, published, deduplicated, failed }`. |
 | `POST /api/jobs/appointment-reminders` | Every 15 min, 8:00 AM–10:00 PM IST | Notifies customers of `confirmed` bookings entering the 24h or 1h reminder window (push + email). One send per booking + window. |
 | `POST /api/jobs/membership-expiry` | Daily 12:30 AM IST (`0 19 * * *` UTC) | Push-notifies the owning customer of active memberships expiring in exactly 30, 7, or 1 days. |
 | `POST /api/jobs/birthday-emails` | Daily 9:30 AM IST (`0 4 * * *` UTC) | Sends a birthday offer (email + in-app) to customers whose DOB is today and who have marketing consent. |
@@ -180,6 +192,7 @@ ping is a **no-op** (the job still succeeds); the helper never throws.
 | `pending-booking-closeout` | `PENDING_CLOSEOUT` | Env var: BETTER_STACK_HEARTBEAT_PENDING_CLOSEOUT |
 | `customer-stats-reconcile` | `CUSTOMER_STATS` | Env var: BETTER_STACK_HEARTBEAT_CUSTOMER_STATS |
 | `settlement-close` | `SETTLEMENT_CLOSE` | Env var: BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE |
+| `dispatch` | `JOB_DISPATCHER` | Env var: BETTER_STACK_HEARTBEAT_JOB_DISPATCHER. Pinged only when every run of the hour was published. Every scheduled job depends on it, so alert on this monitor first. |
 
 <Info>
   `invoice-pdf` is the exception — it does **not** ping a heartbeat. Instead it

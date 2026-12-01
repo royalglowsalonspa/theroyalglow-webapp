@@ -87,6 +87,8 @@ export const ADMIN_ROUTE_POLICIES = {
   'jobs/birthday-emails': job,
   'jobs/customer-stats-reconcile': job,
   'jobs/daily-sales-report': job,
+  // The hourly QStash schedule that publishes the default jobs (dispatch.ts).
+  'jobs/dispatch': job,
   'jobs/gems-auto-expire': job,
   'jobs/gems-expiry-reminder': job,
   'jobs/invoice-pdf': job,
