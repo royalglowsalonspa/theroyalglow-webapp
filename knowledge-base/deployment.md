@@ -250,6 +250,26 @@ A rollback does not reverse a database migration. Schema compatibility must be c
 | Jobs | BetterStack heartbeats + QStash logs | Investigate missed or failed deliveries |
 | Database | Neon metrics and query logs | Watch connection, latency, and compute behavior |
 | CDN/runtime | CloudFront and Lambda metrics | Watch 4xx/5xx rates, duration, throttling, and cache behavior |
+| Alerts | CloudWatch alarms → SNS topic `rgss-production-alarms` | See below |
+
+### CloudWatch alarms
+
+`sst.config.ts` declares six alarms on the `production` stage only. Each notifies the SNS topic `rgss-production-alarms` both when it fires and when it recovers.
+
+| Alarm | Fires when |
+|---|---|
+| `rgss-web-server-errors`, `rgss-admin-server-errors` | The server Lambda has 3 or more errors (including timeouts) in 5 minutes |
+| `rgss-web-server-throttles`, `rgss-admin-server-throttles` | The server Lambda throttles any request in 5 minutes |
+| `rgss-web-isr-revalidation-backlog`, `rgss-admin-isr-revalidation-backlog` | The ISR revalidation queue's oldest message is 15 minutes old |
+
+Missing data counts as healthy, so quiet periods stay `OK`. To receive alerts, set the `ALARM_EMAIL` repository variable before a deploy and click the confirmation link AWS mails to it. To test the whole path, force one alarm and watch for the email:
+
+```bash
+aws cloudwatch set-alarm-state --region ap-southeast-1 \
+  --alarm-name rgss-web-server-errors --state-value ALARM --state-reason "Alert path test"
+```
+
+The next evaluation returns the alarm to `OK` on its own.
 
 ## Production Release Checklist
 
