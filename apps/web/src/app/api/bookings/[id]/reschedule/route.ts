@@ -43,6 +43,7 @@ import {
   assertBranchOpenOn,
   assertReschedulable,
   assertSlotBookable,
+  isBookingUnstarted,
   noShowCheckDelaySeconds,
 } from '@rgss/business'
 import {
@@ -94,7 +95,7 @@ export const POST = withErrorHandler(
     // A retry can arrive after the first move used the customer's last
     // reschedule. The already-selected slot needs no write or new side effects.
     if (
-      (existing.status === 'pending' || existing.status === 'confirmed') &&
+      isBookingUnstarted(existing.status) &&
       bookingDate === currentDate &&
       startTime === existing.startTime.slice(0, 5)
     ) {

@@ -323,6 +323,13 @@
       "when": 1795863502976,
       "tag": "0045_invoice_outbox_and_checkout_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1795950000000,
+      "tag": "0046_state_transition_guards",
+      "breakpoints": true
     }
   ]
 }

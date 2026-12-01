@@ -37,6 +37,7 @@
  *   (notifyBookingChange, best-effort).
  ************************************************************/
 
+import { isBookingTransitionAllowed } from '@rgss/business'
 import { cancelBooking, getBookingForAdmin } from '@rgss/db/queries'
 import { badRequest, conflict, ERROR_CODES, notFound } from '@rgss/errors'
 import { adminBookingCancelSchema } from '@rgss/types'
@@ -63,7 +64,7 @@ export const POST = withErrorHandler(
     if (!existing) {
       throw notFound('Booking not found.')
     }
-    if (existing.status !== 'pending' && existing.status !== 'confirmed') {
+    if (!isBookingTransitionAllowed(existing.status, 'cancelled')) {
       throw conflict(
         ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
         existing.status === 'in_progress'

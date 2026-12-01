@@ -43,6 +43,7 @@ import {
   appointmentStartsAt,
   assertBranchOpenOn,
   assertSlotBookable,
+  isBookingUnstarted,
   noShowCheckDelaySeconds,
   staffClosureHint,
 } from '@rgss/business'
@@ -80,7 +81,7 @@ export const POST = withErrorHandler(
     if (!existing) {
       throw notFound('Booking not found.')
     }
-    if (existing.status !== 'pending' && existing.status !== 'confirmed') {
+    if (!isBookingUnstarted(existing.status)) {
       throw conflict(
         ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
         existing.status === 'in_progress'

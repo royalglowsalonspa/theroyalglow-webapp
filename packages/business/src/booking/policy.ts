@@ -41,6 +41,7 @@ import { conflict, ERROR_CODES } from '@rgss/errors'
 import { type BookingRules, type BusinessHours, DAY_LABELS, type DayKey } from '@rgss/types'
 import { istToday } from '../jobs/time'
 import { checkReschedulable, SLOT_DURATION_MINUTES } from './reschedule'
+import { isBookingTransitionAllowed, isBookingUnstarted } from './status'
 
 /** A branch's booking settings at one revision. */
 export type BranchPolicy = {
@@ -253,7 +254,7 @@ export function assertBookingCap(params: {
 
 /** A customer can cancel a booking that hasn't started, ended or been refused. */
 export function isCustomerCancellable(status: string): boolean {
-  return status === 'pending' || status === 'confirmed'
+  return isBookingUnstarted(status) && isBookingTransitionAllowed(status, 'cancelled')
 }
 
 /** What cancelling now means under the branch's rules. */

@@ -43,6 +43,7 @@ import {
   assertRedeemable,
   calculateGemsEarned,
   formatINR,
+  isBookingTransitionAllowed,
   istToday,
 } from '@rgss/business'
 import {
@@ -66,8 +67,6 @@ import { invoiceTaxFor, serviceSacCodes } from '@/lib/api/invoice-tax'
 import { selectAutomaticInvoiceDelivery } from '@/lib/invoices/issue-event-transport'
 import { enqueueJob } from '@/lib/jobs/enqueue'
 import { publishBookingEvent } from '@/lib/realtime/publish'
-
-const COMPLETABLE_STATUSES = new Set(['confirmed', 'in_progress'])
 
 type AdminBooking = NonNullable<Awaited<ReturnType<typeof getBookingForAdmin>>>
 type CheckoutOfferRow = NonNullable<Awaited<ReturnType<typeof getOfferById>>>
@@ -137,7 +136,7 @@ async function completeSession(
   if (input.offerId || input.gemsRedeemedServiceId || input.redeemGems) {
     throw badRequest('A membership session takes no offer or gems.')
   }
-  if (existing.status !== 'in_progress') {
+  if (!isBookingTransitionAllowed(existing.status, 'completed', { membershipSession: true })) {
     throw conflict(
       ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
       existing.status === 'confirmed'
@@ -287,7 +286,7 @@ export const POST = withErrorHandler(
     if (!primaryPaymentMethod) {
       throw badRequest('Invalid request data', { paymentMethod: ['Choose how the customer paid.'] })
     }
-    if (!COMPLETABLE_STATUSES.has(existing.status)) {
+    if (!isBookingTransitionAllowed(existing.status, 'completed')) {
       throw conflict(
         ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
         `Only confirmed or in-progress bookings can be completed (current status: "${existing.status}").`,
