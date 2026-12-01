@@ -38,9 +38,10 @@ import { z } from 'zod'
 
 export const env = createEnv({
   server: {
-    // Database (same Neon branch as web — Req 12.2)
+    // Database (same Neon branch as web — Req 12.2). The pooled URL is the
+    // only connection the admin runtime uses: it runs no DDL and no
+    // session-scoped work. Migrations take the direct URL in GitHub Actions.
     DATABASE_URL: z.string().url(),
-    DATABASE_URL_UNPOOLED: z.string().url(),
     // Auth (Better Auth) — same BETTER_AUTH_SECRET value as web (Req 4.2)
     BETTER_AUTH_SECRET: z.string().min(32),
     BETTER_AUTH_URL: z.string().url(),
@@ -105,7 +106,6 @@ export const env = createEnv({
   },
   runtimeEnv: {
     DATABASE_URL: process.env.DATABASE_URL,
-    DATABASE_URL_UNPOOLED: process.env.DATABASE_URL_UNPOOLED,
     BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
     BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
     GOOGLE_OAUTH_CLIENT_ID: process.env.GOOGLE_OAUTH_CLIENT_ID,
