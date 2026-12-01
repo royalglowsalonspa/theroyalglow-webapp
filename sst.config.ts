@@ -119,23 +119,17 @@ export default $config({
         )
       }
     }
-    const deliveryPrefix = rehearsal ? 'REHEARSAL_' : isProd ? '' : undefined
-    const deliveryBranch =
-      deliveryPrefix === undefined
-        ? undefined
-        : process.env[`${deliveryPrefix}INVOICE_AUTOMATIC_EMAIL_BRANCH_ID`]?.trim()
-    const deliveryStart =
-      deliveryPrefix === undefined
-        ? undefined
-        : process.env[`${deliveryPrefix}INVOICE_AUTOMATIC_EMAIL_START_AT`]?.trim()
-    if (
-      (deliveryBranch || deliveryStart) &&
-      !(deliveryBranch && deliveryStart && invoiceEventsUrl && invoiceEventsSource)
-    ) {
-      throw new Error(
-        'Set both invoice automatic email cutover settings and the invoice publisher for this stage',
-      )
+    // Credit notes the invoice portal asks for (finance-platform SM-5). Opt-in:
+    // set INVOICE_COMMANDS_SOURCE to the portal's billing source and the
+    // InvoiceCommandsSecret SST secret to the secret the portal signs with.
+    const invoiceCommandsSource = rehearsal
+      ? undefined
+      : process.env.INVOICE_COMMANDS_SOURCE?.trim() || undefined
+    if (isProd && invoiceCommandsSource && invoiceCommandsSource !== 'production') {
+      throw new Error('Set INVOICE_COMMANDS_SOURCE to production, or leave it unset.')
     }
+    // Which branches the invoice portal emails is a per-branch setting in the
+    // admin portal (Users & Roles → Invoice portal), not deployment config.
 
     // ── DNS ────────────────────────────────────────────────────────────────
     // theroyalglow.in is hosted on Cloudflare (blakely/jarred.ns.cloudflare.com)
@@ -342,11 +336,10 @@ export default $config({
             INVOICE_EVENTS_ACCESS_CLIENT_SECRET: stageSecret('InvoiceEventsAccessClientSecret')
               .value,
           }),
-        ...(deliveryBranch &&
-          deliveryStart && {
-            INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: deliveryBranch,
-            INVOICE_AUTOMATIC_EMAIL_START_AT: deliveryStart,
-          }),
+        ...(invoiceCommandsSource && {
+          INVOICE_COMMANDS_SOURCE: invoiceCommandsSource,
+          INVOICE_COMMANDS_SECRET: stageSecret('InvoiceCommandsSecret').value,
+        }),
         // apps/admin/src/env.ts requires both; on Neon these are the pooled and
         // direct hosts respectively.
         DATABASE_URL_UNPOOLED: rehearsal

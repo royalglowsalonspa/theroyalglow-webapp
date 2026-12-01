@@ -5,6 +5,7 @@ import {
   invoiceRecoveryEventSchema,
 } from '@rgss/types'
 import { snapshotHash } from './contracts'
+import { dispatchInvoice, isAutomaticDeliveryEligible } from './delivery'
 import type { InvoiceEnv } from './env'
 import { signedBody } from './signed-body'
 
@@ -20,6 +21,7 @@ export async function ingest(
   request: Request,
   env: InvoiceEnv,
   recover = false,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<Response> {
   const raw = await signedBody(
     request,
@@ -135,14 +137,8 @@ export async function ingest(
     Number(recover),
   )
   const writes = [insert, projectHeader, projectLines]
-  if (
-    !recover &&
-    delivery &&
-    bookingId &&
-    invoice.invoiceType === 'service' &&
-    invoice.taxReviewStatus === 'reviewed' &&
-    invoice.customer.email
-  ) {
+  const emailNow = !recover && Boolean(delivery) && isAutomaticDeliveryEligible(parsed.data)
+  if (emailNow) {
     writes.push(
       env.DB.prepare(`
       INSERT INTO invoice_delivery (operation_id, invoice_id, due_at)
@@ -154,7 +150,14 @@ export async function ingest(
   }
   const [write] = await env.DB.batch(writes)
   if (!write) throw new Error('Invoice insert did not return a result')
-  if (write.meta.changes === 1) return new Response(null, { status: 201 })
+  if (write.meta.changes === 1) {
+    // Start the PDF and email now instead of waiting for the next sweep. The
+    // queued operation is durable, so the scheduled sweep retries a failure.
+    if (emailNow && ctx && env.INVOICE_DISPATCH_ON_INGEST !== 'false') {
+      ctx.waitUntil(dispatchInvoice(env, invoiceId).catch(() => undefined))
+    }
+    return new Response(null, { status: 201 })
+  }
 
   const replay = await env.DB.prepare(
     'SELECT 1 FROM issued_invoice WHERE id = ? AND event_id = ? AND snapshot_hash = ?',

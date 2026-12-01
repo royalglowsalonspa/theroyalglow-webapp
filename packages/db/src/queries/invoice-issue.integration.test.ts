@@ -211,6 +211,8 @@ describe.skipIf(!LIVE)('issuing invoices against a live database', () => {
   afterAll(async () => {
     const like = `${PREFIX}%`
     await db.batch([
+      // Issue records are kept outside a test fixture (0049).
+      db.execute(sql`select set_config('rgss.ledger_fixture', 'on', true)`),
       db.execute(
         sql`delete from invoice_item where invoice_id in (select id from invoice where branch_id like ${like})`,
       ),
@@ -606,10 +608,15 @@ describe.skipIf(!LIVE)('issuing invoices against a live database', () => {
     const withoutCreatedAt = (rows: typeof first) => rows.map(({ createdAt: _at, ...row }) => row)
     expect(withoutCreatedAt(await rowsOfB())).toEqual(withoutCreatedAt(first))
 
-    // An invoice that is no longer paid drops out of the month.
-    await db.execute(
-      sql`update invoice set payment_status = 'refunded' where id = ${`${PREFIX}_gst2`}`,
-    )
+    // An invoice that is not paid stays out of the month. A paid invoice never
+    // becomes unpaid (0049: refunds are credit notes), so only a fixture can
+    // build one.
+    await db.batch([
+      db.execute(sql`select set_config('rgss.ledger_fixture', 'on', true)`),
+      db.execute(
+        sql`update invoice set payment_status = 'refunded' where id = ${`${PREFIX}_gst2`}`,
+      ),
+    ])
     const after = await rowsOfB()
     expect(after.map((r) => [r.sacCode, r.invoiceCount])).toEqual([
       ['999721', 2],

@@ -1,5 +1,4 @@
 import { istToday } from '@rgss/business'
-import { developerEmail } from './auth'
 import type { InvoiceEnv } from './env'
 
 export interface CashCloseAmounts {
@@ -84,6 +83,31 @@ const replay = `EXISTS (
     AND payouts_paise = ?11 AND deposits_paise = ?12 AND counted_paise = ?13 AND note = ?14
 )`
 
+/**
+ * The refunds the portal paid out in cash on a branch's day (FD-5, D1 0037).
+ * A count names at least this under cash refunds; so does its approval.
+ */
+export async function readCashRefunds(
+  env: InvoiceEnv,
+  branch: string,
+  day: string,
+): Promise<{ count: number; totalPaise: number }> {
+  const row = await env.DB.prepare(`SELECT refund_count AS count, refunds_paise AS totalPaise
+    FROM invoice_cash_refund_day WHERE branch_id = ?1 AND day = ?2`)
+    .bind(branch, day)
+    .first<{ count: number; totalPaise: number }>()
+  return row ?? { count: 0, totalPaise: 0 }
+}
+
+/** The cash refunds a saved count names, or null when it isn't the branch's draft for the day. */
+export async function readDraftRefunds(env: InvoiceEnv, id: string, branch: string, day: string) {
+  const row = await env.DB.prepare(`SELECT refunds_paise AS refundsPaise
+    FROM invoice_cash_close_draft WHERE id = ?1 AND branch_id = ?2 AND day = ?3`)
+    .bind(id, branch, day)
+    .first<{ refundsPaise: number }>()
+  return row?.refundsPaise ?? null
+}
+
 export function cashCloseTotals(amounts: CashCloseAmounts, serviceCashPaise: number) {
   const {
     openingPaise,
@@ -120,7 +144,6 @@ export async function listCashCloseDrafts(
   branch: string,
   day: string,
 ): Promise<CashCloseDraft[]> {
-  if (email === developerEmail(env)) return []
   const { results } = await env.DB.prepare(`
     SELECT id, revision, branch_id AS branchId, day, observed_at AS observedAt,
       service_cash_paise AS serviceCashPaise, opening_paise AS openingPaise,
@@ -185,7 +208,6 @@ export async function saveCashCloseDraft(
   },
 ): Promise<SaveStatus> {
   const { id, email, branch, day, observedAt, serviceCashPaise, amounts } = input
-  if (email === developerEmail(env)) return 'forbidden'
   const totals = cashCloseTotals(amounts, serviceCashPaise)
   if (!totals) return 'invalid-amounts'
   const observed = Date.parse(observedAt)
@@ -247,7 +269,6 @@ export async function approveCashCloseDraft(
   input: { id: string; email: string; branch: string; day: string; note: string },
 ): Promise<ApprovalStatus> {
   const { id, email, branch, day } = input
-  if (email === developerEmail(env)) return 'forbidden'
   const note = input.note.trim()
   const values = [email, branch, day, env.BILLING_SOURCE, id, note]
   const candidate = `WITH candidate AS (

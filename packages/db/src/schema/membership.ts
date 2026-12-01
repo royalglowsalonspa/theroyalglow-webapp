@@ -114,6 +114,10 @@ export const spaMembership = pgTable(
     // holds. Both totals are kept by the hold triggers and checked at commit
     // (migration 0026); nothing else writes them.
     reservedMinutes: integer('reserved_minutes').notNull().default(0),
+    // Minutes given up for credit notes on the purchase invoice: the sum of
+    // its membership_surrender rows, kept by their trigger and checked at
+    // commit (migration 0054). Free minutes = total − used − reserved − this.
+    surrenderedMinutes: integer('surrendered_minutes').notNull().default(0),
     pricePaidPaise: integer('price_paid_paise').notNull(),
     startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }).notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
@@ -137,10 +141,11 @@ export const spaMembership = pgTable(
       sql`${table.totalHoursMinutes} > 0 AND ${table.usedHoursMinutes} >= 0 AND ${table.usedHoursMinutes} <= ${table.totalHoursMinutes}`,
     ),
     check('spa_membership_validity_check', sql`${table.expiresAt} > ${table.startsAt}`),
-    // Held and consumed minutes together never exceed the pool (MS-01).
+    // Held, consumed and surrendered minutes together never exceed the pool
+    // (MS-01, finance-platform FD-9).
     check(
       'spa_membership_reserved_check',
-      sql`${table.reservedMinutes} >= 0 AND ${table.usedHoursMinutes} + ${table.reservedMinutes} <= ${table.totalHoursMinutes}`,
+      sql`${table.reservedMinutes} >= 0 AND ${table.surrenderedMinutes} >= 0 AND ${table.usedHoursMinutes} + ${table.reservedMinutes} + ${table.surrenderedMinutes} <= ${table.totalHoursMinutes}`,
     ),
     uniqueIndex('spa_membership_active_customer_idx')
       .on(table.customerId)

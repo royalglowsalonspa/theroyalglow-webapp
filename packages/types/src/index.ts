@@ -35,6 +35,7 @@ export * from './catalogue-sync'
 export * from './checkout-payment'
 export * from './closure'
 export * from './contact'
+export * from './credit-note'
 export * from './customer'
 export * from './invoice'
 export * from './invoice-collections'
@@ -46,6 +47,7 @@ export {
   invoicePdfPayloadSchema,
   invoicePdfResultSchema,
 } from './invoice-pdf'
+export * from './invoice-portal-access'
 export * from './invoice-reconciliation'
 export * from './invoice-roster'
 export * from './invoice-settlement'

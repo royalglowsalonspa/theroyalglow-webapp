@@ -228,8 +228,11 @@ accepts the same comma-separated scope through its `jobs` input. QStash must be 
 to reach the configured admin origin. Definitions removed from the array are never
 automatically deleted by this script.
 
-The optional `invoice-staff-roster` job publishes current branch owner and manager
-assignments to the Cloudflare invoice portal every 15 minutes. It requires
+The optional `invoice-staff-roster` job publishes who may use the Cloudflare
+invoice portal: every branch with its name, Owner, Manager and chartered
+accountants, and the Developer at every branch. Admin is the only place this is
+managed (Users & Roles, including its Invoice portal panel). The job runs every
+15 minutes and right after an Owner, Manager or accountant change. It requires
 `INVOICE_ROSTER_URL` with the full HTTPS `/internal/v1/staff-roster` endpoint,
 `INVOICE_ROSTER_SOURCE` matching the Worker billing source,
 `INVOICE_ROSTER_SECRET`, and the path-scoped service token in
@@ -237,13 +240,29 @@ assignments to the Cloudflare invoice portal every 15 minutes. It requires
 The publisher does no work until the URL is set. Preview this opt-in schedule
 with `bun run register-schedules --dry --jobs invoice-staff-roster`; apply it
 with the same scope after staged delivery succeeds and QStash capacity is
-confirmed. [Invoice portal staging setup](../invoice/README.md#hosted-staging-setup).
+confirmed. [Invoice portal access](../invoice/README.md#branch-access-administration).
 
 The optional `invoice-outbox` job publishes newly issued invoice snapshots to the
-Worker every 15 minutes. It needs the `INVOICE_EVENTS_*` configuration and the
-reviewed Neon migrations. The publisher omits email delivery requests while the
-portal is in shadow mode. [Publisher setup](../invoice/README.md#publish-checkout-snapshots).
+Worker. Checkout, membership sales and session completion queue it at once; the
+15-minute schedule repairs a missed push. It needs the `INVOICE_EVENTS_*`
+configuration and the reviewed Neon migrations. An invoice carries an email
+request only when its branch handed its customer invoice emails to the portal
+(Users & Roles → Invoice portal, Developer only) by the invoice's tax point.
+[Publisher setup](../invoice/README.md#publish-checkout-snapshots).
 
+The invoice portal asks Admin for a credit note when its Owner or the Developer
+approves a refund: `POST /api/invoice-portal/credit-notes`. The route is outside
+the session middleware and accepts only a request signed with
+`INVOICE_COMMANDS_SECRET` (HMAC-SHA256 over `timestamp.body`, at least 32
+characters) that names `INVOICE_COMMANDS_SOURCE`, the Worker's `BILLING_SOURCE`
+(`production` in production). Neon issues the credit note in the branch's own
+series in one transaction with the customer's lifetime value; asking again for
+the same request returns the same document, and a refusal (for example, more
+than the invoice's lines have left) answers 409 with its reason. Until both
+values are set the route answers 503, and the portal keeps approved refunds
+waiting. Deployments read the GitHub variable `INVOICE_COMMANDS_SOURCE` and the
+SST stage secret `InvoiceCommandsSecret`.
+[Refunds and credit notes](../invoice/README.md#review-refund-requests).
 Job handlers preserve per-operation idempotency/deduplication for retries.
 Publishing and heartbeats are best-effort. Catalogue drift reconciliation reports
 differences between CMS and the public catalogue without repairing data; the

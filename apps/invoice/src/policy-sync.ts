@@ -1,10 +1,10 @@
 import { DurableObject } from 'cloudflare:workers'
 import { z } from 'zod'
-import { developerEmail, gmail } from './auth'
+import { accountEmail, developerEmail } from './auth'
 import type { InvoiceEnv } from './env'
 
 const rule = z.record(z.string(), z.unknown())
-const emailRule = z.object({ email: z.object({ email: gmail }).strict() }).strict()
+const emailRule = z.object({ email: z.object({ email: accountEmail }).strict() }).strict()
 const policyResponse = z.object({
   success: z.literal(true),
   result: z
@@ -48,7 +48,7 @@ async function reconcile(env: InvoiceEnv) {
     email: string
   }>()
   const desired = [
-    ...new Set([developer, ...rows.results.map(({ email }) => gmail.parse(email))]),
+    ...new Set([developer, ...rows.results.map(({ email }) => accountEmail.parse(email))]),
   ].sort()
   const url = `https://api.cloudflare.com/client/v4/accounts/${env.ACCESS_ACCOUNT_ID}/access/policies/${env.ACCESS_POLICY_ID}`
   const headers = {

@@ -2,6 +2,11 @@ import { istMonthBounds, istToday } from '@rgss/business'
 import { invoiceCoverageIdentityText } from '@rgss/types'
 import { z } from 'zod'
 import { snapshotHash } from './contracts'
+import {
+  type CreditNoteLineRow,
+  creditNoteLinesStatement,
+  renderCreditNoteRegister,
+} from './credit-note-register'
 import type { InvoiceEnv } from './env'
 import { type GstRow, gstSummaryStatement, summarizeGstRows } from './gst-summary'
 import { readGstinDraftTotals } from './gstin-close-summary'
@@ -38,6 +43,7 @@ export const closeDownload = z.enum([
   'package.json',
   'invoice-register.csv',
   'line-tax-register.csv',
+  'credit-note-register.csv',
 ])
 export const closeReviewForm = z.strictObject({
   id: z.uuidv4().transform((id) => id.toLowerCase()),
@@ -52,8 +58,7 @@ export const closeReviewForm = z.strictObject({
 export type CloseReviewInput = z.infer<typeof closeReviewForm>
 type CloseDownload = z.infer<typeof closeDownload>
 const frozenFile = z.object({ content: z.string(), sha256: z.hash('sha256') })
-const identity = z.object({
-  schemaVersion: z.literal(1),
+const draftFields = {
   status: z.literal('draft'),
   id: z.uuidv4(),
   branch: z.string(),
@@ -61,11 +66,49 @@ const identity = z.object({
   source: z.string(),
   capturedAt: z.int().positive(),
   breakdown: z.unknown().optional(),
-  files: z.object({ 'invoice-register.csv': frozenFile, 'line-tax-register.csv': frozenFile }),
-})
+}
+const registers = { 'invoice-register.csv': frozenFile, 'line-tax-register.csv': frozenFile }
+// Version 2 also freezes the month's credit notes and counts what it holds,
+// which a month close checks (D1 0035). Version 1 drafts stay readable.
+const identity = z.discriminatedUnion('schemaVersion', [
+  z.object({ schemaVersion: z.literal(1), ...draftFields, files: z.object(registers) }),
+  z.object({
+    schemaVersion: z.literal(2),
+    ...draftFields,
+    sourceWatermark: z.object({
+      invoiceCount: z.int().nonnegative(),
+      creditNoteCount: z.int().nonnegative(),
+    }),
+    files: z.object({ ...registers, 'credit-note-register.csv': frozenFile }),
+  }),
+])
+type ClosePackage = z.infer<typeof identity>
+
+/** A frozen file of the draft; version 1 drafts have no credit-note register. */
+function frozen(pkg: ClosePackage, file: Exclude<CloseDownload, 'package.json'>) {
+  if (file === 'credit-note-register.csv') {
+    return pkg.schemaVersion === 2 ? pkg.files[file] : null
+  }
+  return pkg.files[file]
+}
 
 function packageUnavailable() {
   return new Response('The saved draft could not be verified. Contact the owner.', { status: 503 })
+}
+
+/** Whether the branch's month is closed (SM-8, D1 0035). */
+async function isMonthClosed(env: InvoiceEnv, branch: string, month: string) {
+  const row = await env.DB.prepare(`SELECT 1 AS closed FROM invoice_month_close_state
+    WHERE branch_id = ?1 AND month = ?2 AND state = 'closed'`)
+    .bind(branch, month)
+    .first()
+  return row !== null
+}
+
+function monthClosed() {
+  return new Response('The month is closed. Reopen it to save a draft or record feedback.', {
+    status: 409,
+  })
 }
 
 async function readEvidence(
@@ -84,13 +127,30 @@ async function readEvidence(
       .bind(email, branch),
     invoiceRegisterStatement(db, email, month, branch),
     lineTaxRegisterStatement(db, email, month, branch),
+    creditNoteLinesStatement(db, email, month, branch),
+    // Counted as the month close counts (D1 0035), in the same read.
+    db
+      .prepare(`SELECT
+        (SELECT COUNT(*) FROM issued_invoice WHERE branch_id = ?1
+          AND strftime('%Y-%m', issued_at, '+330 minutes') = ?2) AS invoices,
+        (SELECT COUNT(*) FROM issued_credit_note WHERE branch_id = ?1
+          AND strftime('%Y-%m', issued_at, '+330 minutes') = ?2) AS creditNotes`)
+      .bind(branch, month),
   ]
   if (mode === 'save') statements.push(gstSummaryStatement(db, email, month, branch))
-  const [grant, headers, lines, tax] = await db.batch<
-    RegisterRow | LineTaxRow | GstRow | { allowed: number }
+  const [grant, headers, lines, credits, counted, tax] = await db.batch<
+    | RegisterRow
+    | LineTaxRow
+    | CreditNoteLineRow
+    | GstRow
+    | { allowed: number }
+    | { invoices: number; creditNotes: number }
   >(statements)
   if (!grant?.results.length) return new Response(null, { status: mode === 'save' ? 403 : 404 })
-  if (!headers || !lines) return packageUnavailable()
+  const counts = counted?.results[0]
+  if (!headers || !lines || !credits || !counts || !('creditNotes' in counts)) {
+    return packageUnavailable()
+  }
   const capturedAt = Date.now()
   const register = renderInvoiceRegister(
     headers.results.filter((row) => 'facts_status' in row),
@@ -104,27 +164,35 @@ async function readEvidence(
   if (lineTax instanceof Response) return lineTax
   const gst = tax && summarizeGstRows(tax.results.filter((row) => 'headerReceivedAt' in row))
   if (gst instanceof Response) return gst
+  const creditNotes = renderCreditNoteRegister(
+    credits.results.filter((row) => 'creditNoteId' in row),
+  )
+  if (creditNotes instanceof Response) return creditNotes
   if (
     register.invoiceCount !== lineTax.invoiceCount ||
-    (gst && register.invoiceCount !== gst.invoiceCount)
+    (gst && register.invoiceCount !== gst.invoiceCount) ||
+    register.invoiceCount !== counts.invoices ||
+    creditNotes.summary.creditNoteCount !== counts.creditNotes
   ) {
     return packageUnavailable()
   }
-  return { register, lineTax, gst, capturedAt }
+  return { register, lineTax, gst, creditNotes, capturedAt }
 }
 
 async function capture(env: InvoiceEnv, email: string, branch: string, month: string, id: string) {
   const evidence = await readEvidence(env, email, branch, month, 'save')
   if (evidence instanceof Response) return evidence
-  const { register, lineTax, gst, capturedAt } = evidence
+  const { register, lineTax, gst, creditNotes, capturedAt } = evidence
   if (!gst) return packageUnavailable()
   const [start, end] = istMonthBounds(month)
-  const [invoiceHash, lineHash] = await Promise.all([
+  const [invoiceHash, lineHash, creditHash] = await Promise.all([
     snapshotHash(register.file),
     snapshotHash(lineTax.file),
+    snapshotHash(creditNotes.file),
   ])
+  const credited = creditNotes.summary
   return JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: 2,
     status: 'draft',
     id,
     branch,
@@ -139,6 +207,8 @@ async function capture(env: InvoiceEnv, email: string, branch: string, month: st
     sourceWatermark: {
       invoiceCount: register.invoiceCount,
       lineCount: lineTax.lineCount,
+      creditNoteCount: credited.creditNoteCount,
+      creditNoteLineCount: creditNotes.lineCount,
       latestReceivedAt: gst.latestReceivedAt,
     },
     breakdown: {
@@ -146,14 +216,19 @@ async function capture(env: InvoiceEnv, email: string, branch: string, month: st
       missingInvoiceFacts: register.missingFacts,
       incompleteLineCount: lineTax.incompleteLineCount,
       gst,
+      // Declared in the month they were issued (CGST Act s.34(2)); net GST is
+      // the reviewed invoices' GST less the reviewed credit notes'.
+      creditNotes: credited,
+      netReviewedGstPaise: gst.reviewed.gstPaise - credited.reviewed.gstPaise,
     },
     coverage: {
       invoices: 'Portal issuance records for this branch. Reconcile source coverage before filing.',
+      creditNotes: 'Credit notes Admin issued for this branch, by the month they were issued.',
       gstDetails:
         'The summary caps the group and exception previews. The CSVs contain the full included rows.',
       pending: [
         'GSTIN-wide coverage and invoice-number gap reconciliation',
-        'Collections, refunds, credit notes, and adjustments',
+        'Collections, refund payouts, and adjustments',
         'Supplier and settlement evidence',
         'Filing approval and payment evidence',
       ],
@@ -161,6 +236,7 @@ async function capture(env: InvoiceEnv, email: string, branch: string, month: st
     files: {
       'invoice-register.csv': { sha256: invoiceHash, content: register.file },
       'line-tax-register.csv': { sha256: lineHash, content: lineTax.file },
+      'credit-note-register.csv': { sha256: creditHash, content: creditNotes.file },
     },
   })
 }
@@ -204,6 +280,8 @@ export async function saveMonthlyClose(
       return new Response(null, { status: 409 })
     return (await readIndexedPackage(env, existing)) ? saved() : packageUnavailable()
   }
+  // Checked before the package is written; D1 0035 refuses the draft anyway.
+  if (await isMonthClosed(env, branch, month)) return monthClosed()
 
   const objectKey = `finance-evidence/monthly-close/${id}.json`
   let object = await env.FILES.get(objectKey)
@@ -243,6 +321,8 @@ export async function saveMonthlyClose(
     objectKey,
     sha256,
     bytes: object.size,
+    invoiceCount: pkg.schemaVersion === 2 ? pkg.sourceWatermark.invoiceCount : null,
+    creditNoteCount: pkg.schemaVersion === 2 ? pkg.sourceWatermark.creditNoteCount : null,
   })
   if (draft) return saved()
   const stillOwner = (await monthlyCloseBranchRole(env, email, branch)) === 'owner'
@@ -284,6 +364,7 @@ export async function addMonthlyCloseReview(
   const { draft } = archive
   if (input.sha256 !== draft.sha256)
     return new Response('Open this draft again before submitting.', { status: 409 })
+  if (await isMonthClosed(env, branch, draft.month)) return monthClosed()
   const review = await recordMonthlyCloseReview(env, draft, {
     id: input.id,
     actor: email,
@@ -372,6 +453,7 @@ export async function compareMonthlyClose(
       status: 422,
     })
   }
+  const savedCredits = frozen(pkg, 'credit-note-register.csv')
   return renderMonthlyCloseComparison(
     draft,
     evidence.capturedAt,
@@ -379,6 +461,11 @@ export async function compareMonthlyClose(
     page,
     billingCheck,
     numbering,
+    {
+      saved: pkg.schemaVersion === 2 ? pkg.sourceWatermark.creditNoteCount : null,
+      current: evidence.creditNotes.summary.creditNoteCount,
+      same: savedCredits?.content === evidence.creditNotes.file,
+    },
   )
 }
 
@@ -392,16 +479,17 @@ export async function downloadMonthlyClose(
   const archive = await loadDraftPackage(env, email, branch, id)
   if (archive instanceof Response) return archive
   const { draft, bytes, pkg } = archive
+  const csv = file === 'package.json' ? null : frozen(pkg, file)
+  if (file !== 'package.json' && !csv) return new Response(null, { status: 404 })
   if (!(await auditMonthlyCloseDownload(env, email, draft, file))) {
     return new Response(null, { status: 404 })
   }
-  const json = file === 'package.json'
-  return new Response(json ? bytes : pkg.files[file].content, {
+  return new Response(csv ? csv.content : bytes, {
     headers: {
       'cache-control': 'private, no-store',
-      'content-type': json ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
+      'content-type': csv ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
       'content-disposition': `attachment; filename="close-${branch}-${draft.month}-v${draft.version}-${file}"`,
-      'x-invoice-close-sha256': json ? draft.sha256 : pkg.files[file].sha256,
+      'x-invoice-close-sha256': csv ? csv.sha256 : draft.sha256,
     },
   })
 }

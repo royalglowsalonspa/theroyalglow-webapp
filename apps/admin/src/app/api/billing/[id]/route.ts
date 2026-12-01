@@ -25,6 +25,7 @@
 import {
   getInvoiceById,
   getMembershipCorrectionTarget,
+  listInvoiceCreditNotes,
   listMembershipCorrections,
 } from '@rgss/db/queries'
 import { notFound } from '@rgss/errors'
@@ -44,7 +45,9 @@ export const GET = withErrorHandler(
     }
 
     if (invoice.invoiceType !== 'membership_session') {
-      return apiSuccess({ invoice })
+      // Refunds are credit notes the invoice portal asks for (finance-platform SM-3).
+      const creditNotes = await listInvoiceCreditNotes(id, ctx.branch.id)
+      return apiSuccess({ invoice, creditNotes })
     }
 
     const [corrections, target] = await Promise.all([
@@ -54,6 +57,6 @@ export const GET = withErrorHandler(
     const correctionTarget = target
       ? { ...target, originalInvoiceId: id, branchId: ctx.branch.id, branchName: ctx.branch.name }
       : null
-    return apiSuccess({ invoice, corrections, correctionTarget })
+    return apiSuccess({ invoice, corrections, correctionTarget, creditNotes: [] })
   },
 )

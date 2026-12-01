@@ -1,5 +1,4 @@
 import { istToday } from '@rgss/business'
-import { developerEmail } from './auth'
 import { cashCloseDraftIsCurrent } from './cash-close-store'
 import type { InvoiceEnv } from './env'
 
@@ -12,6 +11,9 @@ export interface CashDepositEvidence {
   amountPaise: number
   recordedBy: string
   recordedAt: string
+  /** The bank statement line it is matched to (SM-11); a matched deposit can't be voided. */
+  statementAccount: string | null
+  statementReference: string | null
 }
 
 export interface VoidedCashDepositEvidence extends CashDepositEvidence {
@@ -57,15 +59,17 @@ export async function readCashDepositEvidence(
   day: string,
 ): Promise<DepositHistory> {
   const history: DepositHistory = { active: null, voided: [] }
-  if (email === developerEmail(env)) return history
   const { results } = await env.DB.prepare(`
     SELECT evidence.id, evidence.draft_id AS draftId, draft.revision AS draftRevision,
       evidence.credited_on AS creditedOn, evidence.reference, evidence.amount_paise AS amountPaise,
       evidence.recorded_by AS recordedBy, evidence.recorded_at AS recordedAt,
-      evidence.voided_at AS voidedAt, evidence.voided_by AS voidedBy, evidence.void_reason AS voidReason
+      evidence.voided_at AS voidedAt, evidence.voided_by AS voidedBy, evidence.void_reason AS voidReason,
+      m.account AS statementAccount, m.reference AS statementReference
     FROM invoice_cash_deposit_evidence AS evidence
     JOIN invoice_cash_close_draft AS draft ON draft.id = evidence.draft_id
       AND draft.source = evidence.source AND draft.branch_id = evidence.branch_id AND draft.day = evidence.day
+    LEFT JOIN invoice_statement_match AS m ON m.target_kind = 'cash_deposit'
+      AND m.target_id = CAST(evidence.id AS TEXT) AND m.unmatched_at IS NULL
     WHERE ${forDay} AND EXISTS (${branchGrant} AND role IN ('owner', 'manager', 'accountant'))
     ORDER BY evidence.voided_at IS NOT NULL, evidence.voided_at DESC, evidence.id DESC LIMIT 11
   `)
@@ -101,7 +105,6 @@ export async function recordCashDepositEvidence(
   },
 ): Promise<RecordStatus> {
   const { email, branch, day, draftId, creditedOn, amountPaise, requestId } = input
-  if (email === developerEmail(env)) return 'forbidden'
   const reference = input.reference.trim().toUpperCase()
   const now = new Date()
   const values = [
@@ -165,7 +168,6 @@ export async function voidCashDepositEvidence(
   input: { email: string; branch: string; day: string; id: number; reason: string },
 ): Promise<VoidStatus> {
   const { email, branch, day, id } = input
-  if (email === developerEmail(env)) return 'forbidden'
   const values = [email, branch, day, env.BILLING_SOURCE, id, input.reason.trim()]
   const evidenceScope = `${forDay} AND evidence.id = ?5`
   const [updated, decision] = await env.DB.batch<{ status: VoidStatus }>([

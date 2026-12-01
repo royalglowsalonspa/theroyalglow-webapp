@@ -50,6 +50,22 @@ describe('formatDailyReport', () => {
     expect(text).toContain('Issuer not recorded · ₹200.00')
     expect(text).toContain('Total collected:      ₹1,500.00')
   })
+
+  it('shows the day’s credit notes and the net only when there were any', () => {
+    const data: DailyReportData = {
+      date: DATE,
+      ...figures(150_000),
+      creditNotes: { count: 2, totalPaise: 40_000 },
+    }
+    const text = formatDailyReport(data, 'Rayasandra')
+    expect(text).toContain(
+      'Total collected:      ₹1,500.00\n   Credit notes (2):     -₹400.00\n   Net of credit notes:  ₹1,100.00',
+    )
+    const none = formatDailyReport({ ...data, creditNotes: { count: 0, totalPaise: 0 } })
+    expect(none).not.toContain('Credit notes')
+    const more = formatDailyReport({ ...data, creditNotes: { count: 1, totalPaise: 200_000 } })
+    expect(more).toContain('Net of credit notes:  -₹500.00')
+  })
 })
 
 describe('formatWeeklyReport', () => {
@@ -110,6 +126,18 @@ describe('formatDailySummary', () => {
 
   it('says so when no branch is reported', () => {
     expect(formatDailySummary(DATE, [])).toContain('(no branches to report)')
+  })
+
+  it('adds up credit notes across branches', () => {
+    const rayasandra = { ...figures(100_000, 2), creditNotes: { count: 1, totalPaise: 10_000 } }
+    const marathahalli = { ...figures(50_000, 1), creditNotes: { count: 2, totalPaise: 5_000 } }
+    const text = formatDailySummary(DATE, [
+      { branchName: 'Rayasandra', figures: rayasandra },
+      { branchName: 'Marathahalli', figures: marathahalli },
+    ])
+    expect(text).toContain(
+      'All branches\n   Total collected:      ₹1,500.00\n   Credit notes (3):     -₹150.00\n   Net of credit notes:  ₹1,350.00',
+    )
   })
 })
 

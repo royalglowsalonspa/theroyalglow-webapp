@@ -1,13 +1,19 @@
+import { invoicePortalEmail } from '@rgss/types'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
-import { z } from 'zod'
 import type { InvoiceEnv } from './env'
 
 let signingKeys: { issuer: string; keys: ReturnType<typeof createRemoteJWKSet> } | undefined
 
-export const gmail = z.string().trim().toLowerCase().max(254).pipe(z.email().endsWith('@gmail.com'))
+/** A Google sign-in address, trimmed and lower-case. Any Google account is accepted. */
+export const accountEmail = invoicePortalEmail
 
+/**
+ * The address always kept on the Cloudflare Access allowlist so the Developer
+ * can sign in before the first staff roster arrives. Access to invoices comes
+ * from the roster alone.
+ */
 export function developerEmail(env: InvoiceEnv) {
-  const parsed = gmail.safeParse(env.ACCESS_DEVELOPER_EMAIL)
+  const parsed = accountEmail.safeParse(env.ACCESS_DEVELOPER_EMAIL)
   return parsed.success ? parsed.data : null
 }
 
@@ -26,7 +32,7 @@ export async function accessEmail(request: Request, env: InvoiceEnv): Promise<st
       algorithms: ['RS256'],
       requiredClaims: ['sub', 'exp', 'iat', 'email'],
     })
-    const email = gmail.safeParse(payload.email)
+    const email = accountEmail.safeParse(payload.email)
     return email.success ? email.data : null
   } catch {
     return null

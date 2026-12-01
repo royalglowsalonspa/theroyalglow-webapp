@@ -14,10 +14,15 @@ import {
   type StatementEntry,
 } from './statement-csv'
 import {
+  type MatchKind,
+  type MatchTarget,
+  matchStatementLine,
   readStatementHistory,
   readStatementImport,
+  type StatementLine,
   saveStatementImport,
   statementDigest,
+  unmatchStatementLine,
 } from './statement-store'
 
 const importPath = '/portal/statements'
@@ -57,30 +62,95 @@ function page(body: ReturnType<typeof html>, branch?: string) {
     </nav><h1>Bank and provider statements</h1>${body}</main></body></html>`
 }
 
+const kindLabels: Record<MatchKind, string> = {
+  cash_deposit: 'Cash deposit',
+  supplier_payment: 'Supplier payment',
+  refund_payout: 'Refund payout',
+}
+
+const shortDate = (day: string) => formatDateIN(new Date(`${day}T00:00:00Z`))
+
+function targetText(target: MatchTarget, branch: string) {
+  return html`${kindLabels[target.kind]} · ${target.label} · <time datetime="${target.datedOn}">${shortDate(target.datedOn)}</time>${
+    target.cashDay
+      ? html` · <a href="/portal/cash-close?${new URLSearchParams({ branch, day: target.cashDay })}">cash close</a>`
+      : ''
+  }`
+}
+
+/** A saved line's match, or its candidates with match forms (Owner and Manager only). */
+function matchCell(line: StatementLine, branch: string, importId: string, canEdit: boolean) {
+  const hidden = html`<input type="hidden" name="branch" value="${branch}">
+    <input type="hidden" name="import" value="${importId}">`
+  if (line.match) {
+    return html`<p><strong>Matched</strong>: ${targetText(line.match, branch)}</p>
+      <p class="dashboard-note">By <span class="email-address">${line.match.matchedBy}</span> · ${timestamp.format(line.match.matchedAt)} IST</p>
+      ${
+        canEdit
+          ? html`<form action="${importPath}/unmatch" method="post" class="close-review-form">${hidden}
+            <input type="hidden" name="match" value="${line.match.matchId}">
+            <label>Reason to unmatch <input name="reason" maxlength="500" required></label>
+            <button type="submit">Unmatch</button></form>`
+          : ''
+      }`
+  }
+  if (!line.candidates.length) return html`<p>Unmatched · no record of this branch fits</p>`
+  return html`<p>Unmatched</p><ul>${line.candidates.map(
+    (candidate) =>
+      html`<li>${candidate.exact ? html`<strong>Suggested</strong>: ` : ''}${targetText(candidate, branch)}${
+        canEdit
+          ? html`<form action="${importPath}/match" method="post">${hidden}
+          <input type="hidden" name="id" value="${crypto.randomUUID()}">
+          <input type="hidden" name="account" value="${line.account}">
+          <input type="hidden" name="reference" value="${line.reference}">
+          <input type="hidden" name="kind" value="${candidate.kind}">
+          <input type="hidden" name="target" value="${candidate.id}">
+          <button type="submit">Match</button></form>`
+          : ''
+      }</li>`,
+  )}</ul>`
+}
+
 function statementRows(
-  rows: (StatementEntry & { cashCloseDay?: string | null })[],
+  rows: readonly (StatementEntry | StatementLine)[],
   branch: string,
-  saved: boolean,
+  saved?: { importId: string; canEdit: boolean },
 ) {
   return html`<div class="gst-review-table"><table><thead><tr>
     <th scope="col">Posted on</th><th scope="col">Reference</th><th scope="col">Direction</th>
-    ${saved ? html`<th scope="col">Cash close</th>` : ''}<th scope="col">Amount</th>
+    ${saved ? html`<th scope="col">Match</th>` : ''}<th scope="col">Amount</th>
     </tr></thead><tbody>${rows.map(
       (row) => html`<tr>
-        <td><time datetime="${row.postedOn}">${formatDateIN(new Date(`${row.postedOn}T00:00:00Z`))}</time></td>
+        <td><time datetime="${row.postedOn}">${shortDate(row.postedOn)}</time></td>
         <td>${row.reference}</td><td>${row.direction === 'credit' ? 'Credit' : 'Debit'}</td>
-        ${
-          saved
-            ? html`<td>${
-                row.cashCloseDay
-                  ? html`<a href="/portal/cash-close?${new URLSearchParams({ branch, day: row.cashCloseDay })}">Possible cash-close match</a>`
-                  : '—'
-              }</td>`
-            : ''
-        }
+        ${saved && 'candidates' in row ? html`<td>${matchCell(row, branch, saved.importId, saved.canEdit)}</td>` : ''}
         <td>${formatINR(row.amountPaise)}</td>
       </tr>`,
     )}</tbody></table></div>`
+}
+
+const matchForm = z.strictObject({
+  branch: invoiceId,
+  import: z.uuidv4(),
+  id: z.uuidv4(),
+  account: z.string().regex(/^[A-Z][A-Z0-9_-]{0,39}$/),
+  reference: z.string().min(4).max(80),
+  kind: z.enum(['cash_deposit', 'supplier_payment', 'refund_payout']),
+  target: z.string().min(1).max(64),
+})
+const unmatchForm = z.strictObject({
+  branch: invoiceId,
+  import: z.uuidv4(),
+  match: z.uuidv4(),
+  reason: z.string().trim().min(1).max(500),
+})
+
+function sameOriginForm(c: Context<PortalEnv>) {
+  if (c.req.header('origin') !== new URL(c.req.url).origin)
+    return c.text('Same-origin form required.', 403)
+  if (c.req.header('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded')
+    return c.text('Expected a statement match form.', 415)
+  return null
 }
 
 export const statementRoutes = new Hono<PortalEnv>()
@@ -135,7 +205,11 @@ statementRoutes.get('/', async (c) => {
       branch && result
         ? html`<h2>Imported transactions for ${result.receipt.account}</h2>
           <p class="dashboard-note">${result.receipt.rowCount} transactions · Imported by <span class="email-address">${result.receipt.importedBy}</span> · <time datetime="${new Date(result.receipt.importedAt).toISOString()}">${timestamp.format(result.receipt.importedAt)} IST</time></p>
-          ${statementRows(result.entries, branch, true)}`
+          <p class="dashboard-note">Match each line to the deposit, supplier payment or bank refund it records: same branch, direction and amount, dated on or before the line. A matched record can't be voided until the line is unmatched.</p>
+          ${statementRows(result.entries, branch, {
+            importId: result.receipt.id,
+            canEdit: grant?.role === 'owner' || grant?.role === 'manager',
+          })}`
         : ''
     }
     ${
@@ -162,6 +236,52 @@ statementRoutes.use(
 
 statementRoutes.post('/preview', (c) => handleUpload(c, false))
 statementRoutes.post('/import', (c) => handleUpload(c, true))
+
+statementRoutes.post(
+  '/match',
+  bodyLimit({ maxSize: 2048, onError: (c) => c.text('Statement match form is too large.', 413) }),
+  async (c) => {
+    const refused = sameOriginForm(c)
+    if (refused) return refused
+    const form = matchForm.safeParse(await c.req.parseBody())
+    if (!form.success) return c.text('Choose a statement line and a record to match.', 400)
+    const { branch, import: importId, id, account, reference, kind, target } = form.data
+    const email = c.get('email')
+    if (!(await monthlyCloseBranchRole(c.env, email, branch))) return c.notFound()
+    const result = await matchStatementLine(c.env, {
+      id,
+      email,
+      branch,
+      account,
+      reference,
+      kind,
+      targetId: target,
+    })
+    if (result === 'forbidden') return c.text('Only a branch Owner or Manager can match.', 403)
+    if (result === 'taken') {
+      return c.text('The line or the record is already matched. Open the statement again.', 409)
+    }
+    return c.redirect(statementUrl(branch, { import: importId }), 303)
+  },
+)
+
+statementRoutes.post(
+  '/unmatch',
+  bodyLimit({ maxSize: 2048, onError: (c) => c.text('Statement match form is too large.', 413) }),
+  async (c) => {
+    const refused = sameOriginForm(c)
+    if (refused) return refused
+    const form = unmatchForm.safeParse(await c.req.parseBody())
+    if (!form.success) return c.text('Enter a reason of up to 500 characters to unmatch.', 400)
+    const { branch, import: importId, match, reason } = form.data
+    const email = c.get('email')
+    if (!(await monthlyCloseBranchRole(c.env, email, branch))) return c.notFound()
+    const result = await unmatchStatementLine(c.env, { email, branch, matchId: match, reason })
+    if (result === 'forbidden') return c.text('Only a branch Owner or Manager can unmatch.', 403)
+    if (result === 'missing') return c.text('This match has already ended.', 409)
+    return c.redirect(statementUrl(branch, { import: importId }), 303)
+  },
+)
 
 async function handleUpload(c: Context<PortalEnv>, shouldSave: boolean) {
   if (c.req.header('origin') !== new URL(c.req.url).origin)
@@ -214,7 +334,7 @@ async function handleUpload(c: Context<PortalEnv>, shouldSave: boolean) {
       page(
         html`<h2>Preview ${parsed.rows.length} transactions for ${account}</h2>
       <p class="dashboard-note">Review the dates, directions and amounts before saving to ${branch}.</p>
-      ${statementRows(parsed.rows, branch, false)}
+      ${statementRows(parsed.rows, branch)}
       <form action="${importPath}/import" method="post">
         <input type="hidden" name="branch" value="${branch}">
         <input type="hidden" name="account" value="${account}">

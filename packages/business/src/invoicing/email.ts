@@ -122,6 +122,81 @@ function totalRow(
   </tr>`
 }
 
+export interface CreditNoteEmailData {
+  customerName: string
+  creditNoteNumber: string
+  issuedAt: Date
+  invoiceNumber: string
+  invoiceIssuedAt: Date
+  /** Why the credit note is due, as the customer reads it. */
+  reasonLabel: string
+  items: InvoiceEmailItem[]
+  taxableValuePaise: number
+  cgstPaise: number
+  sgstPaise: number
+  amountPaise: number
+  issuerName: string
+  issuerGstin?: string | null
+  issuerAddressLines?: readonly string[]
+  /** Provisional rates: says it is a test credit note. */
+  provisional?: boolean
+}
+
+/**
+ * The credit-note email (finance-platform design SM-3): what was credited
+ * against which invoice, with the GST reversed. The PDF goes as an attachment.
+ */
+export function buildCreditNoteEmailHtml(data: CreditNoteEmailData): {
+  subject: string
+  html: string
+} {
+  const subject = `Your Royal Glow credit note ${data.creditNoteNumber}`
+  const issuer = `${esc(data.issuerName)}${data.issuerGstin ? ` · GSTIN ${esc(data.issuerGstin)}` : ''}`
+  const footerText = data.provisional
+    ? `${issuer}. This is a test credit note: its tax rates are provisional and have not been reviewed.`
+    : `Issued by ${issuer} under section 34 of the CGST Act.`
+  const issuerAddress = (data.issuerAddressLines ?? []).map((line) => `<br>${esc(line)}`).join('')
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#faf7f2;font-family:Helvetica,Arial,sans-serif">
+  <div style="max-width:560px;margin:0 auto;padding:24px">
+    <div style="background:#ffffff;border:1px solid ${LINE};border-radius:12px;padding:28px">
+      <h1 style="margin:0 0 4px;color:${COCOA};font-size:22px">Royal Glow Salon &amp; Spa</h1>
+      <p style="margin:0;color:${MUTED};font-size:13px">Dear ${esc(data.customerName)}, we have issued a credit note for your visit.</p>
+
+      <div style="margin:20px 0;padding:12px 16px;background:#faf7f2;border-radius:8px">
+        <p style="margin:2px 0;color:${COCOA};font-size:14px;font-weight:700">Credit note ${esc(data.creditNoteNumber)}</p>
+        <p style="margin:2px 0;color:${MUTED};font-size:12px">Issued ${esc(formatDateIN(data.issuedAt))} · Against invoice ${esc(data.invoiceNumber)} of ${esc(formatDateIN(data.invoiceIssuedAt))}</p>
+        <p style="margin:2px 0;color:${MUTED};font-size:12px">${esc(data.reasonLabel)}</p>
+      </div>
+
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
+        <thead><tr>
+          <th style="text-align:left;padding:0 0 6px;color:${MUTED};font-size:11px;text-transform:uppercase;letter-spacing:.5px">Credited</th>
+          <th style="text-align:right;padding:0 0 6px;color:${MUTED};font-size:11px;text-transform:uppercase;letter-spacing:.5px">Amount</th>
+        </tr></thead>
+        <tbody>${data.items.map(itemRow).join('')}</tbody>
+      </table>
+
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:14px">
+        ${totalRow('Taxable value', formatINR(data.taxableValuePaise), { muted: true })}
+        ${totalRow('CGST', formatINR(data.cgstPaise), { muted: true })}
+        ${totalRow('SGST', formatINR(data.sgstPaise), { muted: true })}
+        ${totalRow('Total credited', formatINR(data.amountPaise), { bold: true })}
+      </table>
+
+      <p style="margin:16px 0 0;color:${COCOA};font-size:13px;line-height:1.5">The amount is refunded to you separately; your branch will confirm how and when.</p>
+
+      <p style="margin:24px 0 0;color:${MUTED};font-size:12px;line-height:1.5">
+        ${footerText} For any query, reply to this email or call your branch.${issuerAddress}
+      </p>
+    </div>
+    <p style="text-align:center;color:${MUTED};font-size:11px;margin:16px 0 0">Royal Glow Salon &amp; Spa · Bengaluru</p>
+  </div>
+</body></html>`
+  return { subject, html }
+}
+
 /**
  * Build the confirmation/invoice email. Returns the subject and a complete,
  * inline-styled HTML document suitable for Resend.

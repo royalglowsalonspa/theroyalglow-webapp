@@ -1,5 +1,4 @@
 import { istToday } from '@rgss/business'
-import { developerEmail } from './auth'
 import { decodeCollectionsSnapshot } from './collections-snapshot'
 import type { InvoiceEnv } from './env'
 
@@ -43,7 +42,6 @@ export async function readCashCloseMonth(
   month: string,
   lastClosedDay: string,
 ): Promise<{ sourceObservedAt: string | null; rows: CashCloseMonthRow[] } | null> {
-  if (email === developerEmail(env)) return null
   const values = [env.BILLING_SOURCE, branch, email, month]
   const [collection, drafts] = await env.DB.batch<ScopedCollection | LatestDraft>([
     env.DB.prepare(`

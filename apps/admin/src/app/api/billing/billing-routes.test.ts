@@ -29,6 +29,7 @@ const dbMocks = vi.hoisted(() => ({
   getInvoiceById: vi.fn(),
   getMembershipCorrectionTarget: vi.fn(),
   listMembershipCorrections: vi.fn(),
+  listInvoiceCreditNotes: vi.fn(),
 }))
 const renderer = vi.hoisted(() => ({
   INVOICING_SERVICE_URL: 'https://invoicing.example.invalid',
@@ -224,8 +225,10 @@ describe('GET /api/billing', () => {
 })
 
 describe('GET /api/billing/[id]', () => {
-  it('returns the invoice with items', async () => {
+  it('returns the invoice with items and its credit notes', async () => {
     dbMocks.getInvoiceById.mockResolvedValue({ id: 'inv1', items: [{ id: 'it1' }] })
+    const creditNote = { id: 'cn1', creditNoteNumber: 'RS/CN2627/0001', amountPaise: 52_500 }
+    dbMocks.listInvoiceCreditNotes.mockResolvedValue([creditNote])
 
     const res = await billingIdRoute.GET(
       new Request('https://admin.theroyalglow.in/api/billing/inv1'),
@@ -236,10 +239,11 @@ describe('GET /api/billing/[id]', () => {
     expect(res.status).toBe(200)
     expect(body).toEqual({
       success: true,
-      data: { invoice: { id: 'inv1', items: [{ id: 'it1' }] } },
+      data: { invoice: { id: 'inv1', items: [{ id: 'it1' }] }, creditNotes: [creditNote] },
     })
     // Looked up at the active branch: another branch's invoice is not found.
     expect(dbMocks.getInvoiceById).toHaveBeenCalledWith('inv1', TEST_BRANCH.id)
+    expect(dbMocks.listInvoiceCreditNotes).toHaveBeenCalledWith('inv1', TEST_BRANCH.id)
   })
 
   it('returns the 404 envelope when the invoice is missing', async () => {
