@@ -108,8 +108,8 @@ from GitHub variables for the production web media settings.
 
 | Variable | Used by | Contract |
 | --- | --- | --- |
-| `DATABASE_URL` | web, admin, CMS | Application connection for the selected Neon branch. |
-| `DATABASE_URL_UNPOOLED` | admin, migration workflows | Direct connection. Mandatory for migration/DDL workflows; never substitute pgBouncer. |
+| `DATABASE_URL` | web, admin, CMS | **Pooled** (pgBouncer, `-pooler` host) application connection for the selected Neon branch. The only connection the web and admin runtimes use. |
+| `DATABASE_URL_UNPOOLED` | migration, backup and drift workflows; local `drizzle-kit` | **Direct** connection (no `-pooler`). Mandatory for migrations and the drift tooling: transaction-mode pgBouncer keeps no session state between transactions, such as the `SET search_path` the drift audit issues. The runtimes' locks are transaction-scoped (`pg_advisory_xact_lock`), which the pooler supports. Never substitute the pooled URL. GitHub Actions reads it from `DATABASE_URL_UNPOOLED_{DEV,TEST,PPRD,PROD}`. Not set on either Lambda: neither runtime runs DDL (#202). |
 
 Use distinct values for `dev`, `test`, `pprd`, and `prod`. Migration order remains `dev → test → pprd → prod`.
 

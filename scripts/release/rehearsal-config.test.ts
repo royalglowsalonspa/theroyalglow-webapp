@@ -186,7 +186,6 @@ it('uses independent rehearsal settings and preserves production domains and sec
       BETTER_AUTH_URL: 'https://admin.staging.example.com',
       COOKIE_DOMAIN: '.staging.example.com',
       NEXT_PUBLIC_WEB_ORIGIN: 'https://web.staging.example.com',
-      DATABASE_URL_UNPOOLED: `postgresql://fixture@${neonHost}/test`,
       ABLY_PRIVATE_KEY: 'staging-app.fixture:synthetic',
       QSTASH_URL: inputs.REHEARSAL_QSTASH_URL,
       INVOICING_SERVICE_URL: invoiceStagingOrigin,
@@ -209,6 +208,9 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID')
+  // The admin runtime takes only the pooled URL, even when the deploy shell
+  // has a direct one (#202).
+  expect(sites.get('Admin')).not.toHaveProperty('environment.DATABASE_URL_UNPOOLED')
   expect(secrets).toContain('RehearsalInvoiceRosterSecret')
   expect(secrets).toContain('RehearsalInvoicePdfAccessClientId')
   expect(secrets).toContain('RehearsalInvoicePdfAccessClientSecret')
