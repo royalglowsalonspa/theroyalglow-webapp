@@ -1,48 +1,68 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 21-06-2026 & Updated - 21-06-2026
+ * Date         : Created - 21-06-2026 & Updated - 01-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : schedules
  * Scope        : Background Jobs
  *
- * Description  : Canonical definitions of the QStash *scheduled* jobs — the
- *                path each schedule POSTs to and its cron expression. The
- *                registration script (scripts/register-schedules.ts) reads this
- *                single source of truth so the crons and the route handlers can
- *                never drift apart. Count is 21: 8 original + 6 migrated from
- *                pg_cron + the service-catalogue drift reconciliation + the
+ * Description  : Canonical definitions of the recurring jobs — the path each
+ *                job is POSTed to and its cron expression — and of the hourly
+ *                job dispatcher that runs them. The dispatcher
+ *                (lib/jobs/dispatch.ts) and the registration script
+ *                (scripts/register-schedules.ts) both read this single source
+ *                of truth, so the crons and the route handlers can never drift
+ *                apart. 21 default jobs: 8 original + 6 migrated from pg_cron
+ *                + the service-catalogue drift reconciliation + the
  *                pending-booking closeout + the customer-stats reconcile + the
  *                missing-Manager reminder + the realtime-revocation sweep + the
  *                cross-branch settlement close + the staff overrun check.
  *
  * Responsibilities :
- * - Declare each scheduled job's route path + UTC cron + human description
+ * - Declare each job's route path + UTC cron + human description
+ * - Declare the one QStash schedule that runs the default jobs
  *
  * Features / Functionality :
- * - One JOB_SCHEDULES array consumed by the idempotent registration script
+ * - JOB_SCHEDULES, JOB_DISPATCHER, DISPATCHED_JOBS
  *
  * Tech Stack   : TypeScript
  * Layer        : API Infrastructure (config)
  *
- * Dependencies : none
+ * Dependencies : none (the web separation test imports this file directly)
  *
- * Notes        : QStash crons run in UTC. India observes no DST, so
- *                IST = UTC + 5:30 always. Each entry documents its IST intent.
- *                Edit cron values here; re-run the registration script to apply.
+ * Notes        : Crons are UTC. India observes no DST, so IST = UTC + 5:30
+ *                always. Each entry documents its IST intent.
+ *              - The QStash Free plan allows 10 active schedules, fewer than
+ *                these jobs. QStash therefore calls only JOB_DISPATCHER, every
+ *                hour, and the dispatcher publishes each default job due in
+ *                that hour at the minute its cron names. A cron edited here
+ *                takes effect from the next hourly tick after deployment.
+ *              - Opt-in jobs keep a QStash schedule of their own, registered
+ *                only by naming the job; the dispatcher never runs them.
  ************************************************************/
 
 export interface JobSchedule {
-  /** Stable id used to find + replace this schedule on re-registration. */
+  /** Stable id used to select the job and to find its schedule. */
   key: string
-  /** Route path the schedule POSTs to (appended to NEXT_PUBLIC_APP_URL). */
+  /** Route path the job is POSTed to on the admin origin. */
   path: string
   /** Cron expression in UTC. */
   cron: string
   /** Human description incl. the IST intent. */
   description: string
-  /** May only be added by explicitly selecting the job. */
+  /** Runs on its own QStash schedule, registered only by naming the job. */
   optIn?: true
+}
+
+/**
+ * The one QStash schedule for the default jobs. Each hourly tick publishes
+ * every default job due in that hour, timed to the job's own cron minute.
+ */
+export const JOB_DISPATCHER: JobSchedule = {
+  key: 'job-dispatcher',
+  path: '/api/jobs/dispatch',
+  cron: '0 * * * *',
+  description: 'Hourly — publish each default job due in the hour at its own cron minute.',
 }
 
 // The QStash scheduled jobs (8 original + 6 migrated from pg_cron + 1 drift
@@ -219,3 +239,6 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
     optIn: true,
   },
 ] as const
+
+/** The jobs the dispatcher runs: every job except the opt-in ones. */
+export const DISPATCHED_JOBS: readonly JobSchedule[] = JOB_SCHEDULES.filter(({ optIn }) => !optIn)

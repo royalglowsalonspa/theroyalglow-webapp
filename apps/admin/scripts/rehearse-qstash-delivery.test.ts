@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { rehearsalQStashOrigin } from '../../../scripts/release/rehearsal-config'
-import { JOB_SCHEDULES } from '../src/lib/jobs/schedules'
+import { JOB_DISPATCHER, JOB_SCHEDULES, type JobSchedule } from '../src/lib/jobs/schedules'
 import { runQStashCheck } from './rehearse-qstash-delivery'
 
 const domain = 'fixture.example.com'
@@ -19,7 +19,7 @@ const destination = `${rehearsalOrigin}${invoiceJob}`
 const messageId = 'msg_synthetic'
 const deliveredAt = '2026-11-22T17:00:00.000Z'
 const log = { state: 'DELIVERED', url: destination, messageId, time: Date.parse(deliveredAt) }
-const fixtureSchedules = JOB_SCHEDULES.map((job) => ({
+const fixtureSchedule = (job: JobSchedule) => ({
   scheduleId: `schedule-${job.key}`,
   destination: `https://admin.${domain}${job.path}`,
   cron: job.cron,
@@ -27,7 +27,11 @@ const fixtureSchedules = JOB_SCHEDULES.map((job) => ({
   isPaused: false,
   createdAt: 0,
   retries: 3,
-}))
+})
+const optInJobs = JOB_SCHEDULES.filter(({ optIn }) => optIn)
+const defaultJobs = JOB_SCHEDULES.filter(({ optIn }) => !optIn)
+// The converged inventory: the dispatcher plus the opt-in jobs' own schedules.
+const fixtureSchedules = [JOB_DISPATCHER, ...optInJobs].map(fixtureSchedule)
 
 function stubTransport(...responses: Response[]) {
   const transport = vi.fn<typeof fetch>()
@@ -198,52 +202,80 @@ it.each([
   const result = await runQStashCheck(args, fixtureEnv)
   expect(result).toMatchObject({ origin, verified: true })
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
-  expect(result.checks).toHaveLength(JOB_SCHEDULES.length)
+  expect(result.checks).toHaveLength(1 + JOB_SCHEDULES.length)
+  expect(result.checks[0]).toEqual({
+    job: JOB_DISPATCHER.key,
+    scheduleId: `schedule-${JOB_DISPATCHER.key}`,
+    status: 'verified',
+  })
+  expect(result.checks).toContainEqual({ job: 'settlement-close', status: 'dispatched' })
   expect(transport).toHaveBeenCalledExactlyOnceWith(
     `${provider}/v2/schedules`,
     expect.objectContaining({ method: 'GET' }),
   )
 })
 
-it('reports missing, duplicate, disabled and unexpected jobs without matching other origins', async () => {
-  const [first, second, third, ...rest] = fixtureSchedules
-  if (!(first && second && third)) throw new Error('Expected schedule fixtures')
+it('reports a missing dispatcher, duplicate or differing opt-in jobs and unexpected schedules', async () => {
+  const [dispatcher, roster, outbox] = fixtureSchedules
+  if (!(dispatcher && roster && outbox)) throw new Error('Expected schedule fixtures')
   stubTransport(
     Response.json([
-      { ...first, destination: first.destination.replace(domain, 'outside.example.com') },
-      second,
-      { ...second, scheduleId: 'duplicate', destination: `${second.destination}?copy` },
-      { ...third, cron: '* * * * *', isPaused: true, method: 'GET' },
-      { ...third, scheduleId: 'unexpected', destination },
-      ...rest,
+      { ...dispatcher, destination: dispatcher.destination.replace(domain, 'outside.example.com') },
+      roster,
+      { ...roster, scheduleId: 'duplicate', destination: `${roster.destination}?copy` },
+      { ...outbox, cron: '* * * * *', isPaused: true, method: 'GET' },
+      { ...outbox, scheduleId: 'unexpected', destination },
     ]),
   )
   const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
   expect(result.verified).toBe(false)
-  expect(result.checks.slice(0, 3)).toEqual([
-    { job: JOB_SCHEDULES[0]?.key, status: 'missing' },
-    { job: JOB_SCHEDULES[1]?.key, status: 'duplicate', count: 2 },
-    {
-      job: JOB_SCHEDULES[2]?.key,
-      scheduleId: third.scheduleId,
-      status: 'mismatch',
-      issues: ['cron', 'method', 'paused'],
-    },
-  ])
+  expect(result.checks[0]).toEqual({ job: JOB_DISPATCHER.key, status: 'missing' })
+  expect(result.checks).toContainEqual({
+    job: 'invoice-staff-roster',
+    status: 'duplicate',
+    count: 2,
+  })
+  expect(result.checks).toContainEqual({
+    job: 'invoice-outbox',
+    scheduleId: outbox.scheduleId,
+    status: 'mismatch',
+    issues: ['cron', 'method', 'paused'],
+  })
   expect(result.unexpected).toEqual([{ scheduleId: 'unexpected', path: '/api/jobs/invoice-pdf' }])
 })
 
-it('verifies required schedules when the invoice roster publisher is not registered', async () => {
-  stubTransport(
-    Response.json(
-      fixtureSchedules.filter(
-        ({ destination }) => !destination.endsWith('/api/jobs/invoice-staff-roster'),
-      ),
-    ),
-  )
+it('fails a default job that still has a schedule of its own, which would run it twice', async () => {
+  const [job] = defaultJobs
+  if (!job) throw new Error('Expected a default job')
+  stubTransport(Response.json([...fixtureSchedules, fixtureSchedule(job)]))
+  const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
+  if (!('verified' in result)) throw new Error('Expected schedule evidence')
+  expect(result.verified).toBe(false)
+  expect(result.checks).toContainEqual({
+    job: job.key,
+    status: 'scheduled-directly',
+    scheduleIds: [`schedule-${job.key}`],
+  })
+  expect(result.unexpected).toEqual([])
+})
+
+it('fails a paused dispatcher', async () => {
+  const [dispatcher, ...optIns] = fixtureSchedules
+  if (!dispatcher) throw new Error('Expected the dispatcher fixture')
+  stubTransport(Response.json([{ ...dispatcher, isPaused: true }, ...optIns]))
+  const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
+  if (!('verified' in result)) throw new Error('Expected schedule evidence')
+  expect(result.verified).toBe(false)
+  expect(result.checks[0]).toMatchObject({ status: 'mismatch', issues: ['paused'] })
+})
+
+it('verifies the dispatcher alone when no opt-in publisher is registered', async () => {
+  stubTransport(Response.json(fixtureSchedules.slice(0, 1)))
   const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
   expect(result).toMatchObject({ verified: true })
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
-  expect(result.checks).toContainEqual({ job: 'invoice-staff-roster', status: 'not-configured' })
+  for (const { key } of optInJobs) {
+    expect(result.checks).toContainEqual({ job: key, status: 'not-configured' })
+  }
 })

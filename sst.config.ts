@@ -181,6 +181,8 @@ export default $config({
     const heartbeatServiceDrift = stageSecret('BetterStackHeartbeatServiceDrift', '')
     const heartbeatSettlementClose = stageSecret('BetterStackHeartbeatSettlementClose', '')
     const heartbeatStaffOverrun = stageSecret('BetterStackHeartbeatStaffOverrun', '')
+    // Every scheduled job runs through the hourly dispatcher; alert on this one.
+    const heartbeatJobDispatcher = stageSecret('BetterStackHeartbeatJobDispatcher', '')
     const resendApiKey = stageSecret('ResendApiKey')
     const vapidPrivateKey = stageSecret('VapidPrivateKey')
     const invoicePdfHmacSecret = stageSecret('InvoicePdfHmacSecret')
@@ -370,6 +372,7 @@ export default $config({
         BETTER_STACK_HEARTBEAT_SERVICE_DRIFT: heartbeatServiceDrift.value,
         BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE: heartbeatSettlementClose.value,
         BETTER_STACK_HEARTBEAT_STAFF_OVERRUN: heartbeatStaffOverrun.value,
+        BETTER_STACK_HEARTBEAT_JOB_DISPATCHER: heartbeatJobDispatcher.value,
       },
       server: {
         architecture: 'arm64',

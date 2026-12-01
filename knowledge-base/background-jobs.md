@@ -37,7 +37,7 @@ Royal Glow uses two tools for scheduled and event-driven background work:
 
 | Tool | Runs inside | Use for | Free tier |
 |------|------------|---------|-----------|
-| **QStash** | Upstash HTTP queue → Next.js `/api/jobs/*` | ALL scheduled + triggered jobs (DB maintenance, email, push, Slack, webhooks) | 500 messages/day |
+| **QStash** | Upstash HTTP queue → Next.js `/api/jobs/*` | ALL scheduled + triggered jobs (DB maintenance, email, push, Slack, webhooks) | 1,000 messages/day, 10 active schedules |
 | **GitHub Actions cron** | GitHub CI | Control-plane ops only (Neon `pprd` branch reset + PII strip — Job 5) | 2,000 min/mo |
 
 **Routing rule:** every scheduled or event-driven job is a QStash message that
@@ -49,7 +49,52 @@ which manipulates a Neon branch rather than running in-DB SQL.
 
 **All jobs ping a BetterStack heartbeat URL on success** — silent failure is detected and alerted. See [observability.md](./observability.md) for heartbeat monitor configuration.
 
-**Where they run:** all `/api/jobs/*` routes are hosted in `apps/admin` on AWS Lambda and served from `admin.theroyalglow.in/api/jobs/*`. QStash schedules are registered by `.github/workflows/register-schedules.yml` against the admin origin; triggered jobs are enqueued with a delay against that same origin.
+**Where they run:** all `/api/jobs/*` routes are hosted in `apps/admin` on AWS Lambda and served from `admin.theroyalglow.in/api/jobs/*`. The QStash schedules are registered by `.github/workflows/register-schedules.yml` against the admin origin; triggered jobs are enqueued with a delay against that same origin.
+
+---
+
+## The Job Dispatcher — One Schedule for Every Scheduled Job
+
+The QStash Free plan allows **10 active schedules**, and there are 21 scheduled
+jobs. Registering one schedule per job stopped at the tenth with HTTP 412. So
+QStash holds **one** schedule, `job-dispatcher`, which POSTs
+`/api/jobs/dispatch` every hour on the hour (`0 * * * *` UTC).
+
+Each tick publishes every scheduled job whose cron falls in that hour as a
+QStash message with `notBefore` set to the job's own cron minute. A job route
+receives the same signed, bodyless `POST` a schedule of its own would send, at
+the same time, so the routes are unchanged. The crons in
+`apps/admin/src/lib/jobs/schedules.ts` remain the single source of truth; an
+edited cron takes effect at the first tick after the admin deployment.
+
+| Concern | Behaviour |
+|---|---|
+| Which hour a tick covers | The hour starting at `floor(now + 5 min)`: a tick a few minutes early covers the coming hour, a retry later in the hour still covers its own hour. |
+| Duplicates | Each run is published under the deduplication ID `rgss-<job>-<unix seconds>-<destination hash>`. QStash drops a repeat of an ID for 10 minutes, so a retried tick republishes the same runs without sending them twice. |
+| A failed publish | The tick answers `500` with `Retry-After: 60`. QStash retries after a minute, inside the deduplication window, and only the missing runs are sent. |
+| A tick that never answers | QStash retries on its own backoff (12 s, 2.5 min, then 30 min). The 30-minute retry can resend a run the failed attempt had already published; the jobs are idempotent for QStash's at-least-once delivery, which covers this too. |
+| A run whose minute has passed | Delivered at once (for example after a retried tick). |
+| Opt-in jobs | `invoice-outbox` and `invoice-staff-roster` are never dispatched. Each keeps a schedule of its own, registered only by naming it. |
+| Monitoring | `BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` is pinged only when every run of the hour was published. Every scheduled job stops if the dispatcher stops, so alert on this monitor first. |
+
+**Message budget (Free plan, 1,000 a day).** Each delivery attempt counts. The
+dispatcher adds its 24 ticks to the job runs themselves: 96 appointment-reminder
+runs, 60 staff-overrun checks and about 16 daily jobs, about 196 a day. Enabling
+both opt-in invoice jobs adds 192.
+
+### Registering and verifying
+
+`register-schedules` (from `apps/admin`, or the GitHub workflow with
+`jobs=job-dispatcher`) creates the dispatcher and **deletes the per-job
+schedules it replaces** at the same origin, which would otherwise run twice. At
+the Free plan's limit it deletes one replaced schedule first to make room. Until
+the dispatcher's first tick, it publishes the replaced jobs' remaining runs of
+the current hour under the IDs the tick uses, so the hour of the change skips
+nothing. A dry run (`--dry`, the workflow default) only prints the plan.
+
+The workflow's `verify` operation passes when exactly one active dispatcher
+matches its definition, no scheduled job has a schedule of its own, and each
+opt-in job is either unregistered or matches its definition.
 
 ---
 
@@ -661,7 +706,7 @@ read uses `::text::int`.
 | 25 | Settlement close | QStash | `0 19 * * *` UTC = 12:30 AM IST | None |
 | 26 | Staff overrun check | QStash | `*/15 2-16 * * *` UTC = every 15 min, 07:30 AM–10:15 PM IST | web-push (the booking's branch) |
 
-**Total: 26 jobs — 21 QStash scheduled (Job 24's daily sweep included) + 4 QStash triggered + 1 GitHub Actions cron (Job 5).** Job 24 is also queued by role changes.
+**Total: 26 jobs — 21 QStash scheduled (Job 24's daily sweep included) + 4 QStash triggered + 1 GitHub Actions cron (Job 5).** Job 24 is also queued by role changes. The 21 scheduled jobs share one QStash schedule, the [job dispatcher](#the-job-dispatcher--one-schedule-for-every-scheduled-job).
 
 The invoice PDF render (`/api/jobs/invoice-pdf`) is a fifth QStash-triggered route, enqueued at booking completion; it is part of the synchronous invoice flow rather than a numbered job.
 
@@ -738,6 +783,8 @@ BETTER_STACK_HEARTBEAT_MISSING_MANAGER=
 BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE=
 # Staff overrun check heartbeat (every 15 minutes in the salon day)
 BETTER_STACK_HEARTBEAT_STAFF_OVERRUN=
+# Job dispatcher heartbeat (hourly; every scheduled job runs through it)
+BETTER_STACK_HEARTBEAT_JOB_DISPATCHER=
 ```
 
 Set these heartbeat URLs in the matching SST stage before checking delivery from
@@ -749,5 +796,6 @@ belong in the stage's secret store.
 | `BETTER_STACK_HEARTBEAT_MISSING_MANAGER` | `BetterStackHeartbeatMissingManager` |
 | `BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE` | `BetterStackHeartbeatSettlementClose` |
 | `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN` | `BetterStackHeartbeatStaffOverrun` |
+| `BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` | `BetterStackHeartbeatJobDispatcher` |
 
 `DAILY_REPORT_EMAIL_RECIPIENTS` is retired: report recipients come from branch roles (each branch's Owner and Manager; the Developer for the summary). See [environment-variables.md](./environment-variables.md).

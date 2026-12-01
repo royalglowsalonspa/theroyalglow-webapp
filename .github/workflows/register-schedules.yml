@@ -14,14 +14,22 @@ run-name: Production QStash (${{ inputs.operation == 'register' && (inputs.dry_r
 # test apps/web/src/__tests__/admin-web-separation.invariants.test.ts asserts
 # this workflow — and not any customer-side workflow — owns the registration.
 #
-# A dry run is the default and can show every job. Apply requires explicit
-# job keys. It adds missing selected jobs and leaves matching schedules in
-# place. Resolve paused, duplicate, or mismatched schedules explicitly.
-# Verify checks the whole production inventory without changing it. The signed
-# canary sends only a probe with no invoice ID and never registers schedules.
+# The QStash Free plan allows 10 active schedules, fewer than the jobs. One
+# hourly schedule, job-dispatcher, POSTs /api/jobs/dispatch, which publishes
+# every default job due in that hour at the job's own cron minute. Only the
+# opt-in invoice-portal jobs keep schedules of their own.
 #
-# Run it after any change to the job schedule definitions, and once after the
-# first successful AWS admin deployment.
+# A dry run is the default and shows the plan. Apply requires explicit job
+# keys: job-dispatcher, or an opt-in job. Applying job-dispatcher creates it
+# and deletes the per-job schedules it replaces, which would otherwise run
+# twice; it also publishes their runs due before the first hourly tick. Resolve
+# paused, duplicate, or mismatched schedules explicitly. Verify checks the
+# whole production inventory without changing it. The signed canary sends only
+# a probe with no invoice ID and never registers schedules.
+#
+# Run it once after the first AWS admin deployment that includes the
+# dispatcher route. A default job's cron edited in schedules.ts needs no
+# registration: the dispatcher reads it from the deployed code.
 #
 # Dispatch from prod. GitHub runners do not inherit SST runtime secrets.
 # Configure these under GitHub Actions settings:
@@ -46,7 +54,7 @@ on:
         type: boolean
         default: true
       jobs:
-        description: 'Comma-separated canonical job keys. Required to apply. Leave blank to preview default jobs.'
+        description: 'Comma-separated keys: job-dispatcher and/or opt-in jobs. Required to apply. Leave blank to preview the dispatcher.'
         type: string
 
 concurrency:
