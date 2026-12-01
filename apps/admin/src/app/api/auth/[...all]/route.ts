@@ -24,15 +24,20 @@
  * Tech Stack   : Next.js 16 (Route Handler)
  * Layer        : API (Thin Orchestrator)
  *
- * Dependencies : @/lib/auth-server, better-auth/next-js
+ * Dependencies : @/lib/auth-rate-limit, @/lib/auth-server, better-auth/next-js
  *
  * Notes        :
- * - This is a passthrough handler; all logic lives in Better Auth internals.
+ * - A passthrough to Better Auth, except that an unverified viewer-address
+ *   header is removed first: Better Auth keys rate limits on that header.
  * - The admin app exposes this route locally so the browser never makes a
  *   cross-origin auth call between subdomains.
  ************************************************************/
 
 import { toNextJsHandler } from 'better-auth/next-js'
+import { withTrustedClientIp } from '@/lib/auth-rate-limit'
 import { auth } from '@/lib/auth-server'
 
-export const { GET, POST } = toNextJsHandler(auth)
+const handler = toNextJsHandler(auth)
+
+export const GET = (req: Request) => handler.GET(withTrustedClientIp(req))
+export const POST = (req: Request) => handler.POST(withTrustedClientIp(req))

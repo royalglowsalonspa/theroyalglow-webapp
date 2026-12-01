@@ -20,6 +20,8 @@
  * - Google One Tap sign-in (verifies the GSI ID token server-side)
  * - Cookie-based session caching (5-min TTL)
  * - Admin dashboard via @better-auth/infra dash plugin
+ * - Rate limits in Upstash Redis, keyed by the CloudFront-verified viewer IP;
+ *   the auth route strips any address header the edge secret doesn't vouch for
  *
  * Tech Stack   : TypeScript, Better Auth, Drizzle ORM, Neon PostgreSQL
  * Layer        : API Infrastructure
@@ -29,11 +31,14 @@
  * Notes        : None
  ************************************************************/
 
-import { buildCrossSubdomainAdvanced } from '@rgss/business'
+import { buildCrossSubdomainAdvanced, CLIENT_IP_HEADER } from '@rgss/business'
 import { db } from '@rgss/db'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { createAuthRateLimitStorage } from './auth-rate-limit'
 import { authDatabaseSchema, createAuthSchemaOptions } from './auth-schema-options'
+
+const rateLimitStorage = createAuthRateLimitStorage('auth:web')
 
 export const auth = betterAuth({
   ...createAuthSchemaOptions({
@@ -46,7 +51,14 @@ export const auth = betterAuth({
   }),
   secret: process.env.BETTER_AUTH_SECRET,
   baseURL: process.env.BETTER_AUTH_URL ?? 'http://localhost:3000',
-  advanced: buildCrossSubdomainAdvanced(process.env.COOKIE_DOMAIN, process.env.NODE_ENV),
+  advanced: {
+    ...buildCrossSubdomainAdvanced(process.env.COOKIE_DOMAIN, process.env.NODE_ENV),
+    // X-Forwarded-For is viewer-controlled; read only the verified address.
+    ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+  },
+  // Better Auth's defaults (production only): 100 requests per 10 s per IP and
+  // path, and 3 per 10 s for sign-in. Without Redis it keeps them in memory.
+  ...(rateLimitStorage && { rateLimit: { customStorage: rateLimitStorage } }),
   session: {
     cookieCache: {
       enabled: true,
