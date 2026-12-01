@@ -117,6 +117,8 @@ Use distinct values for `dev`, `test`, `pprd`, and `prod`. Migration order remai
 
 `BETTER_AUTH_SECRET` must be byte-identical between web and admin in the same environment so the `.theroyalglow.in` session cookie validates across both apps. Each app uses its own public origin in `BETTER_AUTH_URL`.
 
+`EDGE_VIEWER_TOKEN` (web and admin) is not set by hand. `sst.config.ts` derives it as the hex HMAC-SHA256 of the stage's `BetterAuthSecret` with the label `rgss/edge-viewer/v1`, passes it to both Lambdas, and writes the same value into each CloudFront viewer-request function, which sends it with the viewer's address on every request (#191). Rotating `BetterAuthSecret` rotates it with the next deploy. Without it (local dev) every anonymous caller is `unknown`.
+
 ### Invoice PDF integration
 
 | Variable | Web/admin callers | Cloud Run service |

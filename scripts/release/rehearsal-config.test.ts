@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readRehearsalConfig, rehearsalAblyKey, rehearsalDatabaseUrl } from './rehearsal-config'
 
@@ -135,6 +136,12 @@ it('uses independent rehearsal settings and preserves production domains and sec
   const dns = vi.fn(() => ({ fixture: 'production DNS' }))
   vi.stubGlobal('$config', (config: unknown) => config)
   vi.stubGlobal('$app', { stage })
+  vi.stubGlobal('$output', (value: unknown) => ({
+    apply: (convert: (input: unknown) => unknown) => convert(value),
+  }))
+  vi.stubGlobal('$interpolate', (parts: TemplateStringsArray, ...values: unknown[]) =>
+    parts.reduce((text, part, index) => `${text}${part}${values[index] ?? ''}`, ''),
+  )
   vi.stubGlobal('sst', {
     Secret: class {
       readonly value: string | { apply: (convert: (input: string) => unknown) => unknown }
@@ -205,6 +212,15 @@ it('uses independent rehearsal settings and preserves production domains and sec
   })
   // The admin runtime uses the pooled URL only; a CI direct URL never reaches it (#202).
   expect(sites.get('Admin')).not.toHaveProperty('environment.DATABASE_URL_UNPOOLED')
+  // Both distributions overwrite the viewer address and the edge token the apps check (#191).
+  const edgeToken = createHmac('sha256', 'synthetic').update('rgss/edge-viewer/v1').digest('hex')
+  for (const name of ['Web', 'Admin']) {
+    expect(sites.get(name)).toHaveProperty('environment.EDGE_VIEWER_TOKEN', edgeToken)
+    expect(sites.get(name)).toHaveProperty(
+      'edge.viewerRequest.injection',
+      `event.request.headers['x-rgss-viewer-ip'] = { value: event.viewer.ip };\nevent.request.headers['x-rgss-edge-token'] = { value: '${edgeToken}' };`,
+    )
+  }
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')

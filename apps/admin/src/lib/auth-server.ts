@@ -38,10 +38,11 @@
  *   and OMITTED in local dev so cookies still bind to `localhost`.
  ************************************************************/
 
-import { buildCrossSubdomainAdvanced } from '@rgss/business'
+import { AUTH_RATE_LIMIT, buildCrossSubdomainAdvanced, VIEWER_ADDRESS_HEADER } from '@rgss/business'
 import { db } from '@rgss/db'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { authRateLimitStorage } from './auth-rate-limit'
 import { authDatabaseSchema, createAuthSchemaOptions } from './auth-schema-options'
 
 export const auth = betterAuth({
@@ -64,7 +65,14 @@ export const auth = betterAuth({
       maxAge: 5 * 60,
     },
   },
-  advanced: buildCrossSubdomainAdvanced(process.env.COOKIE_DOMAIN, process.env.NODE_ENV),
+  // Limits per viewer address on shared Redis, as in apps/web (#189). The
+  // address is the one the edge vouches for; the auth route removes any it
+  // didn't (#191).
+  rateLimit: { ...AUTH_RATE_LIMIT, ...authRateLimitStorage() },
+  advanced: {
+    ...buildCrossSubdomainAdvanced(process.env.COOKIE_DOMAIN, process.env.NODE_ENV),
+    ipAddress: { ipAddressHeaders: [VIEWER_ADDRESS_HEADER] },
+  },
 })
 
 export type Session = typeof auth.$Infer.Session

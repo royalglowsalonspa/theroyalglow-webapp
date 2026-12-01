@@ -10,20 +10,19 @@
  *                endpoints. Backed by @upstash/ratelimit + @upstash/redis when
  *                Upstash is configured, with a transparent fall back to the
  *                original in-memory per-instance sliding window when it is not
- *                (local dev / CI / Upstash outage). The current SST topology
- *                has no trusted viewer-IP header, so public callers share a
- *                conservative anonymous key instead of trusting spoofable
- *                forwarding headers.
+ *                (local dev / CI / Upstash outage). Public callers are keyed by
+ *                the viewer address CloudFront vouches for (#191), never by
+ *                spoofable forwarding headers.
  *
  * Responsibilities :
  * - Enforce a per-key sliding window and throw 429 when the budget is exceeded
  * - Use Upstash (shared across AWS Lambda instances) when credentials exist
  * - Degrade gracefully to an in-memory window when Upstash is absent or errors
- * - Return the conservative `unknown` identity until trusted edge injection exists
+ * - Key anonymous callers by the edge-vouched viewer address, else `unknown`
  *
  * Features / Functionality :
  * - enforceRateLimit(key, options) — async; throws 429 when limit exceeded
- * - getClientIp() — returns `unknown`; forwarded headers are not trusted
+ * - getClientIp(req) — the edge-vouched viewer address, else `unknown`
  * - Configurable limit and window duration (same options as before)
  *
  * Tech Stack   : TypeScript, @upstash/ratelimit, @upstash/redis
@@ -49,6 +48,7 @@
  *   fully open.
  ************************************************************/
 
+import { verifiedViewerAddress, viewerRateLimitKey } from '@rgss/business'
 import { AppError, ERROR_CODES } from '@rgss/errors'
 import { createLogger } from '@rgss/logger'
 import { Ratelimit } from '@upstash/ratelimit'
@@ -174,19 +174,21 @@ function getLimiter(limit: number, windowSeconds: number): Ratelimit | null {
   return limiter
 }
 
-// Client IP is deliberately unavailable in the current SST topology. CloudFront
-// appends to viewer-supplied X-Forwarded-For, so neither that header nor
-// X-Real-IP is a trusted identity. Until CloudFront overwrites a dedicated
-// header and direct Lambda-origin bypass is blocked, callers share the
-// conservative `unknown` bucket and Meta CAPI omits the address.
-export function getClientIp(_req: Request): string {
-  return 'unknown'
+// The viewer's rate-limit identity (#191): the address CloudFront's
+// viewer-request function wrote, trusted only with its edge token (see
+// @rgss/business viewer-address), an IPv6 address by its /64. X-Forwarded-For
+// and X-Real-IP are never read: viewers can supply them. Without a vouched
+// address (local dev, or a request that skipped CloudFront) the caller shares
+// the `unknown` bucket, so skipping the edge can't buy a fresh budget.
+export function getClientIp(req: Request): string {
+  const address = verifiedViewerAddress(req.headers, process.env.EDGE_VIEWER_TOKEN)
+  return address ? viewerRateLimitKey(address) : 'unknown'
 }
 
 // Throws AppError(RATE_LIMITED, 429) when the caller exceeds the window budget.
-// `key` identifies the caller scope. Public endpoints currently use a shared
-// anonymous suffix (for example `leads:unknown`) until trusted edge identity is
-// configured. Authenticated call sites should prefer a verified user ID. Uses Upstash
+// `key` identifies the caller scope. Public endpoints key on the viewer
+// (for example `leads:203.0.113.7`, or `leads:unknown` without a vouched
+// address). Authenticated call sites should prefer a verified user ID. Uses Upstash
 // when configured (shared across instances) and falls back to the in-memory
 // window otherwise — or if the Upstash call fails.
 export async function enforceRateLimit(key: string, options: RateLimitOptions = {}): Promise<void> {

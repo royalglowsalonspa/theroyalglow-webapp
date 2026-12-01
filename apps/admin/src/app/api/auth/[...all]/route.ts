@@ -27,12 +27,20 @@
  * Dependencies : @/lib/auth-server, better-auth/next-js
  *
  * Notes        :
- * - This is a passthrough handler; all logic lives in Better Auth internals.
+ * - A passthrough to Better Auth, after settling the edge headers: Better
+ *   Auth keys its rate limit on the viewer address, so an address the edge
+ *   didn't vouch for is removed first (#189, #191).
  * - The admin app exposes this route locally so the browser never makes a
  *   cross-origin auth call between subdomains.
  ************************************************************/
 
+import { withVerifiedViewer } from '@rgss/business'
 import { toNextJsHandler } from 'better-auth/next-js'
 import { auth } from '@/lib/auth-server'
 
-export const { GET, POST } = toNextJsHandler(auth)
+const handlers = toNextJsHandler(auth)
+
+export const GET = (request: Request) =>
+  handlers.GET(withVerifiedViewer(request, process.env.EDGE_VIEWER_TOKEN))
+export const POST = (request: Request) =>
+  handlers.POST(withVerifiedViewer(request, process.env.EDGE_VIEWER_TOKEN))

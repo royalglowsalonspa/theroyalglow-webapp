@@ -168,6 +168,27 @@ export default $config({
     // Both apps share one signing secret for the stage's cookie domain.
     const betterAuthSecret = stageSecret('BetterAuthSecret')
 
+    // ── Trusted viewer address (#191) ────────────────────────────────────
+    // CloudFront's viewer-request function overwrites two headers on every
+    // request: the viewer's address as CloudFront saw it, and a token derived
+    // from the auth secret. Overwriting, not appending, means a viewer can't
+    // supply either. The apps trust the address only with the token, so a
+    // request sent straight to a Lambda origin can't choose its own rate-limit
+    // bucket; it shares `unknown`. See packages/business/src/auth/viewer-address.ts.
+    const { createHmac } = await import('node:crypto')
+    const { EDGE_TOKEN_HEADER, EDGE_TOKEN_LABEL, VIEWER_ADDRESS_HEADER } = await import(
+      './packages/business/src/auth/viewer-address'
+    )
+    const edgeViewerToken = $output(betterAuthSecret.value).apply((secret) =>
+      createHmac('sha256', secret).update(EDGE_TOKEN_LABEL).digest('hex'),
+    )
+    const edge = {
+      viewerRequest: {
+        injection: $interpolate`event.request.headers['${VIEWER_ADDRESS_HEADER}'] = { value: event.viewer.ip };
+event.request.headers['${EDGE_TOKEN_HEADER}'] = { value: '${edgeViewerToken}' };`,
+      },
+    }
+
     const googleClientId = stageSecret('GoogleOauthClientId')
     const googleClientSecret = stageSecret('GoogleOauthClientSecret')
     const ablyPrivateKey = stageSecret('AblyPrivateKey')
@@ -212,6 +233,7 @@ export default $config({
       APP_ENV: isProd ? 'prod' : $app.stage,
       DATABASE_URL: pooledDatabaseUrl,
       BETTER_AUTH_SECRET: betterAuthSecret.value,
+      EDGE_VIEWER_TOKEN: edgeViewerToken,
       GOOGLE_OAUTH_CLIENT_ID: googleClientId.value,
       GOOGLE_OAUTH_CLIENT_SECRET: googleClientSecret.value,
       ABLY_PRIVATE_KEY: rehearsal
@@ -265,6 +287,7 @@ export default $config({
     // ── Customer site — theroyalglow.in ───────────────────────────────────
     const web = new sst.aws.Nextjs('Web', {
       path: 'apps/web',
+      edge,
       ...(dns && {
         domain: {
           name: 'theroyalglow.in',
@@ -302,6 +325,7 @@ export default $config({
     // Also the background-job target: QStash POSTs to /api/jobs/* here.
     const admin = new sst.aws.Nextjs('Admin', {
       path: 'apps/admin',
+      edge,
       // Separate distribution, separate certificate — but sessions still work
       // across both because the auth cookie is scoped to `.theroyalglow.in`,
       // and cookie scope follows the domain, not the origin.
