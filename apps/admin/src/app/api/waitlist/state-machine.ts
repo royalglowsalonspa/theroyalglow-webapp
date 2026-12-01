@@ -29,23 +29,14 @@
  *                testable in isolation from the route handler.
  ************************************************************/
 
+import { isWaitlistTransitionAllowed } from '@rgss/business'
 import { conflict, ERROR_CODES } from '@rgss/errors'
 import type { WaitlistStatus } from '@rgss/types'
 
-// Adjacency map of legal moves. Terminal states map to an empty list. A repeat
-// of the same status is intentionally NOT allowed (no self-loops).
-const ALLOWED_TRANSITIONS: Record<WaitlistStatus, readonly WaitlistStatus[]> = {
-  waiting: ['notified', 'cancelled', 'expired'],
-  notified: ['booked', 'cancelled', 'expired'],
-  booked: [],
-  expired: [],
-  cancelled: [],
-}
-
-// Pure predicate: is moving from `from` to `to` a legal waitlist transition?
-export function isWaitlistTransitionAllowed(from: WaitlistStatus, to: WaitlistStatus): boolean {
-  return ALLOWED_TRANSITIONS[from].includes(to)
-}
+// The legal moves live in @rgss/business (WAITLIST_STATUS_TRANSITIONS), shared
+// with the database guard from migration 0046. A repeat of the same status is
+// not a move.
+export { isWaitlistTransitionAllowed }
 
 // Assert the transition is legal, else throw a 409 conflict naming both states.
 export function assertWaitlistTransition(from: WaitlistStatus, to: WaitlistStatus): void {

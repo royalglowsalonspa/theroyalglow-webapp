@@ -219,14 +219,37 @@ describe('PATCH /api/branches/[id] — Developer edits', () => {
   )
 
   it('reports a branch status that changes between the read and the write', async () => {
-    dbMocks.getBranchById.mockResolvedValue({ id: 'br1', name: 'Rayasandra', status: 'shutdown' })
+    dbMocks.getBranchById.mockResolvedValue({
+      id: 'br1',
+      name: 'Rayasandra',
+      status: 'temporarily_closed',
+    })
     dbMocks.updateBranch.mockResolvedValue(null)
+    const res = await branchIdRoute.PATCH(
+      jsonReq(`${BASE}/br1`, 'PATCH', {
+        status: 'operational',
+        expectedStatus: 'temporarily_closed',
+      }),
+      { params: Promise.resolve({ id: 'br1' }) },
+    )
+    expect(res.status).toBe(409)
+    expect(dbMocks.updateBranch).toHaveBeenCalledWith(
+      'br1',
+      { status: 'operational' },
+      'temporarily_closed',
+    )
+    expect(mocks.audit).not.toHaveBeenCalled()
+  })
+  it('never reopens a shut-down branch', async () => {
+    dbMocks.getBranchById.mockResolvedValue({ id: 'br1', name: 'Rayasandra', status: 'shutdown' })
     const res = await branchIdRoute.PATCH(
       jsonReq(`${BASE}/br1`, 'PATCH', { status: 'operational', expectedStatus: 'shutdown' }),
       { params: Promise.resolve({ id: 'br1' }) },
     )
     expect(res.status).toBe(409)
-    expect(dbMocks.updateBranch).toHaveBeenCalledWith('br1', { status: 'operational' }, 'shutdown')
+    const body = (await res.json()) as { error: { message: string } }
+    expect(body.error.message).toBe("Rayasandra is shut down permanently and can't be reopened.")
+    expect(dbMocks.updateBranch).not.toHaveBeenCalled()
     expect(mocks.audit).not.toHaveBeenCalled()
   })
 

@@ -603,8 +603,13 @@ describe.skipIf(!LIVE)(
                             where id = ${cancelled}`)
       expect(await holdOf(cancelled)).toMatchObject({ state: 'released' })
       expect(await totals(m.id)).toMatchObject({ used: 0, reserved: 0 })
-      // A later no-show of the same booking releases nothing twice.
-      await db.execute(sql`update booking set status = 'no_show' where id = ${cancelled}`)
+      // A cancelled session can't be marked missed afterwards (migration 0046),
+      // so nothing is released twice.
+      expect(
+        await refused(
+          db.execute(sql`update booking set status = 'no_show' where id = ${cancelled}`),
+        ),
+      ).toBe('membership_session_status_transition')
       expect(await totals(m.id)).toMatchObject({ used: 0, reserved: 0 })
 
       // The minutes are back for another session within validity.
@@ -622,7 +627,7 @@ describe.skipIf(!LIVE)(
               db.execute(sql`update booking set status = ${status}::booking_status
                               where id = ${reused.booking.id}`),
             ),
-          ).toBe('membership_session_started')
+          ).toBe('membership_session_status_transition')
         }
       }
     })
@@ -634,7 +639,7 @@ describe.skipIf(!LIVE)(
       expect(await complete(ahead, A)).toEqual({ ok: false, reason: 'not_in_progress' })
       expect(
         await refused(db.execute(sql`update booking set status = 'completed' where id = ${ahead}`)),
-      ).toBe('membership_session_started')
+      ).toBe('membership_session_status_transition')
 
       await db.execute(sql`update booking set status = 'in_progress', started_at = now()
                             where id = ${ahead}`)

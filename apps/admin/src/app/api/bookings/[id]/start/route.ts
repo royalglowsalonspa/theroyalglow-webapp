@@ -42,7 +42,12 @@
  *   membership session must start first.
  ************************************************************/
 
-import { formatDateIN, istToday, membershipUnusableAt } from '@rgss/business'
+import {
+  formatDateIN,
+  isBookingTransitionAllowed,
+  istToday,
+  membershipUnusableAt,
+} from '@rgss/business'
 import {
   assigneeRefusalMessage,
   getBookingForAdmin,
@@ -109,7 +114,7 @@ export const POST = withErrorHandler(
     if (!existing) {
       throw notFound('Booking not found.')
     }
-    if (existing.status !== 'confirmed') {
+    if (!isBookingTransitionAllowed(existing.status, 'in_progress')) {
       throw conflict(
         ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
         `Only a confirmed booking can be started (current status: "${existing.status}").`,

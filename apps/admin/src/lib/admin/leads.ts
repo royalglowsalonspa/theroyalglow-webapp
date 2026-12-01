@@ -129,16 +129,10 @@ export const LEAD_STATUS_META: Record<LeadStatus, { label: string; badge: string
   lost: { label: 'Lost', badge: 'bg-red-50 text-red-700', dot: 'bg-red-500' },
 }
 
-// Mirrors ALLOWED_LEAD_TRANSITIONS in @rgss/business so the detail page only
-// offers valid moves. The server re-validates every transition.
-export const ALLOWED_LEAD_TRANSITIONS: Record<LeadStatus, LeadStatus[]> = {
-  new: ['contacted', 'lost'],
-  contacted: ['follow_up', 'booked', 'lost'],
-  follow_up: ['booked', 'lost'],
-  booked: ['won', 'lost'],
-  won: [],
-  lost: [],
-}
+// The detail page offers exactly the moves @rgss/business allows; the server
+// and the database (migration 0046) enforce the same table. A local copy had
+// drifted and hid new → booked.
+export { ALLOWED_LEAD_TRANSITIONS } from '@rgss/business'
 
 export const LEAD_TRANSITION_LABEL: Record<LeadStatus, string> = {
   new: 'Mark New',
