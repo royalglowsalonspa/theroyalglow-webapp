@@ -114,9 +114,9 @@ export default async function AboutPage() {
         ]}
       />
 
-      {/* ── HERO ── */}
+      {/* ── HERO ── no Reveal: the first viewport paints before hydration (#338) */}
       <section aria-labelledby="about-hero-heading" className="px-5">
-        <Reveal className="mx-auto mt-6 max-w-[1278px] lg:mt-10" as="div">
+        <div className="mx-auto mt-6 max-w-[1278px] lg:mt-10">
           <div className="rounded-[6px] bg-cocoa-dark p-8 sm:p-12 lg:p-16">
             <div className="mb-6 flex items-center gap-2">
               <span className="size-2 rounded-full bg-royal-gold" aria-hidden="true" />
@@ -138,7 +138,7 @@ export default async function AboutPage() {
               visit exceptional.
             </p>
           </div>
-        </Reveal>
+        </div>
       </section>
 
       {/* ── VALUES ── */}
