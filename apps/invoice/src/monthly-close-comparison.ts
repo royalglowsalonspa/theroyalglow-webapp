@@ -112,6 +112,8 @@ function invoiceNumbering(review: InvoiceNumberingReview | null, path: string) {
     <a href="${path}/invoice-register.csv">Download the saved invoice register</a>`
 }
 
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
 export async function renderMonthlyCloseComparison(
   draft: MonthlyCloseDraft,
   comparedAt: number,
@@ -119,6 +121,7 @@ export async function renderMonthlyCloseComparison(
   page: number,
   billingCheck: DraftSourceCheck | null,
   numbering: InvoiceNumberingReview | null,
+  creditNotes: { saved: number | null; current: number; same: boolean },
 ) {
   const counts = { added: 0, changed: 0, missing: 0 }
   for (const change of changes) counts[change.kind]++
@@ -176,6 +179,16 @@ export async function renderMonthlyCloseComparison(
               }`
               : ''
           }
+        </section>
+        <section aria-labelledby="credit-note-comparison">
+          <h2 id="credit-note-comparison">Credit notes</h2>
+          <p>${
+            creditNotes.saved === null
+              ? `This draft was saved before close drafts held credit notes. The month has ${plural(creditNotes.current, 'credit note')} now. Save a new draft to include them; a month closes only on a draft that holds them.`
+              : creditNotes.same
+                ? `No changes: the draft holds the month's ${plural(creditNotes.current, 'credit note')}.`
+                : `Credit notes changed: the draft holds ${plural(creditNotes.saved, 'credit note')} and the portal now has ${creditNotes.current}. Save a new draft for the CA to review.`
+          }</p>
         </section>
         <section aria-labelledby="billing-coverage">
           <h2 id="billing-coverage">Billing source coverage</h2>

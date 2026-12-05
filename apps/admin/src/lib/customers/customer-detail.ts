@@ -44,6 +44,8 @@ function membershipView(m: MembershipRow) {
     usedHoursMinutes: m.usedHoursMinutes,
     // Held by sessions booked or in progress (0026).
     reservedMinutes: m.reservedMinutes,
+    // Refunded with credit notes on the purchase (0053).
+    surrenderedMinutes: m.surrenderedMinutes,
     startsAt: m.startsAt.toISOString(),
     expiresAt: m.expiresAt.toISOString(),
   }

@@ -1,4 +1,4 @@
-import { istDateInDays, istToday } from '@rgss/business'
+import { formatINR, istDateInDays, istToday } from '@rgss/business'
 import { invoiceReconciliationMonthSchema } from '@rgss/types'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -6,7 +6,13 @@ import { z } from 'zod'
 import { downloadCashCloseMonth } from './cash-close-month-csv'
 import { readCashCloseMonth } from './cash-close-month-data'
 import { renderCashCloseMonth } from './cash-close-month-view'
-import { approveCashCloseDraft, listCashCloseDrafts, saveCashCloseDraft } from './cash-close-store'
+import {
+  approveCashCloseDraft,
+  listCashCloseDrafts,
+  readCashRefunds,
+  readDraftRefunds,
+  saveCashCloseDraft,
+} from './cash-close-store'
 import { renderCashClose } from './cash-close-view'
 import {
   readCashDepositEvidence,
@@ -117,10 +123,11 @@ async function page(
   const branches = await assignedCashBranches(c.env, email)
   if (branch && !branches.includes(branch)) return c.notFound()
 
-  const [snapshot, drafts, deposit] = await Promise.all([
+  const [snapshot, drafts, deposit, cashRefunds] = await Promise.all([
     branch ? readCollectionsSnapshot(c.env, branch, day.slice(0, 7)) : null,
     branch ? listCashCloseDrafts(c.env, email, branch, day) : [],
     branch ? readCashDepositEvidence(c.env, email, branch, day) : null,
+    branch ? readCashRefunds(c.env, branch, day) : { count: 0, totalPaise: 0 },
   ])
   const role = branch ? await monthlyCloseBranchRole(c.env, email, branch) : null
   if (branch && !role) return c.notFound()
@@ -152,6 +159,7 @@ async function page(
       canApprove: role === 'owner',
       draftId: crypto.randomUUID(),
       source,
+      cashRefunds,
       drafts,
       saved: drafts.some((draft) => draft.id === state.saved),
       approved: drafts.some((draft) => draft.id === state.approved && draft.approval),
@@ -252,6 +260,20 @@ cashCloseRoutes.post(
       return c.text('Cash close drafts are read-only for accountants.', 403)
 
     const { branch, day, observedAt, serviceCashPaise, note } = input
+    // FD-5: the count names at least the refunds the portal paid out in cash
+    // that day (D1 0037 refuses less).
+    const cashRefunds = await readCashRefunds(c.env, branch, day)
+    if (input.refunds < cashRefunds.totalPaise) {
+      return page(c, { branch, day }, latestDay, {
+        status: 422,
+        values: Object.fromEntries(
+          Object.entries(body).filter(
+            (entry): entry is [string, string] => typeof entry[1] === 'string',
+          ),
+        ),
+        error: `Refunds paid out in cash from the portal on this day total ${formatINR(cashRefunds.totalPaise)}. Include them under cash refunds.`,
+      })
+    }
     const result = await saveCashCloseDraft(c.env, {
       id: input.draftId,
       email,
@@ -448,6 +470,19 @@ cashCloseRoutes.post(
     const role = await monthlyCloseBranchRole(c.env, email, branch)
     if (!role) return c.notFound()
     if (role !== 'owner') return c.text('Only a branch owner can approve a cash close.', 403)
+
+    // FD-5: a refund paid out in cash after the count sends the day back to
+    // be counted again (D1 0037 refuses the approval).
+    const [counted, cashRefunds] = await Promise.all([
+      readDraftRefunds(c.env, id, branch, day),
+      readCashRefunds(c.env, branch, day),
+    ])
+    if (counted !== null && counted < cashRefunds.totalPaise) {
+      return page(c, { branch, day }, latestDay, {
+        status: 409,
+        error: `Refunds of ${formatINR(cashRefunds.totalPaise)} were paid out in cash on this day; this count names ${formatINR(counted)}. Count the day again before approving.`,
+      })
+    }
 
     const result = await approveCashCloseDraft(c.env, { id, email, branch, day, note })
     switch (result) {

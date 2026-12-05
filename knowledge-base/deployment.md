@@ -209,6 +209,7 @@ absolute links continue to use their saved hostname.
 | Weekly `pg_dump` | Weekly | Cloudflare R2 `weekly/` prefix | Off-site database recovery |
 | Restore drill | Monthly | Empty PostgreSQL container on the runner | Prove the named backup can be restored in isolation |
 | Pre-migration table backup | Before destructive migration | Cloudflare R2 `pre-migration/` prefix | Fast targeted recovery |
+| Invoice portal D1 snapshot and R2 record mirror | Nightly, 02:15 IST, once `INVOICE_BACKUP_ENABLED` is set | Cloudflare R2 `rgss-backups` under `invoice/d1/` and `invoice/r2/` | Recover the portal's financial records outside its own resources; each snapshot is restore-checked before and after upload ([invoice README](../apps/invoice/README.md#nightly-production-backup)) |
 
 `.github/workflows/weekly-backup.yml` exports a consistent PostgreSQL snapshot
 as a custom-format dump and uses the same snapshot to record migration ledgers,

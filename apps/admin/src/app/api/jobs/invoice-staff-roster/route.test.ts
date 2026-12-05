@@ -30,10 +30,23 @@ beforeEach(() => {
   vi.stubEnv('INVOICE_ROSTER_ACCESS_CLIENT_ID', 'fixture-client-id')
   vi.stubEnv('INVOICE_ROSTER_ACCESS_CLIENT_SECRET', 'fixture-client-secret')
   readInvoiceStaffRoster.mockReset().mockResolvedValue({
-    revision: 1795747200000000,
-    rows: [
-      { branchId: 'br_z', ownerEmail: 'Unusable@example.test', managerEmail: null },
-      { branchId: 'br_a', ownerEmail: 'Owner@GMAIL.com', managerEmail: 'Manager@gmail.com' },
+    revision: '1795747200000000',
+    developerEmail: 'KatBose.Dev@gmail.com',
+    branches: [
+      { branchId: 'br_z', name: 'Zeta', ownerEmail: 'not an address', managerEmail: null },
+      {
+        branchId: 'br_a',
+        name: 'Rayasandra',
+        ownerEmail: 'Owner@GMAIL.com',
+        managerEmail: 'Manager@gmail.com',
+      },
+    ],
+    accountants: [
+      { branchId: 'br_a', email: 'ca@firm.example' },
+      // The Manager is also listed as a CA: the higher role wins.
+      { branchId: 'br_a', email: 'manager@gmail.com' },
+      // The Developer is never also an accountant.
+      { branchId: 'br_z', email: 'katbose.dev@gmail.com' },
     ],
   })
   transport.mockReset().mockResolvedValue(new Response(null, { status: 201 }))
@@ -75,24 +88,29 @@ it.each([
   },
 )
 
-it('sends an exact signed snapshot containing only the expected portal fields', async () => {
+it('sends an exact signed snapshot of branches, roles, accountants and the Developer', async () => {
   const response = await POST(request())
   expect(response.status).toBe(200)
-  expect(await response.json()).toEqual({ success: true, branches: 2, assignments: 2 })
+  expect(await response.json()).toEqual({ success: true, branches: 2, assignments: 3 })
   expect(transport).toHaveBeenCalledOnce()
   const [endpoint, options] = transport.mock.calls[0] ?? []
   expect(String(endpoint)).toBe(url)
   expect(options?.method).toBe('POST')
   expect(options?.redirect).toBe('error')
   expect(JSON.parse(String(options?.body))).toEqual({
-    version: 1,
+    version: 2,
     type: 'staff.roster',
     source: 'staging',
     revision: 1795747200000000,
-    branches: ['br_a', 'br_z'],
+    developer: 'katbose.dev@gmail.com',
+    branches: [
+      { id: 'br_a', name: 'Rayasandra' },
+      { id: 'br_z', name: 'Zeta' },
+    ],
     assignments: [
-      { branchId: 'br_a', email: 'manager@gmail.com', role: 'manager' },
       { branchId: 'br_a', email: 'owner@gmail.com', role: 'owner' },
+      { branchId: 'br_a', email: 'manager@gmail.com', role: 'manager' },
+      { branchId: 'br_a', email: 'ca@firm.example', role: 'accountant' },
     ],
   })
   const headers = new Headers(options?.headers)
@@ -103,6 +121,20 @@ it('sends an exact signed snapshot containing only the expected portal fields', 
     .update(`${headers.get('x-rgss-timestamp')}.${options?.body}`)
     .digest('hex')
   expect(headers.get('x-rgss-signature')).toBe(signature)
+})
+
+it('sends no Developer when Admin has none eligible', async () => {
+  readInvoiceStaffRoster.mockResolvedValueOnce({
+    revision: 7,
+    developerEmail: null,
+    branches: [{ branchId: 'br_a', name: 'Rayasandra', ownerEmail: null, managerEmail: null }],
+    accountants: [],
+  })
+  expect((await POST(request())).status).toBe(200)
+  expect(JSON.parse(String(transport.mock.calls[0]?.[1]?.body))).toMatchObject({
+    developer: null,
+    assignments: [],
+  })
 })
 
 it('accepts superseded or replayed snapshots acknowledged by the Worker', async () => {
@@ -123,11 +155,14 @@ it.each([200, 302, 409, 429, 503])(
 it('does not send an invalid or truncated roster', async () => {
   readInvoiceStaffRoster.mockResolvedValueOnce({
     revision: 1,
-    rows: Array.from({ length: 201 }, (_, index) => ({
+    developerEmail: null,
+    branches: Array.from({ length: 101 }, (_, index) => ({
       branchId: `br_${index}`,
+      name: `Branch ${index}`,
       ownerEmail: null,
       managerEmail: null,
     })),
+    accountants: [],
   })
   expect((await POST(request())).status).toBe(500)
   expect(transport).not.toHaveBeenCalled()

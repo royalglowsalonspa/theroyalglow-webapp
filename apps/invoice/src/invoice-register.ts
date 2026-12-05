@@ -3,8 +3,8 @@ import { istToday, monthKeyIST } from '@rgss/business'
 import { INVOICE_ORIGINAL_ARCHIVE_PATH } from '@rgss/types'
 import { type Context, Hono } from 'hono'
 import { z } from 'zod'
-import { developerEmail } from './auth'
 import { invoiceId } from './contracts'
+import { creditNoteRegisterCsv, readCreditNoteSummary } from './credit-note-register'
 import type { InvoiceEnv, PortalEnv } from './env'
 import { renderGstReview } from './gst-review'
 import { readGstSummary } from './gst-summary'
@@ -38,9 +38,11 @@ const filters = z.object({
 const lineTaxRange = z.object({ from: z.iso.date(), through: z.iso.date() })
 export const invoiceRegisterRoutes = new Hono<PortalEnv>()
 
-async function showReport(c: Context<PortalEnv>, kind: RegisterKind | 'gst'): Promise<Response> {
+async function showReport(
+  c: Context<PortalEnv>,
+  kind: RegisterKind | 'gst' | 'credit_note',
+): Promise<Response> {
   const email = c.get('email')
-  if (email === developerEmail(c.env)) return c.text('This account manages access only.', 403)
   const selection = filters.safeParse({
     month: c.req.query('month'),
     branch: c.req.query('branch') || undefined,
@@ -67,11 +69,13 @@ async function showReport(c: Context<PortalEnv>, kind: RegisterKind | 'gst'): Pr
   }
   const register = c.env.REGISTER.getByName(email)
   if (kind === 'gst') return register.gstReview(email, month, branch)
+  if (kind === 'credit_note') return register.creditNoteRegister(email, month, branch)
   return register.download(email, month, branch, kind, range)
 }
 
 invoiceRegisterRoutes.get('/invoices.csv', (c) => showReport(c, 'invoice'))
 invoiceRegisterRoutes.get('/line-tax.csv', (c) => showReport(c, 'line_tax'))
+invoiceRegisterRoutes.get('/credit-notes.csv', (c) => showReport(c, 'credit_note'))
 invoiceRegisterRoutes.get('/gst', (c) => showReport(c, 'gst'))
 
 export class InvoiceRegister extends DurableObject<InvoiceEnv> {
@@ -135,10 +139,20 @@ export class InvoiceRegister extends DurableObject<InvoiceEnv> {
   async gstReview(email: string, month: string, branch?: string): Promise<Response> {
     const denied = () => new Response(null, { status: branch ? 404 : 403 })
     if (!(await this.#readable(email, branch ? [branch] : []))) return denied()
-    const summary = await readGstSummary(this.env.DB, email, month, branch)
+    const [summary, credits] = await Promise.all([
+      readGstSummary(this.env.DB, email, month, branch),
+      readCreditNoteSummary(this.env.DB, email, month, branch),
+    ])
     const branches = branch ? [branch] : summary instanceof Response ? [] : summary.branches
     if (!(await this.#readable(email, branches))) return denied()
-    return renderGstReview(summary, month, branch)
+    return renderGstReview(summary, month, branch, credits)
+  }
+
+  async creditNoteRegister(email: string, month: string, branch?: string): Promise<Response> {
+    if (!(await this.#readable(email, branch ? [branch] : []))) {
+      return new Response(null, { status: branch ? 404 : 403 })
+    }
+    return creditNoteRegisterCsv(this.env.DB, this.env.BILLING_SOURCE, email, month, branch)
   }
 
   async #readable(email: string, branches: string[]) {

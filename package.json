@@ -18,7 +18,7 @@
     "lint": "turbo run lint",
     "typecheck": "bun run typecheck:workspaces && bun run typecheck:tooling",
     "typecheck:workspaces": "turbo run typecheck",
-    "typecheck:tooling": "tsc --project scripts/ci/tsconfig.json --noEmit && tsc --project packages/db/tsconfig.drift-check.json --noEmit && tsc --project tests/synthetic/tsconfig.json --noEmit",
+    "typecheck:tooling": "tsc --project scripts/ci/tsconfig.json --noEmit && tsc --project scripts/backup/tsconfig.json --noEmit && tsc --project packages/db/tsconfig.drift-check.json --noEmit && tsc --project tests/synthetic/tsconfig.json --noEmit",
     "test": "vitest run --exclude '**/*.integration.test.*' --exclude '**/e2e/**'",
     "test:unit": "vitest run --exclude '**/*.integration.test.*' --exclude '**/e2e/**'",
     "test:integration": "vitest run --config vitest.integration.config.ts integration.test.ts apps/cms/scripts/__tests__/seed-services.test.ts apps/cms/src/hooks/__tests__/sync-atomicity.test.ts",

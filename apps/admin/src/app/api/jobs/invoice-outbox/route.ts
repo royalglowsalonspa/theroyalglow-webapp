@@ -51,10 +51,13 @@ function eventBody(claim: Claim, source: string, workerOwnsEmail: boolean): stri
   const snapshot = invoiceIssueSnapshotSchema.safeParse(claim.snapshot)
   if (!snapshot.success || snapshot.data.invoiceId !== claim.invoiceId) return null
   const { bookingId, invoice } = snapshot.data
+  // A service invoice belongs to its completed booking; a membership purchase has none.
+  const deliverable =
+    (invoice.invoiceType === 'service' && bookingId !== null) ||
+    (invoice.invoiceType === 'membership_purchase' && bookingId === null)
   if (
     workerOwnsEmail &&
-    (!bookingId ||
-      invoice.invoiceType !== 'service' ||
+    (!deliverable ||
       invoice.paymentStatus !== 'paid' ||
       invoice.taxReviewStatus !== 'reviewed' ||
       !invoice.customer.email)

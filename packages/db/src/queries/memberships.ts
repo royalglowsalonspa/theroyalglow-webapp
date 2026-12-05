@@ -248,14 +248,20 @@ export async function getMemberships(filters: MembershipFilters = {}) {
   }))
 }
 
-/** The selling branch's usable membership pool at the observation instant. */
+/**
+ * The selling branch's usable membership pool at the observation instant.
+ * Purchased minutes are net of those refunded (credit notes on the purchase,
+ * FD-9), so purchased − used − held = available, as the snapshot contract
+ * checks.
+ */
 export async function getBranchMembershipBalances(branchId: string, observed: Date) {
   const expiresThrough = new Date(observed.getTime() + 30 * 24 * 60 * 60 * 1000)
-  const available = sql`${spaMembership.totalHoursMinutes} - ${spaMembership.usedHoursMinutes} - ${spaMembership.reservedMinutes}`
+  const purchased = sql`${spaMembership.totalHoursMinutes} - ${spaMembership.surrenderedMinutes}`
+  const available = sql`${purchased} - ${spaMembership.usedHoursMinutes} - ${spaMembership.reservedMinutes}`
   const [balances] = await db
     .select({
       activeCount: count(),
-      purchasedMinutes: sql`coalesce(sum(${spaMembership.totalHoursMinutes}), 0)`.mapWith(Number),
+      purchasedMinutes: sql`coalesce(sum(${purchased}), 0)`.mapWith(Number),
       usedMinutes: sql`coalesce(sum(${spaMembership.usedHoursMinutes}), 0)`.mapWith(Number),
       heldMinutes: sql`coalesce(sum(${spaMembership.reservedMinutes}), 0)`.mapWith(Number),
       availableMinutes: sql`coalesce(sum(${available}), 0)`.mapWith(Number),
@@ -287,8 +293,10 @@ export type OwnMembership = {
   membershipNumber: string
   totalHoursMinutes: number
   usedHoursMinutes: number
-  /** Held by sessions booked or in progress; free = total − used − reserved. */
+  /** Held by sessions booked or in progress; free = total − used − reserved − surrendered. */
   reservedMinutes: number
+  /** Given up for refunds of the purchase (credit notes, FD-9). */
+  surrenderedMinutes: number
   pricePaidPaise: number
   startsAt: Date
   expiresAt: Date
@@ -310,6 +318,7 @@ export async function getOwnMemberships(
       totalHoursMinutes: spaMembership.totalHoursMinutes,
       usedHoursMinutes: spaMembership.usedHoursMinutes,
       reservedMinutes: spaMembership.reservedMinutes,
+      surrenderedMinutes: spaMembership.surrenderedMinutes,
       pricePaidPaise: spaMembership.pricePaidPaise,
       startsAt: spaMembership.startsAt,
       expiresAt: spaMembership.expiresAt,
@@ -585,15 +594,21 @@ function sessionKey(idempotencyKey: string, historical = false): string {
   return `${historical ? HISTORICAL_SESSION_KEY_PREFIX : 'msess:'}${idempotencyKey}`
 }
 
-/** Minutes free on a membership: purchased, less consumed, less held. */
-function freeMinutes(m: { total: number; used: number; reserved: number } | undefined): number {
-  return m ? m.total - m.used - m.reserved : 0
+type MinuteBalance = { total: number; used: number; reserved: number; surrendered: number }
+
+/**
+ * Minutes free on a membership: purchased, less consumed, less held, less
+ * given up for refunds of the purchase (finance-platform FD-9).
+ */
+function freeMinutes(m: MinuteBalance | undefined): number {
+  return m ? m.total - m.used - m.reserved - m.surrendered : 0
 }
 
 const balanceColumns = {
   total: spaMembership.totalHoursMinutes,
   used: spaMembership.usedHoursMinutes,
   reserved: spaMembership.reservedMinutes,
+  surrendered: spaMembership.surrenderedMinutes,
 }
 
 // "Record now": start a membership session at the delivering branch, in one
@@ -992,9 +1007,7 @@ async function finishMembershipSession(
     ok: true as const,
     booking: (results.at(-2) as (typeof booking.$inferSelect)[])[0] as typeof booking.$inferSelect,
     invoice: (results.at(-7) as (typeof invoice.$inferSelect)[])[0] as typeof invoice.$inferSelect,
-    remainingMinutes: freeMinutes(
-      (results.at(-1) as { total: number; used: number; reserved: number }[])[0],
-    ),
+    remainingMinutes: freeMinutes((results.at(-1) as MinuteBalance[])[0]),
   }
 }
 

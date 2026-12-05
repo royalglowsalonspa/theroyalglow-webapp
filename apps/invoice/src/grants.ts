@@ -3,28 +3,26 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { html } from 'hono/html'
 import { z } from 'zod'
-import { developerEmail, gmail } from './auth'
+import { accountEmail, developerEmail } from './auth'
 import { invoiceId } from './contracts'
 import type { PortalEnv } from './env'
 
-const roles = z.enum(['owner', 'manager', 'accountant'])
-type Role = z.infer<typeof roles>
-const form = z
-  .object({
-    branch: invoiceId,
-    email: gmail,
-    expected: z.union([roles, z.literal('none')]),
-    role: z.union([roles, z.literal('revoke')]),
-  })
-  .strict()
+// Who may use the portal is managed in the admin portal and arrives in the
+// signed staff roster (staff-roster.ts). This page only shows it. The one
+// setting kept here is whether an accountant may see a branch's settlement
+// amounts, which its Owner or the Developer decides.
+
+type Role = 'owner' | 'manager' | 'accountant'
 const settlementFormInput = z
   .object({
     branch: invoiceId,
-    email: gmail,
+    email: accountEmail,
     enabled: z.enum(['0', '1']),
   })
   .strict()
 const accessFormLimit = bodyLimit({ maxSize: 2048, onError: (c) => c.text('Form too large.', 413) })
+// ?1 = 1 lets the bootstrap Developer see every registered branch before the
+// first roster names them. Everyone else sees only the branches they own.
 const managedBranches = `SELECT b.branch_id FROM invoice_access_branch b WHERE ?1 = 1 OR EXISTS (
   SELECT 1 FROM invoice_effective_grant g WHERE g.email = ?2
   AND g.branch_id = b.branch_id AND g.role = 'owner')`
@@ -32,7 +30,7 @@ const managedBranches = `SELECT b.branch_id FROM invoice_access_branch b WHERE ?
 interface Grant {
   email: string
   role: Role
-  eligible: number
+  is_developer: number
   listed: number
   settlement_enabled: number
 }
@@ -45,21 +43,10 @@ interface Change {
   changed_at: string
 }
 
-function grantForm(branch: string, developer: boolean, grant?: Grant) {
-  const allowed = developer ? ['accountant', 'manager', 'owner'] : ['accountant', 'manager']
-  return html`<form method="post" action="/portal/access">
-    <input type="hidden" name="branch" value="${branch}">
-    <input type="hidden" name="expected" value="${grant?.role ?? 'none'}">
-    ${
-      grant
-        ? html`<input type="hidden" name="email" value="${grant.email}">`
-        : html`<label>Gmail address <input name="email" type="email" required maxlength="254" autocomplete="off"></label>`
-    }
-    <label>Role <select name="role">
-      ${allowed.map((role) => html`<option value="${role}" ${role === grant?.role ? 'selected' : ''}>${role}</option>`)}
-      ${grant ? html`<option value="revoke">Revoke access</option>` : ''}
-    </select></label>
-    <button type="submit">${grant ? 'Apply change' : 'Assign access'}</button></form>`
+const roleLabels: Record<Role, string> = {
+  owner: 'Owner',
+  manager: 'Manager',
+  accountant: 'Chartered accountant (read-only)',
 }
 
 function settlementGrantForm(branch: string, grant: Grant) {
@@ -75,25 +62,28 @@ export const grantRoutes = new Hono<PortalEnv>()
 
 grantRoutes.get('/', async (c) => {
   const actor = c.get('email')
-  const developer = actor === developerEmail(c.env)
-  const scope = [Number(developer), actor]
+  const bootstrap = c.get('isDeveloper') || c.get('bootstrap')
+  const scope = [Number(bootstrap), actor]
   const branches = (
-    await c.env.DB.prepare(`${managedBranches} ORDER BY b.branch_id`)
+    await c.env.DB.prepare(`SELECT b.branch_id, b.name FROM invoice_access_branch b
+      WHERE b.branch_id IN (${managedBranches}) ORDER BY coalesce(b.name, b.branch_id), b.branch_id`)
       .bind(...scope)
-      .all<{ branch_id: string }>()
+      .all<{ branch_id: string; name: string | null }>()
   ).results
-  if (!developer && !branches.length) return c.text('Access management permission required.', 403)
+  if (!bootstrap && !branches.length) return c.text('Branch owner permission required.', 403)
   const branch = c.req.query('branch') ?? branches[0]?.branch_id
   if (branch !== undefined && !branches.some((b) => b.branch_id === branch)) return c.notFound()
 
-  const [grants, changes, check] = await Promise.all([
-    c.env.DB.prepare(`SELECT g.email, g.role, EXISTS (SELECT 1 FROM invoice_effective_grant e
-      WHERE e.email = g.email AND e.branch_id = g.branch_id) AS eligible,
-      EXISTS (SELECT 1 FROM json_each(s.members_json) WHERE value = g.email) AS listed,
+  const [grants, changes, check, roster] = await Promise.all([
+    c.env.DB.prepare(`SELECT e.email, e.role,
+      e.email IS (SELECT developer_email FROM invoice_roster_state WHERE id = 1) AS is_developer,
+      EXISTS (SELECT 1 FROM json_each(s.members_json) WHERE value = e.email) AS listed,
       EXISTS (SELECT 1 FROM invoice_accountant_settlement_grant a
-        WHERE a.email = g.email AND a.branch_id = g.branch_id) AS settlement_enabled
-      FROM invoice_grant g CROSS JOIN invoice_access_sync s
-      WHERE g.branch_id IN (${managedBranches}) AND g.branch_id = ?3 ORDER BY g.email`)
+        WHERE a.email = e.email AND a.branch_id = e.branch_id) AS settlement_enabled
+      FROM invoice_effective_grant e CROSS JOIN invoice_access_sync s
+      WHERE e.branch_id = ?3 AND e.branch_id IN (${managedBranches})
+      ORDER BY is_developer DESC, CASE e.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
+        e.email`)
       .bind(...scope, branch ?? null)
       .all<Grant>(),
     c.env.DB.prepare(`WITH branch_history AS (
@@ -111,6 +101,9 @@ grantRoutes.get('/', async (c) => {
       checked_at: string | null
       status: string
     }>(),
+    c.env.DB.prepare(
+      'SELECT received_at, developer_email FROM invoice_roster_state WHERE id = 1',
+    ).first<{ received_at: string | null; developer_email: string | null }>(),
   ])
   const syncText =
     c.env.ACCESS_POLICY_SYNC_ENABLED !== 'true'
@@ -120,19 +113,38 @@ grantRoutes.get('/', async (c) => {
         : check?.checked_at
           ? `Google allowlist last checked at ${check.checked_at}.`
           : 'Awaiting the first Google allowlist sync.'
+  const rosterText = roster?.received_at
+    ? `Last update from the admin portal: ${roster.received_at}.`
+    : 'No access list has arrived from the admin portal yet.'
+  const bootstrapAddress = developerEmail(c.env)
+  const developerMismatch =
+    c.get('isDeveloper') &&
+    bootstrapAddress !== null &&
+    roster?.developer_email !== undefined &&
+    roster.developer_email !== null &&
+    roster.developer_email !== bootstrapAddress
+  const nameOf = (id: string) => branches.find((b) => b.branch_id === id)?.name ?? id
   return c.html(html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="/portal/styles.css"><title>Branch access · Royal Glow</title></head><body><main>
-    ${developer ? '' : html`<nav aria-label="Invoice portal"><a href="/portal/home">Dashboard</a><a href="/portal/search">Invoice search</a></nav>`}
-    <h1>Branch access</h1><p>${syncText}</p>
+    <nav aria-label="Invoice portal"><a href="/portal/home">Dashboard</a><a href="/portal/search">Invoice search</a></nav>
+    <h1>Branch access</h1>
+    <p>Access is managed in the admin portal. Users &amp; Roles sets each branch’s Owner, Manager and
+      chartered accountants, and the Developer can see every branch. Changes arrive here automatically.</p>
+    <p>${rosterText} ${syncText}</p>
+    ${
+      developerMismatch
+        ? html`<p role="status">The admin portal’s Developer is ${roster?.developer_email}, but this
+          portal’s sign-in bootstrap address is ${bootstrapAddress}. Update ACCESS_DEVELOPER_EMAIL.</p>`
+        : ''
+    }
     ${
       branch
         ? html`<form method="get"><label>Branch <select name="branch">
-      ${branches.map((b) => html`<option ${b.branch_id === branch ? 'selected' : ''}>${b.branch_id}</option>`)}
+      ${branches.map((b) => html`<option value="${b.branch_id}" ${b.branch_id === branch ? 'selected' : ''}>${b.name ?? b.branch_id}</option>`)}
       </select></label><button>View branch</button></form>
-      <h2>Assign access</h2>${grantForm(branch, developer)}
-      <h2>Current grants</h2>
+      <h2>People with access to ${nameOf(branch)}</h2>
       ${
-        !developer && grants.results.some((g) => g.role === 'accountant' && g.eligible)
+        grants.results.some((g) => g.role === 'accountant')
           ? html`<p>Settlement access lets an accountant view this branch’s amounts due and receivable.</p>`
           : ''
       }
@@ -140,21 +152,21 @@ grantRoutes.get('/', async (c) => {
         grants.results.length
           ? html`<ul>${grants.results.map(
               (g) =>
-                html`<li>${g.email} · ${g.role} · ${!g.eligible ? 'Staff assignment required' : g.listed ? 'Listed at last Google allowlist check' : 'Awaiting Google allowlist confirmation'}
-        ${developer || g.role !== 'owner' ? grantForm(branch, developer, g) : ''}
-        ${!developer && g.role === 'accountant' && g.eligible ? settlementGrantForm(branch, g) : ''}</li>`,
+                html`<li>${g.email} · ${g.is_developer ? 'Developer (every branch)' : roleLabels[g.role]} ·
+        ${g.listed ? 'Listed at last Google allowlist check' : 'Awaiting Google allowlist confirmation'}
+        ${g.role === 'accountant' ? settlementGrantForm(branch, g) : ''}</li>`,
             )}</ul>`
-          : 'No grants for this branch.'
+          : 'Nobody has access to this branch yet.'
       }
       <h2>Recent changes</h2>
       ${
         changes.results.length
           ? html`<ul>${changes.results.map(
               (change) =>
-                html`<li><time datetime="${change.changed_at}">${formatDateIN(new Date(change.changed_at))}</time> · ${change.actor} ·
+                html`<li><time datetime="${change.changed_at}">${formatDateIN(new Date(change.changed_at))}</time> · ${change.actor === 'system:staff-roster' ? 'admin portal' : change.actor} ·
           ${change.email} · ${
             change.settlement_enabled === null
-              ? `${change.old_role ?? 'unassigned'} → ${change.new_role ?? 'revoked'}`
+              ? `${change.old_role ? roleLabels[change.old_role] : 'no access'} → ${change.new_role ? roleLabels[change.new_role] : 'removed'}`
               : change.settlement_enabled
                 ? 'Settlement access allowed'
                 : 'Settlement access removed'
@@ -162,60 +174,9 @@ grantRoutes.get('/', async (c) => {
             )}</ul>`
           : 'No recorded changes.'
       }`
-        : html`<p>No branches have been provisioned.</p>`
+        : html`<p>No branches have arrived from the admin portal yet.</p>`
     }
     </main></body></html>`)
-})
-
-grantRoutes.post('/', accessFormLimit, async (c) => {
-  if (c.req.header('origin') !== new URL(c.req.url).origin)
-    return c.text('Same-origin form required.', 403)
-  if (c.req.header('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded') {
-    return c.text('Expected an access form.', 415)
-  }
-  const parsed = form.safeParse(await c.req.parseBody({ all: true }))
-  if (!parsed.success) return c.text('Check the branch, Gmail address and role.', 400)
-  const { branch, email, expected, role } = parsed.data
-  const actor = c.get('email')
-  const designated = developerEmail(c.env)
-  const developer = actor === designated
-  if (email === designated || (!developer && (role === 'owner' || expected === 'owner'))) {
-    return c.text('This grant cannot be assigned by this account.', 403)
-  }
-  const authorized = c.env.DB.prepare(
-    `SELECT 1 FROM (${managedBranches}) WHERE branch_id = ?3`,
-  ).bind(Number(developer), actor, branch)
-  if (!(await authorized.first()))
-    return c.text('Access management permission required for this branch.', 403)
-  const changeId = crypto.randomUUID()
-  const nextRole = role === 'revoke' ? null : role
-  // Recheck actor, branch, target eligibility and displayed prior role inside the same write transaction.
-  const audit =
-    c.env.DB.prepare(`INSERT INTO invoice_grant_change (id, actor, email, branch_id, old_role, new_role)
-    SELECT ?4, ?2, ?5, b.branch_id, g.role, ?6 FROM (${managedBranches}) b
-    LEFT JOIN invoice_grant g ON g.branch_id = b.branch_id AND g.email = ?5
-    WHERE b.branch_id = ?3 AND g.role IS ?7 AND g.role IS NOT ?6
-    AND (?6 IS NULL OR ?6 = 'accountant' OR EXISTS (SELECT 1 FROM invoice_staff_assignment s
-      WHERE s.branch_id = b.branch_id AND s.email = ?5 AND s.role = ?6))`).bind(
-      Number(developer),
-      actor,
-      branch,
-      changeId,
-      email,
-      nextRole,
-      expected === 'none' ? null : expected,
-    )
-  const mutation =
-    nextRole === null
-      ? c.env.DB.prepare(`DELETE FROM invoice_grant WHERE (email, branch_id) IN
-        (SELECT email, branch_id FROM invoice_grant_change WHERE id = ?)`)
-      : c.env.DB.prepare(`INSERT INTO invoice_grant(email, branch_id, role)
-        SELECT email, branch_id, new_role FROM invoice_grant_change WHERE id = ?
-        ON CONFLICT(email, branch_id) DO UPDATE SET role = excluded.role`)
-  const [written] = await c.env.DB.batch([audit, mutation.bind(changeId)])
-  if (written?.meta.changes !== 1)
-    return c.text('No change saved. Check the current grant and verified staff assignment.', 409)
-  return c.redirect(`/portal/access?branch=${encodeURIComponent(branch)}`, 303)
 })
 
 grantRoutes.post('/settlements', accessFormLimit, async (c) => {
@@ -224,7 +185,7 @@ grantRoutes.post('/settlements', accessFormLimit, async (c) => {
   if (c.req.header('content-type')?.split(';')[0] !== 'application/x-www-form-urlencoded')
     return c.text('Expected an access form.', 415)
   const parsed = settlementFormInput.safeParse(await c.req.parseBody({ all: true }))
-  if (!parsed.success) return c.text('Check the branch, Gmail address and settlement access.', 400)
+  if (!parsed.success) return c.text('Check the branch, email address and settlement access.', 400)
   const { branch, email, enabled } = parsed.data
   const actor = c.get('email')
   const { DB: db } = c.env

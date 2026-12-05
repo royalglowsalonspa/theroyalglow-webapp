@@ -25,8 +25,12 @@
  ************************************************************/
 
 export * from './amount-in-words'
+export * from './credit-note'
 export * from './email'
+export * from './gstr1'
+export * from './gstr3b'
 export * from './invoice-number'
 export * from './payment-display'
 export * from './pdf'
+export * from './portal-roster'
 export * from './tax'

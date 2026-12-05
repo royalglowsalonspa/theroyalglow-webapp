@@ -85,6 +85,9 @@ export const dailySalesSummary = pgTable(
 // One row per month, branch, issuer GSTIN and SAC code (multi-branch R6.5),
 // aggregated from the stored invoice amounts, never from current rates. The
 // issuer GSTIN is null for a branch without one (pre-launch test invoices).
+// The amounts are net of the credit notes issued in the month (CGST Act
+// s.34(2)); the credited_* columns show what they took off, so the invoiced
+// amount is the net plus the credited.
 export const monthlyGstSummary = pgTable(
   'monthly_gst_summary',
   {
@@ -99,6 +102,9 @@ export const monthlyGstSummary = pgTable(
     cgstPaise: integer('cgst_paise').notNull().default(0),
     sgstPaise: integer('sgst_paise').notNull().default(0),
     invoiceCount: integer('invoice_count').notNull().default(0),
+    creditNoteCount: integer('credit_note_count').notNull().default(0),
+    creditedTaxableValuePaise: integer('credited_taxable_value_paise').notNull().default(0),
+    creditedGstAmountPaise: integer('credited_gst_amount_paise').notNull().default(0),
     sacCode: text('sac_code').notNull().default('999721'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },

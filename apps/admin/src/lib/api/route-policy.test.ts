@@ -107,6 +107,9 @@ function guardProblem(policies: RoutePolicy[], source: string): string | null {
   if (policies.includes('job') && !has('verifyQStashSignature(')) {
     return 'a job must verify its QStash signature'
   }
+  if (policies.includes('portal') && !has('verifyPortalCommand(')) {
+    return 'an invoice portal handler must verify the portal signature'
+  }
   if (policies.includes('settlement') && !has('requireSettlementViewer(')) {
     return 'a settlement handler must check the viewer with requireSettlementViewer'
   }

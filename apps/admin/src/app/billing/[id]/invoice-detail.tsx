@@ -44,12 +44,16 @@
 'use client'
 
 import { formatSplitPayment } from '@rgss/business'
-import type { SplitCheckoutTenders } from '@rgss/types'
+import {
+  CREDIT_NOTE_REASON_LABELS,
+  type CreditNoteReason,
+  type SplitCheckoutTenders,
+} from '@rgss/types'
 
 import { cn } from '@rgss/ui/lib/utils'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
 import Link from 'next/link'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useId, useMemo } from 'react'
 import { CorrectionHistory, MembershipCorrectionForm } from '@/components/membership/corrections'
 import { type AdminColumnDef, DataTable } from '@/components/ui/data-table'
 import { ErrorState } from '@/components/ui/state/error-state'
@@ -107,10 +111,26 @@ interface Invoice {
   items: InvoiceItem[]
 }
 
+/** A credit note issued against this invoice after an approved refund. */
+interface InvoiceCreditNote {
+  id: string
+  creditNoteNumber: string
+  taxPointAt: string
+  reason: CreditNoteReason
+  note: string
+  amountPaise: number
+  taxableValuePaise: number
+  gstPaise: number
+  approvedBy: string
+  /** Unspent gems of the invoice the credit note took back. */
+  gemsReversed?: number
+}
+
 type InvoiceDetailData = {
   invoice: Invoice
   corrections?: MembershipCorrection[]
   correctionTarget?: CorrectionTarget | null
+  creditNotes?: InvoiceCreditNote[]
 }
 
 /** The GST rate the lines share (500 → "5%"), or null when they differ or carry none. */
@@ -216,6 +236,10 @@ export function InvoiceDetail({ invoiceId }: { invoiceId: string }) {
       ) : (
         <>
           <InvoiceBody invoice={state.data.invoice} columns={columns} />
+          <CreditNotes
+            creditNotes={state.data.creditNotes ?? []}
+            totalPaise={state.data.invoice.totalAmountPaise}
+          />
           <CorrectionHistory corrections={state.data.corrections ?? []} linkTo="membership" />
           {state.data.correctionTarget && (
             <MembershipCorrectionForm target={state.data.correctionTarget} onSaved={retry} />
@@ -223,6 +247,59 @@ export function InvoiceDetail({ invoiceId }: { invoiceId: string }) {
         </>
       )}
     </div>
+  )
+}
+
+/**
+ * Credit notes reduce an invoice without changing it (CGST Act s.34). The
+ * branch Owner approves them in the invoice portal; Admin issues them.
+ */
+function CreditNotes({
+  creditNotes,
+  totalPaise,
+}: {
+  creditNotes: readonly InvoiceCreditNote[]
+  totalPaise: number
+}) {
+  const heading = useId()
+  if (creditNotes.length === 0) return null
+  const credited = creditNotes.reduce((sum, note) => sum + note.amountPaise, 0)
+  return (
+    <section
+      aria-labelledby={heading}
+      className="space-y-3 rounded-cards border border-cloud-gray bg-canvas-white p-5"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id={heading} className="font-ui font-medium text-cocoa-dark">
+          Credit notes
+        </h2>
+        <p className="font-sans text-sm text-warm-gray">
+          Net after credit notes{' '}
+          <span className="font-ui tabular-nums text-cocoa-dark">
+            {formatINRWithPaise(totalPaise - credited)}
+          </span>
+        </p>
+      </div>
+      <ul className="divide-y divide-cloud-gray">
+        {creditNotes.map((note) => (
+          <li key={note.id} className="space-y-1 py-3 font-sans text-sm text-warm-gray">
+            <p className="flex flex-wrap justify-between gap-2 font-medium text-cocoa-dark">
+              <span className="font-mono text-xs">{note.creditNoteNumber}</span>
+              <span className="font-ui tabular-nums">− {formatINRWithPaise(note.amountPaise)}</span>
+            </p>
+            <p>
+              {CREDIT_NOTE_REASON_LABELS[note.reason]} · taxable{' '}
+              {formatINRWithPaise(note.taxableValuePaise)} · GST {formatINRWithPaise(note.gstPaise)}
+              {note.gemsReversed ? ` · ${note.gemsReversed} gems taken back` : ''}
+            </p>
+            <p className="break-words">{note.note}</p>
+            <p className="text-xs text-dusty-gray">
+              {formatDateTimeIST(note.taxPointAt)} · approved by {note.approvedBy}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

@@ -125,8 +125,7 @@ jobs:
           INVOICE_ROSTER_SOURCE: ${{ vars.INVOICE_ROSTER_SOURCE }}
           INVOICE_EVENTS_URL: ${{ vars.INVOICE_EVENTS_URL }}
           INVOICE_EVENTS_SOURCE: ${{ vars.INVOICE_EVENTS_SOURCE }}
-          INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: ${{ vars.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID }}
-          INVOICE_AUTOMATIC_EMAIL_START_AT: ${{ vars.INVOICE_AUTOMATIC_EMAIL_START_AT }}
+          INVOICE_COMMANDS_SOURCE: ${{ vars.INVOICE_COMMANDS_SOURCE }}
         run: bunx sst deploy --stage "$SST_STAGE"
 
       # There is no `sst outputs` subcommand (checked against sst 4.17.1), so the

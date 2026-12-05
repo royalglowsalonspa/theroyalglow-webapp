@@ -5,6 +5,7 @@ import {
   invoiceRecoveryEventSchema,
 } from '@rgss/types'
 import { snapshotHash } from './contracts'
+import { dispatchInvoice, isAutomaticDeliveryEligible } from './delivery'
 import type { InvoiceEnv } from './env'
 import { signedBody } from './signed-body'
 
@@ -20,6 +21,7 @@ export async function ingest(
   request: Request,
   env: InvoiceEnv,
   recover = false,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<Response> {
   const raw = await signedBody(
     request,
@@ -112,8 +114,18 @@ export async function ingest(
     WHERE i.id = ? AND i.event_id = ? AND i.snapshot_hash = ?
     ON CONFLICT (invoice_id, line_number) DO NOTHING
   `).bind(receivedAt, JSON.stringify(invoice.items), invoiceId, eventId, hash)
+  // A split payment's tenders, for the books (0039); none for a single tender.
+  const projectTenders = env.DB.prepare(`
+    INSERT INTO invoice_payment_tender (invoice_id, position, method, amount_paise)
+    SELECT i.id, t.key, t.value ->> '$.method', t.value ->> '$.amountPaise'
+    FROM issued_invoice i
+    JOIN invoice_register_fact f ON f.invoice_id = i.id AND f.has_split_payment = 1
+    CROSS JOIN json_each(?) t
+    WHERE i.id = ? AND i.event_id = ? AND i.snapshot_hash = ?
+    ON CONFLICT (invoice_id, position) DO NOTHING
+  `).bind(JSON.stringify(invoice.paymentTenders ?? []), invoiceId, eventId, hash)
   if (existing) {
-    await env.DB.batch([projectHeader, projectLines])
+    await env.DB.batch([projectHeader, projectLines, projectTenders])
     return new Response(null, { status: 204 })
   }
 
@@ -134,15 +146,9 @@ export async function ingest(
     key,
     Number(recover),
   )
-  const writes = [insert, projectHeader, projectLines]
-  if (
-    !recover &&
-    delivery &&
-    bookingId &&
-    invoice.invoiceType === 'service' &&
-    invoice.taxReviewStatus === 'reviewed' &&
-    invoice.customer.email
-  ) {
+  const writes = [insert, projectHeader, projectLines, projectTenders]
+  const emailNow = !recover && Boolean(delivery) && isAutomaticDeliveryEligible(parsed.data)
+  if (emailNow) {
     writes.push(
       env.DB.prepare(`
       INSERT INTO invoice_delivery (operation_id, invoice_id, due_at)
@@ -154,7 +160,14 @@ export async function ingest(
   }
   const [write] = await env.DB.batch(writes)
   if (!write) throw new Error('Invoice insert did not return a result')
-  if (write.meta.changes === 1) return new Response(null, { status: 201 })
+  if (write.meta.changes === 1) {
+    // Start the PDF and email now instead of waiting for the next sweep. The
+    // queued operation is durable, so the scheduled sweep retries a failure.
+    if (emailNow && ctx && env.INVOICE_DISPATCH_ON_INGEST !== 'false') {
+      ctx.waitUntil(dispatchInvoice(env, invoiceId).catch(() => undefined))
+    }
+    return new Response(null, { status: 201 })
+  }
 
   const replay = await env.DB.prepare(
     'SELECT 1 FROM issued_invoice WHERE id = ? AND event_id = ? AND snapshot_hash = ?',

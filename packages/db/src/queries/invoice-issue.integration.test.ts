@@ -211,6 +211,8 @@ describe.skipIf(!LIVE)('issuing invoices against a live database', () => {
   afterAll(async () => {
     const like = `${PREFIX}%`
     await db.batch([
+      // Issue records are kept outside a test fixture (0049).
+      db.execute(sql`select set_config('rgss.ledger_fixture', 'on', true)`),
       db.execute(
         sql`delete from invoice_item where invoice_id in (select id from invoice where branch_id like ${like})`,
       ),
@@ -433,7 +435,7 @@ describe.skipIf(!LIVE)('issuing invoices against a live database', () => {
     expect(await counterOf(BRANCH_A)).toBe(6)
   })
 
-  it('keeps an issued invoice’s facts and lines, but records its payment details', async () => {
+  it('keeps an issued invoice’s facts, lines and payment, but records its PDF and notes', async () => {
     const id = `${PREFIX}_seq1`
     expect(
       await failure(
@@ -455,13 +457,25 @@ describe.skipIf(!LIVE)('issuing invoices against a live database', () => {
       ),
     ).toMatch(/belongs to an issued invoice/)
 
+    // Once paid, the tender is part of the record the portal reconciles (0049).
+    const before = await queryRow(sql`select payment_method from invoice where id = ${id}`)
+    expect(
+      await failure(
+        db.execute(sql`
+          update invoice
+             set payment_method = case when payment_method = 'card' then 'cash'::payment_method
+                                       else 'card'::payment_method end
+           where id = ${id}`),
+      ),
+    ).toMatch(/is issued and paid; its payment facts can't change/)
+
     await db.execute(sql`
       update invoice
-         set payment_method = 'card', pdf_url = 'https://example.invalid/zz.pdf', notes = 'ZZ IT'
+         set pdf_url = 'https://example.invalid/zz.pdf', notes = 'ZZ IT'
        where id = ${id}`)
     expect(
       await queryRow(sql`select payment_method, pdf_url, notes from invoice where id = ${id}`),
-    ).toEqual({ payment_method: 'card', pdf_url: 'https://example.invalid/zz.pdf', notes: 'ZZ IT' })
+    ).toEqual({ ...before, pdf_url: 'https://example.invalid/zz.pdf', notes: 'ZZ IT' })
   })
 
   it('bills a booking once', async () => {
@@ -606,10 +620,15 @@ describe.skipIf(!LIVE)('issuing invoices against a live database', () => {
     const withoutCreatedAt = (rows: typeof first) => rows.map(({ createdAt: _at, ...row }) => row)
     expect(withoutCreatedAt(await rowsOfB())).toEqual(withoutCreatedAt(first))
 
-    // An invoice that is no longer paid drops out of the month.
-    await db.execute(
-      sql`update invoice set payment_status = 'refunded' where id = ${`${PREFIX}_gst2`}`,
-    )
+    // An invoice that is not paid stays out of the month. A paid invoice never
+    // becomes unpaid (0049: refunds are credit notes), so only a fixture can
+    // build one.
+    await db.batch([
+      db.execute(sql`select set_config('rgss.ledger_fixture', 'on', true)`),
+      db.execute(
+        sql`update invoice set payment_status = 'refunded' where id = ${`${PREFIX}_gst2`}`,
+      ),
+    ])
     const after = await rowsOfB()
     expect(after.map((r) => [r.sacCode, r.invoiceCount])).toEqual([
       ['999721', 2],

@@ -1,4 +1,3 @@
-import { developerEmail } from './auth'
 import type { InvoiceEnv } from './env'
 import type { MonthlyCloseDraft } from './monthly-close-store'
 
@@ -28,7 +27,6 @@ export async function listMonthlyCloseReviews(
   email: string,
   draft: MonthlyCloseDraft,
 ): Promise<MonthlyCloseReview[]> {
-  if (email === developerEmail(env)) return []
   const { results } = await env.DB.prepare(`
     SELECT ${columns} FROM invoice_monthly_close_review
     WHERE draft_id = ?3 AND sha256 = ?4
@@ -45,7 +43,6 @@ export async function recordMonthlyCloseReview(
   draft: MonthlyCloseDraft,
   review: Omit<MonthlyCloseReview, 'draftId' | 'sha256'>,
 ): Promise<MonthlyCloseReview | null> {
-  if (review.actor === developerEmail(env)) return null
   const authorized = `EXISTS (${draftGrant} AND g.role = 'owner')`
   const { actor, outcome, note, recordedAt } = review
   const id = review.id.toLowerCase()

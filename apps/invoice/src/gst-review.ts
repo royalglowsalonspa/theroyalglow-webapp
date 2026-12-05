@@ -1,5 +1,7 @@
 import { formatINR, IST_TIME_ZONE, istMonthBounds, istToday } from '@rgss/business'
 import { html } from 'hono/html'
+import type { CreditNoteSummary } from './credit-note-register'
+import { discussLink } from './discussion-page'
 import type { GstSummary } from './gst-summary'
 import { monthlyCloseLink } from './monthly-close-page'
 
@@ -18,9 +20,12 @@ export async function renderGstReview(
   result: GstSummary | Response,
   month: string,
   branch?: string,
+  creditResult?: CreditNoteSummary | Response,
 ) {
   const summary = result instanceof Response ? null : result
   const error = result instanceof Response ? await result.text() : null
+  const credits = creditResult instanceof Response ? null : (creditResult ?? null)
+  const creditError = creditResult instanceof Response ? await creditResult.text() : null
   const query = new URLSearchParams(branch ? { month, branch } : { month }).toString()
   const period = periodFormat.format(new Date(`${month}-01T00:00:00Z`))
   const firstDay = `${month}-01`
@@ -37,7 +42,7 @@ export async function renderGstReview(
         <p>${period} (IST) · ${branch ?? 'All assigned branches'}</p>
         ${
           summary
-            ? html`<p class="dashboard-note">Based on invoices received by the portal. Figures reflect payment and tax facts saved at issuance. Review credits, refunds, and filing adjustments separately.</p>
+            ? html`<p class="dashboard-note">Based on invoices received by the portal. Figures reflect payment and tax facts saved at issuance. Credit notes are listed below and reduce GST in the month they were issued.</p>
         <dl class="dashboard-totals">
           <div><dt>Reviewed GST</dt><dd>${formatINR(summary.reviewed.gstPaise)}</dd>
             <small>${summary.reviewed.invoiceCount} ${summary.reviewed.invoiceCount === 1 ? 'invoice' : 'invoices'} · ${formatINR(summary.reviewed.taxablePaise)} taxable</small></div>
@@ -53,10 +58,45 @@ export async function renderGstReview(
         }</p>`
             : html`<p role="status" class="dashboard-note">${error}</p>`
         }
+        ${
+          summary && credits
+            ? html`<section aria-labelledby="gst-credits">
+          <h2 id="gst-credits">Credit notes issued this month</h2>
+          <dl class="dashboard-totals">
+            <div><dt>Reviewed GST credited</dt><dd>${formatINR(credits.reviewed.gstPaise)}</dd>
+              <small>${credits.reviewed.creditNoteCount} ${credits.reviewed.creditNoteCount === 1 ? 'credit note' : 'credit notes'} · ${formatINR(credits.reviewed.taxablePaise)} taxable</small></div>
+            <div><dt>Net reviewed GST</dt><dd>${formatINR(summary.reviewed.gstPaise - credits.reviewed.gstPaise)}</dd>
+              <small>Invoices less credit notes · ${formatINR(summary.reviewed.taxablePaise - credits.reviewed.taxablePaise)} taxable</small></div>
+            <div><dt>Provisional GST credited</dt><dd>${formatINR(credits.provisional.gstPaise)}</dd>
+              <small>${credits.provisional.creditNoteCount} ${credits.provisional.creditNoteCount === 1 ? 'credit note' : 'credit notes'}</small></div>
+          </dl>
+          ${
+            credits.groups.length
+              ? html`<div class="gst-review-table" role="region" aria-label="Credit notes by branch, SAC and rate" tabindex="0">
+            <table aria-labelledby="gst-credits">
+              <thead><tr><th scope="col">Branch and GSTIN</th><th scope="col">SAC and rate</th><th scope="col">Taxable credited</th><th scope="col">GST credited</th></tr></thead>
+              <tbody>${credits.groups.map(
+                (group) => html`
+                <tr><th scope="row">${group.branchId}<small>${group.gstin ?? 'GSTIN missing'} · ${group.reviewStatus}</small></th>
+                <td>${group.sacCode ?? 'SAC missing'}<small>${group.rateBps / 100}% · ${group.lineCount} ${group.lineCount === 1 ? 'line' : 'lines'}</small></td>
+                <td>${formatINR(group.taxablePaise)}</td>
+                <td>${formatINR(group.gstPaise)}<small>CGST ${formatINR(group.cgstPaise)}<br>SGST ${formatINR(group.sgstPaise)}</small></td></tr>`,
+              )}</tbody>
+            </table></div>`
+              : html`<p>No credit notes were issued in this selection.</p>`
+          }
+        </section>`
+            : creditError
+              ? html`<p role="status" class="dashboard-note">${creditError}</p>`
+              : ''
+        }
         <nav aria-label="Invoice exports">
           <a href="/portal/reports/invoices.csv?${query}">Invoice register (CSV)</a>
+          <a href="/portal/reports/credit-notes.csv?${query}">Credit note register (CSV)</a>
           ${summary ? html`<a href="/portal/reports/line-tax.csv?${query}">Line-tax register (CSV)</a>` : ''}
           <a href="${monthlyCloseLink(month, branch)}">Monthly close drafts</a>
+          <a href="/portal/reports/gstr1?${new URLSearchParams({ month })}">GSTR-1 by GSTIN</a>
+          ${branch ? html`<a href="${discussLink('month', month, branch)}">Discuss this month</a>` : ''}
         </nav>
         <section aria-labelledby="line-tax-range">
           <h2 id="line-tax-range">Export tax lines by date</h2>

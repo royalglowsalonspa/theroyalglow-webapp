@@ -50,6 +50,9 @@ const REFUSALS = {
   membership_correction_target: 'target',
   membership_correction_actor: 'actor',
   membership_correction_balance: 'balance',
+  // The pool check also counts minutes given up for refunds (0053), which the
+  // correction guard's own balance check doesn't see.
+  spa_membership_reserved_check: 'balance',
   membership_correction_settlement_reversed: 'settlement',
 } as const
 
@@ -63,7 +66,7 @@ export async function recordMembershipCorrection(
     db
       .select({
         remainingMinutes: sql<number>`${spaMembership.totalHoursMinutes} - ${spaMembership.usedHoursMinutes}
-      - ${spaMembership.reservedMinutes}`,
+      - ${spaMembership.reservedMinutes} - ${spaMembership.surrenderedMinutes}`,
       })
       .from(spaMembership)
       .where(eq(spaMembership.id, membershipId))

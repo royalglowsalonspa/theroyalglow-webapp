@@ -11,6 +11,7 @@ const issuer = 'https://rgss-fixture.cloudflareaccess.com'
 const audience = 'invoice-runtime-test'
 const secret = randomBytes(32).toString('hex')
 const rosterSecret = randomBytes(32).toString('hex')
+const commandSecret = randomBytes(32).toString('hex')
 const rendererSecret = randomBytes(32).toString('hex')
 const rendererCutover = '2025-12-31T18:30:00.000Z'
 const webhookKey = randomBytes(24)
@@ -61,6 +62,61 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
   )
   modules.sort((a, b) => Number(b.type === 'ESModule') - Number(a.type === 'ESModule'))
   const attempts = []
+  const creditNoteRequests = []
+  /** Answers the fake Admin gives next, oldest first; otherwise it issues. */
+  const adminAnswers = []
+  const issuedCreditNote = (command) => {
+    const n = creditNoteRequests.length
+    const taxable = Math.round((command.amountPaise * 10_000) / 10_500)
+    const tax = command.amountPaise - taxable
+    const cgst = Math.floor(tax / 2)
+    return {
+      version: 1,
+      type: 'credit_note.issued',
+      creditNote: {
+        id: `cn-${command.requestId.slice(0, 8)}`,
+        number: `TEST/CN2627/${String(n).padStart(4, '0')}`,
+        branchId: command.branchId,
+        invoiceId: command.invoiceId,
+        invoiceNumber: command.invoiceNumber,
+        invoiceIssuedAt: '2026-11-25T19:00:00.000Z',
+        issuedAt: new Date().toISOString(),
+        financialYear: '2627',
+        sequenceNumber: n,
+        reason: command.reason,
+        note: command.note,
+        taxReviewStatus: 'reviewed',
+        refundRequestId: command.requestId,
+        seller: {
+          name: 'Royal Glow test branch',
+          legalName: null,
+          gstin: null,
+          addressLines: ['Synthetic address, Bengaluru'],
+          state: null,
+        },
+        customer: { name: 'Zoë Martín', email: 'refund.customer@example.com' },
+        lines: [
+          {
+            lineNumber: command.lineNumbers[0],
+            name: 'Sample service',
+            sacCode: '999721',
+            rateBps: 500,
+            amountPaise: command.amountPaise,
+            taxableValuePaise: taxable,
+            cgstPaise: cgst,
+            sgstPaise: tax - cgst,
+          },
+        ],
+        totals: {
+          amountPaise: command.amountPaise,
+          taxableValuePaise: taxable,
+          cgstPaise: cgst,
+          sgstPaise: tax - cgst,
+          gstPaise: tax,
+        },
+      },
+    }
+  }
   const providerResponses = new Map()
   let failNextDelivery = false
   let callbackBeforeAck
@@ -104,10 +160,14 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         INVOICE_PDF_HMAC_SECRET: rendererSecret,
         INVOICE_PDF_RENDER_FROM: legacyResendEnabled ? rendererCutover : 'invalid-date',
         INVOICE_EMAIL_ENABLED: 'true',
+        // The second run checks immediate dispatch; the first keeps sweeps deterministic.
+        INVOICE_DISPATCH_ON_INGEST: legacyResendEnabled ? 'false' : 'true',
         ...(legacyResendEnabled ? { INVOICE_LEGACY_RESEND_ENABLED: 'true' } : {}),
         RESEND_API_KEY: 'fixture-resend-key',
         RESEND_FROM_EMAIL: 'Royal Glow <test@example.invalid>',
         RESEND_WEBHOOK_SECRET: `whsec_${webhookKey.toString('base64')}`,
+        INVOICE_COMMANDS_URL: 'https://admin.staging.test/api/invoice-portal/credit-notes',
+        INVOICE_COMMANDS_SECRET: commandSecret,
       },
       d1Databases: ['DB', 'RESTORE_DB'],
       r2Buckets: ['FILES', 'RESTORE_FILES'],
@@ -135,6 +195,21 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
             policy.include = body.include
           } else assert.equal(request.method, 'GET')
           return Response.json({ success: true, result: policy })
+        }
+        if (new URL(request.url).hostname === 'admin.staging.test') {
+          // Admin's credit-note endpoint: checks the portal's signature, then answers.
+          const body = await request.text()
+          const timestamp = request.headers.get('x-rgss-timestamp')
+          assert.equal(
+            request.headers.get('x-rgss-signature'),
+            createHmac('sha256', commandSecret).update(`${timestamp}.${body}`).digest('hex'),
+          )
+          const command = JSON.parse(body)
+          creditNoteRequests.push(command)
+          const answer = adminAnswers.shift()
+          return answer
+            ? answer(command)
+            : Response.json(issuedCreditNote(command), { status: 201 })
         }
         if (new URL(request.url).hostname === 'api.resend.com') {
           const key = request.headers.get('idempotency-key')
@@ -166,6 +241,14 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
   try {
     const db = await runtime.getD1Database('DB')
     const files = await runtime.getR2Bucket('FILES')
+    // Builds a historic or impossible row past the state-machine triggers of
+    // migration 0032, inside one transaction.
+    const stateFixture = (...statements) =>
+      db.batch([
+        db.prepare("INSERT INTO invoice_state_fixture (reason) VALUES ('runtime test fixture')"),
+        ...statements,
+        db.prepare('DELETE FROM invoice_state_fixture'),
+      ])
     const grants = [
       ['owner.test@gmail.com', 'branch-1', 'owner'],
       ['ca.test@gmail.com', 'branch-1', 'accountant'],
@@ -219,6 +302,63 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         },
       })
     }
+    // Admin manages access and sends the complete list as a signed roster.
+    const rosterBranches = [
+      { id: 'branch-1', name: 'Rayasandra test' },
+      { id: 'branch-2', name: 'Marathahalli test' },
+    ]
+    const rosterGrants = new Map(
+      grants.map(([email, branchId, role]) => [`${branchId}|${email}`, role]),
+    )
+    let rosterRevision = 1_000
+    const importRoster = (data, key = rosterSecret, timestamp = Date.now()) => {
+      const body = typeof data === 'string' ? data : JSON.stringify(data)
+      return call('/internal/v1/staff-roster', {
+        method: 'POST',
+        body,
+        headers: {
+          'x-rgss-timestamp': String(timestamp),
+          'x-rgss-signature': createHmac('sha256', key)
+            .update(`${timestamp}.${body}`)
+            .digest('hex'),
+        },
+      })
+    }
+    const roster = (overrides = {}) => {
+      const assignments = [...rosterGrants].map(([key, role]) => {
+        const [branchId, email] = key.split('|')
+        return { branchId, email, role }
+      })
+      const named = new Set(rosterBranches.map((branch) => branch.id))
+      const extra = [...new Set(assignments.map((entry) => entry.branchId))]
+        .filter((id) => !named.has(id))
+        .map((id) => ({ id, name: id }))
+      return {
+        version: 2,
+        type: 'staff.roster',
+        source: 'staging',
+        revision: ++rosterRevision,
+        developer,
+        branches: [...rosterBranches, ...extra],
+        assignments,
+        ...overrides,
+      }
+    }
+    // Some cases seed D1 directly as if an earlier roster had arrived. Start
+    // each change from the portal's current grants, as Admin's next roster would.
+    const grantAccess = async (email, branchId, role) => {
+      const { results } = await db
+        .prepare(`SELECT email, branch_id AS branchId, role FROM invoice_effective_grant
+          WHERE email IS NOT (SELECT developer_email FROM invoice_roster_state WHERE id = 1)`)
+        .all()
+      rosterGrants.clear()
+      for (const grant of results) rosterGrants.set(`${grant.branchId}|${grant.email}`, grant.role)
+      const key = `${branchId}|${email.trim().toLowerCase()}`
+      if (role) rosterGrants.set(key, role)
+      else rosterGrants.delete(key)
+      assert.equal((await importRoster(roster())).status, 201)
+    }
+    assert.equal((await importRoster(roster())).status, 201)
 
     await t.test(
       'serves the signed Admin PDF contract without changing invoice records',
@@ -392,131 +532,183 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
             ...service,
             eventId: 'cutover-automated',
             invoiceId: 'cutover-automated',
-            invoice: { ...service.invoice, invoiceNumber: 'CUTOVER-WORKER' },
+            invoice: { ...service.invoice, invoiceNumber: 'CUTOVER/2627/000001' },
             delivery: { mode: 'automatic', completed: true, paid: true },
           })
         ).status,
         201,
       )
-      await db
-        .prepare(
+      // The arriving invoice starts its own email, without waiting for a sweep.
+      const deliveryState = () =>
+        db
+          .prepare("SELECT state FROM invoice_delivery WHERE invoice_id = 'cutover-automated'")
+          .first('state')
+      for (
+        let wait = 0;
+        wait < 100 && !['retry', 'accepted'].includes(await deliveryState());
+        wait++
+      )
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(await deliveryState(), 'retry')
+      assert.equal(attempts.length, 1)
+      const [immediate] = attempts
+      assert.equal(immediate.body.subject, 'Your Royal Glow invoice CUTOVER/2627/000001')
+      assert.deepEqual(immediate.body.to, ['cutover@example.invalid'])
+      assert.match(immediate.body.html, /Invoice CUTOVER\/2627\/000001/)
+      assert.match(immediate.body.text, /CUTOVER\/2627\/000001 is attached/)
+      assert.equal(immediate.body.attachments[0].filename, 'CUTOVER-2627-000001.pdf')
+      await stateFixture(
+        db.prepare(
           "UPDATE invoice_delivery SET state = 'accepted' WHERE invoice_id = 'cutover-automated'",
-        )
-        .run()
+        ),
+      )
+
+      // A paid membership purchase is emailed too; its ₹0 session record is not.
+      const purchase = {
+        ...service,
+        eventId: 'membership-purchase',
+        invoiceId: 'membership-purchase',
+        bookingId: null,
+        invoice: {
+          ...service.invoice,
+          invoiceNumber: 'CUTOVER/2627/000002',
+          bookingNumber: null,
+          invoiceType: 'membership_purchase',
+        },
+        delivery: { mode: 'automatic', completed: true, paid: true },
+      }
+      assert.equal((await send(purchase)).status, 201)
+      for (let wait = 0; wait < 100 && attempts.length < 2; wait++)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(attempts.length, 2)
+      assert.equal(attempts[1].body.subject, 'Your Royal Glow invoice CUTOVER/2627/000002')
+      const session = {
+        ...service,
+        eventId: 'membership-session',
+        invoiceId: 'membership-session',
+        bookingId: 'session-booking',
+        invoice: {
+          ...service.invoice,
+          invoiceNumber: 'CUTOVER/2627/000003',
+          invoiceType: 'membership_session',
+          items: [{ ...service.invoice.items[0], unitPricePaise: 0, totalPricePaise: 0 }],
+          totals: {
+            subtotalPaise: 0,
+            discountPaise: 0,
+            taxableValuePaise: 0,
+            cgstPaise: 0,
+            sgstPaise: 0,
+            gstPaise: 0,
+            totalPaise: 0,
+          },
+        },
+        delivery: { mode: 'automatic', completed: true, paid: true },
+      }
+      assert.equal((await send(session)).status, 201)
+      assert.equal(
+        await db
+          .prepare(
+            "SELECT count(*) AS total FROM invoice_delivery WHERE invoice_id = 'membership-session'",
+          )
+          .first('total'),
+        0,
+      )
+
       const automaticPage = '/portal/invoices/cutover-automated/email'
       const automatic = await call(automaticPage, { headers: owner })
       assert.equal(automatic.status, 200)
       assert.match(await automatic.text(), /Queue invoice email/)
       assert.equal((await queue(automaticPage)).status, 303)
-      assert.equal(attempts.length, 0)
+      assert.equal(attempts.length, 2)
       return
     }
     const worker = await runtime.getWorker()
     const sweep = () => worker.scheduled({ cron: '*/5 * * * *' })
     const accessPath = '/portal/access'
-    const edit = (
-      identity,
-      email,
-      role,
-      expected = 'none',
-      branch = 'branch-1',
-      origin = 'https://invoice.staging.test',
-    ) =>
-      call(accessPath, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { ...identity, origin, 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ email, role, expected, branch }).toString(),
-      })
-    await t.test('branch grants, management-only developer and read-only accountant', async () => {
-      const dev = await access(developer)
-      assert.equal((await call(accessPath)).status, 401)
-      for (const identity of [other, ca, await access('unlisted.test@gmail.com')]) {
-        assert.equal((await call(accessPath, { headers: identity })).status, 403)
-        assert.equal((await edit(identity, 'fixture@gmail.com', 'accountant')).status, 403)
-      }
-      const response = await call(accessPath, { headers: owner })
-      assert.equal(response.headers.get('referrer-policy'), 'same-origin')
-      const ownerPage = await response.text()
-      assert.match(ownerPage, /ca\.test@gmail\.com/)
-      assert.doesNotMatch(ownerPage, /branch-2|other\.test@gmail\.com/)
-      assert.equal((await call(`${accessPath}?branch=branch-2`, { headers: owner })).status, 404)
-      assert.equal(
-        (await edit(owner, 'fixture@gmail.com', 'accountant', 'none', 'branch-2')).status,
-        403,
-      )
-      assert.equal(
-        (
-          await edit(
-            owner,
-            'fixture@gmail.com',
-            'accountant',
-            'none',
-            'branch-1',
-            'https://foreign.test',
-          )
-        ).status,
-        403,
-      )
-      assert.equal((await edit(owner, 'fixture@example.com', 'accountant')).status, 400)
-      assert.equal(
-        (await edit(owner, 'fixture@gmail.com', 'accountant', 'none', 'branch-1', 'null')).status,
-        403,
-      )
-      assert.equal((await edit(owner, developer, 'accountant')).status, 403)
-      assert.equal((await edit(owner, grants[0][0], 'accountant', 'owner')).status, 403)
-      assert.equal((await edit(owner, grants[0][0], 'revoke', 'accountant')).status, 409)
-      assert.equal((await edit(owner, 'fixture@gmail.com', 'manager')).status, 409)
-      assert.equal((await edit(dev, 'fixture@gmail.com', 'owner')).status, 409)
-      assert.equal((await call(`${accessPath}?branch=branch-2`, { headers: dev })).status, 200)
-      for (const path of [search, download])
-        assert.equal((await call(path, { headers: dev })).status, 403)
-      assert.equal(
-        (await call('/portal/home', { headers: dev, redirect: 'manual' })).headers.get('location'),
-        accessPath,
-      )
-      const target = 'new.staff@gmail.com'
-      const member = await access(target)
-      assert.equal((await edit(owner, ' New.Staff@GMAIL.com ', 'accountant')).status, 303)
-      assert.equal((await edit(owner, target, 'accountant')).status, 409)
-      assert.match(await (await call(search, { headers: member })).text(), /TEST\/2627\/000001/)
-      await db
-        .prepare('INSERT INTO invoice_staff_assignment VALUES (?, ?, ?)')
-        .bind(target, 'branch-1', 'manager')
-        .run()
-      assert.equal((await edit(owner, target, 'manager', 'accountant')).status, 303)
-      assert.equal((await edit(owner, target, 'revoke', 'accountant')).status, 409)
-      await db.prepare('DELETE FROM invoice_staff_assignment WHERE email=?').bind(target).run()
-      assert.equal((await call(search, { headers: member })).status, 403)
-      await db
-        .prepare('INSERT INTO invoice_staff_assignment VALUES (?, ?, ?)')
-        .bind(target, 'branch-2', 'owner')
-        .run()
-      assert.equal((await edit(dev, target, 'owner', 'none', 'branch-2')).status, 303)
-      assert.doesNotMatch(
-        await (await call(search, { headers: member })).text(),
-        /TEST\/2627\/000001/,
-      )
-      assert.equal((await edit(owner, target, 'revoke', 'manager')).status, 303)
-      assert.equal((await edit(dev, target, 'revoke', 'owner', 'branch-2')).status, 303)
-      assert.deepEqual(
-        (
-          await db
-            .prepare(
-              'SELECT actor, old_role, new_role FROM invoice_grant_change WHERE email=? ORDER BY rowid',
-            )
-            .bind(target)
-            .all()
-        ).results,
-        [
-          { actor: grants[0][0], old_role: null, new_role: 'accountant' },
-          { actor: grants[0][0], old_role: 'accountant', new_role: 'manager' },
-          { actor: developer, old_role: null, new_role: 'owner' },
-          { actor: grants[0][0], old_role: 'manager', new_role: null },
-          { actor: developer, old_role: 'owner', new_role: null },
-        ],
-      )
+    const formHeaders = (identity) => ({
+      ...identity,
+      origin: 'https://invoice.staging.test',
+      'content-type': 'application/x-www-form-urlencoded',
     })
+    await t.test(
+      'admin roster sets access, the developer sees every branch and accountants read only',
+      async () => {
+        const dev = await access(developer)
+        assert.equal((await call(accessPath)).status, 401)
+        for (const identity of [other, ca, await access('unlisted.test@gmail.com')]) {
+          assert.equal((await call(accessPath, { headers: identity })).status, 403)
+        }
+        for (const identity of [owner, dev]) {
+          const edit = await call(accessPath, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: formHeaders(identity),
+            body: new URLSearchParams({
+              email: 'fixture@gmail.com',
+              role: 'accountant',
+              expected: 'none',
+              branch: 'branch-1',
+            }).toString(),
+          })
+          assert.equal(edit.status, 404)
+        }
+        const response = await call(accessPath, { headers: owner })
+        assert.equal(response.headers.get('referrer-policy'), 'same-origin')
+        const ownerPage = await response.text()
+        assert.match(ownerPage, /ca\.test@gmail\.com · Chartered accountant/)
+        assert.match(ownerPage, /developer\.test@gmail\.com · Developer \(every branch\)/)
+        assert.match(ownerPage, /People with access to Rayasandra test/)
+        assert.match(ownerPage, /managed in the admin portal/)
+        assert.doesNotMatch(ownerPage, /Marathahalli test|other\.test@gmail\.com/)
+        assert.equal((await call(`${accessPath}?branch=branch-2`, { headers: owner })).status, 404)
+        const devPage = await (await call(`${accessPath}?branch=branch-2`, { headers: dev })).text()
+        assert.match(devPage, /other\.test@gmail\.com · Manager/)
+        assert.match(await (await call(search, { headers: dev })).text(), /TEST\/2627\/000001/)
+        assert.equal((await call('/portal/home', { headers: dev })).status, 200)
+
+        // A CA firm's Google Workspace address works as well as a Gmail address.
+        const target = 'New.Staff@Firm.example'
+        const member = await access('new.staff@firm.example')
+        assert.equal((await call(search, { headers: member })).status, 403)
+        await grantAccess(target, 'branch-1', 'accountant')
+        assert.match(await (await call(search, { headers: member })).text(), /TEST\/2627\/000001/)
+        assert.doesNotMatch(await (await call(search, { headers: member })).text(), /Email invoice/)
+        await grantAccess(target, 'branch-1', 'manager')
+        assert.match(await (await call(search, { headers: member })).text(), /Email invoice/)
+        await grantAccess(target, 'branch-1', null)
+        assert.equal((await call(search, { headers: member })).status, 403)
+        assert.deepEqual(
+          (
+            await db
+              .prepare(
+                'SELECT actor, old_role, new_role FROM invoice_grant_change WHERE email=? ORDER BY rowid',
+              )
+              .bind('new.staff@firm.example')
+              .all()
+          ).results,
+          [
+            { actor: 'system:staff-roster', old_role: null, new_role: 'accountant' },
+            { actor: 'system:staff-roster', old_role: 'accountant', new_role: 'manager' },
+            { actor: 'system:staff-roster', old_role: 'manager', new_role: null },
+          ],
+        )
+
+        // Before Admin names a Developer, the bootstrap address sees access status only.
+        assert.equal((await importRoster(roster({ developer: null }))).status, 201)
+        assert.match(
+          await (await call(`${accessPath}?branch=branch-2`, { headers: dev })).text(),
+          /People with access to Marathahalli test/,
+        )
+        assert.equal((await call(search, { headers: dev })).status, 403)
+        // With a grant of its own, that address gets only what the grant gives.
+        rosterGrants.set(`branch-1|${developer}`, 'manager')
+        assert.equal((await importRoster(roster({ developer: null }))).status, 201)
+        assert.equal((await call(accessPath, { headers: dev })).status, 403)
+        rosterGrants.delete(`branch-1|${developer}`)
+        assert.equal((await importRoster(roster())).status, 201)
+        assert.match(await (await call(search, { headers: dev })).text(), /TEST\/2627\/000001/)
+      },
+    )
     assert.equal((await call(search)).status, 401)
     assert.equal(
       (await call(search, { headers: await access(grants[0][0], 'wrong-audience') })).status,
@@ -575,15 +767,14 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       await Promise.all([sync(), sync()])
       assert.equal(policyWrites.length, 1)
       assert.deepEqual(allowed(), [developer, ...grants.map((g) => g[0])].sort())
-      const dev = await access(developer)
-      assert.equal((await edit(dev, caAddress, 'accountant', 'none', 'branch-2')).status, 303)
-      assert.equal((await edit(owner, caAddress, 'revoke', 'accountant')).status, 303)
+      await grantAccess(caAddress, 'branch-2', 'accountant')
+      await grantAccess(caAddress, 'branch-1', null)
       await sync()
       assert.equal(policyWrites.length, 1)
       assert.equal((await call(download, { headers: ca })).status, 404)
       assert.ok(allowed().includes(caAddress))
       policyOffline = true
-      assert.equal((await edit(dev, caAddress, 'revoke', 'accountant', 'branch-2')).status, 303)
+      await grantAccess(caAddress, 'branch-2', null)
       await assert.rejects(sync())
       assert.equal((await call(download, { headers: ca })).status, 403)
       assert.match(
@@ -747,127 +938,106 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           /₹0\.00/,
         )
         assert.equal((await call(dashboard)).status, 401)
-        assert.equal(
-          (
-            await call(dashboard, { headers: await access(developer), redirect: 'manual' })
-          ).headers.get('location'),
-          accessPath,
-        )
+        const developerPage = await (
+          await call(dashboard, { headers: await access(developer) })
+        ).text()
+        assert.match(developerPage, /₹1,500\.00/)
+        assert.match(developerPage, /<option value="branch-2" >Marathahalli test<\/option>/)
         const managerPage = await (await call(dashboard, { headers: other })).text()
         assert.match(managerPage, /other-branch/)
         assert.doesNotMatch(managerPage, /later-december/)
-        assert.equal((await edit(owner, grants[1][0], 'accountant')).status, 303)
+        await grantAccess(grants[1][0], 'branch-1', 'accountant')
         assert.match(await (await call(dashboard, { headers: ca })).text(), /₹1,000\.00/)
         assert.equal((await call(dashboard, { headers: ca, method: 'POST' })).status, 404)
-        assert.equal(
-          (await edit(await access(developer), grants[1][0], 'accountant', 'none', 'branch-2'))
-            .status,
-          303,
-        )
+        await grantAccess(grants[1][0], 'branch-2', 'accountant')
         assert.match(await (await call(dashboard, { headers: ca })).text(), /₹1,500\.00/)
         assert.match(
           await (await call(`${dashboard}&branch=branch-2`, { headers: ca })).text(),
           /₹500\.00/,
         )
-        assert.equal((await edit(owner, grants[1][0], 'revoke', 'accountant')).status, 303)
+        await grantAccess(grants[1][0], 'branch-1', null)
         assert.doesNotMatch(await (await call(dashboard, { headers: ca })).text(), /later-december/)
       },
     )
 
     await t.test(
-      'signed roster imports revoke removed staff grants and reject stale or conflicting updates',
+      'signed rosters replace grants, register branch names and reject stale or conflicting updates',
       async () => {
-        const initial = {
-          version: 1,
-          type: 'staff.roster',
-          source: 'staging',
-          revision: 100,
-          branches: ['branch-1', 'branch-2', 'branch-3'],
-          assignments: [grants[0], grants[2]].map(([email, branchId, role]) => ({
-            email,
-            branchId,
-            role,
-          })),
-        }
-        const importRoster = (data, key = rosterSecret, timestamp = Date.now()) => {
-          const body = JSON.stringify(data)
-          return call('/internal/v1/staff-roster', {
-            method: 'POST',
-            body,
-            headers: {
-              'x-rgss-timestamp': String(timestamp),
-              'x-rgss-signature': createHmac('sha256', key)
-                .update(`${timestamp}.${body}`)
-                .digest('hex'),
-            },
-          })
-        }
         const dev = await access(developer)
+        const branches = [...rosterBranches, { id: 'branch-3', name: 'Whitefield test' }]
+        const initial = roster({ branches })
+        const ownerEntry = initial.assignments.find((entry) => entry.role === 'owner')
         assert.equal((await importRoster(initial, secret)).status, 401)
         assert.equal((await importRoster(initial, rosterSecret, Date.now() - 600_000)).status, 401)
         assert.equal((await importRoster({ ...initial, source: 'prod' })).status, 400)
+        assert.equal((await importRoster({ ...initial, version: 1 })).status, 400)
         assert.equal(
           (await importRoster({ ...initial, revision: (Date.now() + 900_000) * 1_000 })).status,
           400,
         )
         assert.equal(
-          (await importRoster({ ...initial, oversized: 'x'.repeat(64 * 1024) })).status,
+          (await importRoster({ ...initial, oversized: 'x'.repeat(128 * 1024) })).status,
           413,
         )
-        assert.equal((await importRoster({ ...initial, branches: ['branch-1'] })).status, 400)
         assert.equal(
-          (
-            await importRoster({
-              ...initial,
-              assignments: [initial.assignments[0], initial.assignments[0]],
-            })
-          ).status,
+          (await importRoster({ ...initial, branches: [rosterBranches[0]] })).status,
           400,
         )
+        for (const extra of [
+          [ownerEntry],
+          [{ branchId: 'branch-2', email: developer, role: 'accountant' }],
+          Array.from({ length: 11 }, (_, index) => ({
+            branchId: 'branch-3',
+            email: `ca-${index}@firm.example`,
+            role: 'accountant',
+          })),
+        ]) {
+          const assignments = [...initial.assignments, ...extra]
+          assert.equal((await importRoster({ ...initial, assignments })).status, 400)
+        }
         assert.equal((await importRoster(initial)).status, 201)
         assert.equal((await importRoster(initial)).status, 204)
-        assert.equal(
-          (await importRoster({ ...initial, branches: ['branch-1', 'branch-2'] })).status,
-          409,
-        )
-        assert.match(await (await call(accessPath, { headers: dev })).text(), /branch-3/)
-        const reduced = {
-          ...initial,
-          revision: 101,
-          branches: ['branch-1'],
-          assignments: [initial.assignments[0]],
-        }
-        assert.equal((await importRoster(reduced)).status, 201)
-        assert.equal((await importRoster(initial)).status, 204)
-        assert.equal((await call('/portal/home', { headers: other })).status, 403)
+        assert.equal((await importRoster({ ...initial, branches: rosterBranches })).status, 409)
         assert.match(
-          await (await call('/portal/home?month=2026-12', { headers: ca })).text(),
-          /other-branch/,
+          await (await call(`${accessPath}?branch=branch-3`, { headers: dev })).text(),
+          /People with access to Whitefield test/,
         )
-        assert.equal((await importRoster({ ...initial, revision: 102 })).status, 201)
+
+        // Admin removes the Manager; the next roster revokes the grant at once.
+        const [managerEmail, managerBranch] = grants[2]
+        await grantAccess(managerEmail, managerBranch, null)
         assert.equal((await call('/portal/home', { headers: other })).status, 403)
         const history = await (await call(`${accessPath}?branch=branch-2`, { headers: dev })).text()
-        assert.match(history, /system:staff-roster ·\s+other\.test@gmail\.com · manager → revoked/)
-        assert.equal((await edit(dev, grants[2][0], 'manager', 'none', 'branch-2')).status, 303)
+        assert.match(history, /admin portal ·\s+other\.test@gmail\.com · Manager → removed/)
+        assert.equal((await importRoster(initial)).status, 204)
+        assert.equal((await call('/portal/home', { headers: other })).status, 403)
+        await grantAccess(managerEmail, managerBranch, 'manager')
         assert.equal((await call('/portal/home', { headers: other })).status, 200)
 
+        // A failed transaction changes neither the grants nor the watermark.
         await db
           .prepare(`CREATE TRIGGER fail_roster_receipt BEFORE UPDATE ON invoice_roster_state
           BEGIN SELECT RAISE(ABORT, 'simulated transaction failure'); END`)
           .run()
-        assert.equal((await importRoster({ ...reduced, revision: 103 })).status, 503)
+        rosterGrants.delete(`${managerBranch}|${managerEmail}`)
+        const failed = roster()
+        assert.equal((await importRoster(failed)).status, 503)
         assert.equal((await call('/portal/home', { headers: other })).status, 200)
-        assert.equal(
-          (await db.prepare('SELECT revision FROM invoice_roster_state').first()).revision,
-          102,
-        )
+        const kept = await db.prepare('SELECT revision FROM invoice_roster_state').first()
+        assert.ok(kept.revision < failed.revision)
         await db.prepare('DROP TRIGGER fail_roster_receipt').run()
-        const [older, newer] = await Promise.all([
-          importRoster({ ...initial, revision: 103 }),
-          importRoster({ ...reduced, revision: 104 }),
+
+        // Whatever the arrival order, the newer roster wins.
+        rosterGrants.set(`${managerBranch}|${managerEmail}`, 'manager')
+        const older = roster()
+        rosterGrants.delete(`${managerBranch}|${managerEmail}`)
+        const newer = roster()
+        const [olderResult, newerResult] = await Promise.all([
+          importRoster(older),
+          importRoster(newer),
         ])
-        assert.ok([201, 204].includes(older.status))
-        assert.equal(newer.status, 201)
+        assert.ok([201, 204].includes(olderResult.status))
+        assert.equal(newerResult.status, 201)
         assert.equal((await call('/portal/home', { headers: other })).status, 403)
       },
     )
@@ -975,7 +1145,9 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         (await reconcile({ ...detailRequest, branchId: 'detail-cap-branch' })).status,
         422,
       )
-      await db.prepare("DELETE FROM issued_invoice WHERE branch_id = 'detail-cap-branch'").run()
+      await stateFixture(
+        db.prepare("DELETE FROM issued_invoice WHERE branch_id = 'detail-cap-branch'"),
+      )
 
       await db
         .prepare(
@@ -1157,7 +1329,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           /Email invoice/,
         )
         assert.equal((await call(path, { headers: accountant })).status, 403)
-        assert.equal((await call(path, { headers: dev })).status, 403)
+        assert.equal((await call(path, { headers: dev })).status, 200)
         assert.equal((await call(path, { headers: other })).status, 404)
         const confirm = await call(path, { headers: manager })
         assert.equal(confirm.status, 200)
@@ -1420,12 +1592,13 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         FROM invoice_delivery WHERE operation_id = ?`)
             .bind(operation)
             .first()
-        await db
-          .prepare(
-            'UPDATE invoice_delivery SET first_attempt_at = 0, due_at = 0 WHERE operation_id = ?',
-          )
-          .bind(operation)
-          .run()
+        await stateFixture(
+          db
+            .prepare(
+              'UPDATE invoice_delivery SET first_attempt_at = 0, due_at = 0 WHERE operation_id = ?',
+            )
+            .bind(operation),
+        )
         await sweep()
         assert.equal((await delivery()).state, 'uncertain')
         const tag = (await delivery()).callback_tag
@@ -1565,7 +1738,8 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.equal(dashboard.status, 200)
         assert.match(await dashboard.text(), /Download invoice register \(CSV\)/)
         assert.equal((await call(period)).status, 401)
-        assert.equal((await call(period, { headers: dev })).status, 403)
+        assert.equal((await call(period, { headers: dev })).status, 200)
+        // The Developer's download is audited like any other.
         assert.equal((await call(`${csv}?month=2025-13`, { headers: accountant })).status, 400)
         assert.equal(
           (await call(`${csv}?month=2025-05&branch=branch-2`, { headers: accountant })).status,
@@ -1580,14 +1754,14 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
             .bind(legacy.invoiceId)
             .first()
         assert.equal((await facts()).taxable_value_paise, 48830)
-        await db
-          .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
-          .bind(legacy.invoiceId)
-          .run()
-        await db
-          .prepare('DELETE FROM invoice_register_fact WHERE invoice_id = ?')
-          .bind(legacy.invoiceId)
-          .run()
+        await stateFixture(
+          db
+            .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
+            .bind(legacy.invoiceId),
+          db
+            .prepare('DELETE FROM invoice_register_fact WHERE invoice_id = ?')
+            .bind(legacy.invoiceId),
+        )
         assert.equal(
           (await send({ ...legacy, invoice: { ...legacy.invoice, notes: 'Different bytes' } }))
             .status,
@@ -1661,9 +1835,9 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.equal(overflow.headers.get('content-disposition'), null)
         assert.equal(
           await db.prepare('SELECT COUNT(*) FROM invoice_register_export').first('COUNT(*)'),
-          2,
+          3,
         )
-        await db.prepare("DELETE FROM issued_invoice WHERE id = 'csv-cap-2001'").run()
+        await stateFixture(db.prepare("DELETE FROM issued_invoice WHERE id = 'csv-cap-2001'"))
         const atLimit = await call(`${csv}?month=2024-10`, { headers: accountant })
         assert.equal(atLimit.status, 200)
         assert.equal((await atLimit.text()).trimEnd().split('\r\n').length, 2001)
@@ -1765,10 +1939,9 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       assert.equal(before[1].rate_bps, 0)
       assert.equal((await send(first)).status, 204)
       assert.deepEqual((await lineFacts(first.invoiceId)).results, before)
-      await db
-        .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
-        .bind(legacy.invoiceId)
-        .run()
+      await stateFixture(
+        db.prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?').bind(legacy.invoiceId),
+      )
       assert.equal(
         (await send({ ...legacy, invoice: { ...legacy.invoice, notes: 'Conflicting bytes' } }))
           .status,
@@ -1997,7 +2170,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       ]
       for (const row of fixtures) assert.equal((await send(row)).status, 201)
       assert.equal((await call(path)).status, 401)
-      assert.equal((await call(path, { headers: await access(developer) })).status, 403)
+      assert.equal((await call(path, { headers: await access(developer) })).status, 200)
       assert.equal((await call(path, { headers: other })).status, 404)
       assert.equal(
         (await call('/portal/reports/gst?month=2025-99', { headers: accountant })).status,
@@ -2031,6 +2204,149 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         summary,
         /gst-before|gst-after|gst-other-branch|gst-privacy@example\.invalid|Private GST customer/,
       )
+
+      // GSTR-1 of the registration: the month's exceptions, its test invoice and
+      // the missing billing check block the JSON; the working papers still download.
+      const gstr1 = (query, headers = accountant) =>
+        call(`/portal/reports/gstr1${query}`, { headers })
+      const january = '?month=2025-01&gstin=29ABCDE1234F1ZW'
+      const blocked = await gstr1(january)
+      assert.equal(blocked.status, 200)
+      const blockedPage = await blocked.text()
+      assert.match(blockedPage, /Not ready to file/)
+      assert.match(blockedPage, /1 test invoice and 0 test credit notes in the month/)
+      assert.match(blockedPage, /4 invoices at branch-1 with missing or inconsistent tax facts/)
+      assert.match(blockedPage, /No billing source check from Admin covers this month yet/)
+      assert.match(blockedPage, /Table 7 · B2C small/)
+      assert.doesNotMatch(blockedPage, /gstr1\.json/)
+      assert.equal((await gstr1(`/gstr1.json${january}`)).status, 409)
+      // GSTR-3B Table 3.1(a) shows on a blocked month; its working paper waits.
+      assert.match(blockedPage, /GSTR-3B · Table 3.1\(a\)/)
+      assert.doesNotMatch(blockedPage, /gstr3b\.csv/)
+      assert.equal((await gstr1(`/gstr3b.csv${january}`)).status, 409)
+      const papers = await gstr1(`/gstr1.csv${january}`)
+      assert.equal(papers.status, 200)
+      const workingPapers = await papers.text()
+      assert.match(workingPapers, /7 B2C small,,,,1800,40000,0,40000,3599,3600/)
+      assert.match(workingPapers, /12 SAC summary B2C,,999721,Hair care and barber work,1800/)
+      assert.doesNotMatch(workingPapers, /,999722,/)
+      // These fixtures aren't numbered in a series, so Table 13 can't be prepared.
+      assert.match(blockedPage, /Invoice gst-reviewed is outside a known numbering series/)
+      assert.equal((await gstr1('?month=2025-01&gstin=invalid')).status, 400)
+      const thisMonth = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7)
+      assert.equal((await gstr1(`?month=${thisMonth}&gstin=29ABCDE1234F1ZW`)).status, 422)
+      assert.equal((await gstr1(january, other)).status, 403)
+
+      // A clean month is ready: one reviewed invoice in a known series, and
+      // Admin's billing check of the month taken after it ended.
+      // June 2024: no other scenario issues anything that month.
+      const clean = fixture('gst-clean', {
+        invoiceNumber: 'RS/2425/000001',
+        issuedAt: '2024-06-10T06:00:00Z',
+      })
+      assert.equal((await send(clean)).status, 201)
+      const june = {
+        version: 1,
+        type: 'invoice.source-coverage',
+        source: 'staging',
+        branchId: 'branch-1',
+        month: '2024-06',
+        observedAt: new Date(Date.now() - 1_000).toISOString(),
+        invoiceCount: 1,
+        totalPaise: reviewedTotals.totalPaise,
+        publishedCount: 1,
+        pendingCount: 0,
+        failedCount: 0,
+        uncapturedCount: 0,
+        identitiesSha256: createHash('sha256')
+          .update(JSON.stringify([['gst-clean', reviewedTotals.totalPaise]]))
+          .digest('hex'),
+      }
+      assert.equal(
+        (await send(june, Date.now(), true, '/internal/v1/invoice-events/source-coverage')).status,
+        201,
+      )
+      const ready = await (await gstr1('?month=2024-06&gstin=29ABCDE1234F1ZW')).text()
+      assert.match(ready, /Ready for the CA/)
+      assert.match(ready, /gstr3b\.csv/)
+      const gstr3b = await gstr1('/gstr3b.csv?month=2024-06&gstin=29ABCDE1234F1ZW')
+      assert.equal(gstr3b.status, 200)
+      assert.match(gstr3b.headers.get('content-disposition'), /gstr3b-29ABCDE1234F1ZW-062024\.csv/)
+      const summaryRows = (await gstr3b.text())
+        .replace(/^\uFEFF/, '')
+        .trim()
+        .split('\r\n')
+      assert.equal(
+        summaryRows[0],
+        'table,description,taxable_value_paise,integrated_tax_paise,central_tax_paise,state_tax_paise,cess_paise',
+      )
+      assert.equal(
+        summaryRows[1],
+        [
+          '3.1(a)',
+          '"Outward taxable supplies (other than zero rated, nil rated and exempted)"',
+          reviewedTotals.taxableValuePaise,
+          0,
+          reviewedTotals.cgstPaise,
+          reviewedTotals.sgstPaise,
+          0,
+        ].join(','),
+      )
+      const json = await gstr1('/gstr1.json?month=2024-06&gstin=29ABCDE1234F1ZW')
+      assert.equal(json.status, 200)
+      assert.match(json.headers.get('content-disposition'), /gstr1-29ABCDE1234F1ZW-062024\.json/)
+      const filed = await json.json()
+      assert.equal(filed.gstin, '29ABCDE1234F1ZW')
+      assert.equal(filed.fp, '062024')
+      assert.deepEqual(filed.b2cs, [
+        {
+          sply_ty: 'INTRA',
+          pos: '29',
+          typ: 'OE',
+          rt: 18,
+          txval: reviewedTotals.taxableValuePaise / 100,
+          iamt: 0,
+          camt: reviewedTotals.cgstPaise / 100,
+          samt: reviewedTotals.sgstPaise / 100,
+          csamt: 0,
+        },
+      ])
+      assert.equal(filed.hsn.hsn_b2c[0].hsn_sc, '999721')
+      assert.deepEqual(filed.hsn.hsn_b2b, [])
+      assert.deepEqual(filed.doc_issue.doc_det, [
+        {
+          doc_num: 1,
+          docs: [
+            {
+              num: 1,
+              from: 'RS/2425/000001',
+              to: 'RS/2425/000001',
+              totnum: 1,
+              cancel: 0,
+              net_issue: 1,
+            },
+          ],
+        },
+      ])
+      const recorded = await db
+        .prepare(`SELECT report_kind AS kind, month, gstin, branch_id AS branch, document_count AS documents
+          FROM invoice_report_export WHERE report_kind LIKE 'gstr%' ORDER BY generated_at, rowid`)
+        .all()
+      assert.deepEqual(
+        recorded.results.map(({ kind, month, gstin, branch, documents }) => [
+          kind,
+          month,
+          gstin,
+          branch,
+          documents,
+        ]),
+        [
+          ['gstr1_csv', '2025-01', '29ABCDE1234F1ZW', null, recorded.results[0]?.documents],
+          ['gstr3b_csv', '2024-06', '29ABCDE1234F1ZW', null, 1],
+          ['gstr1_json', '2024-06', '29ABCDE1234F1ZW', null, 1],
+        ],
+      )
+
       await db
         .prepare(
           "DELETE FROM invoice_grant WHERE branch_id = 'branch-1' AND email = 'resend-ca.test@gmail.com'",
@@ -2105,14 +2421,13 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.equal((await call(page)).status, 401)
         assert.equal((await call(page, { headers: other })).status, 404)
         const developerHeaders = await access(developer)
-        assert.equal((await call(page, { headers: developerHeaders })).status, 403)
+        assert.equal((await call(page, { headers: developerHeaders })).status, 200)
         assert.equal((await post(owner, id, {}, 'https://third-party.invalid')).status, 403)
         assert.equal((await post(owner, 'invalid-uuid')).status, 400)
         assert.equal((await post(owner, id, { month: '9999-12' })).status, 422)
         assert.equal((await post(owner, id, { branch: 'branch-2' })).status, 403)
         assert.equal((await post(other, id, { branch: 'branch-2' })).status, 403)
         assert.equal((await post(accountant, id)).status, 403)
-        assert.equal((await post(developerHeaders, id)).status, 403)
         assert.equal(await files.head(key(id)), null)
 
         // Simulate an incomplete restore of projected lines. Replaying the signed
@@ -2124,10 +2439,11 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         const snapshot = await files.get(historical)
         assert.ok(snapshot)
         const replay = JSON.parse(await snapshot.text())
-        await db
-          .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
-          .bind(replay.invoiceId)
-          .run()
+        await stateFixture(
+          db
+            .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
+            .bind(replay.invoiceId),
+        )
 
         const submitted = await Promise.all([post(owner, id), post(owner, id)])
         for (const response of submitted) {
@@ -2147,8 +2463,15 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           frozen.body,
           /gst-other-branch|gst-after|gst-before|Private GST customer|gst-privacy@example/,
         )
-        for (const file of ['invoice-register.csv', 'line-tax-register.csv']) {
-          const url = file === 'invoice-register.csv' ? 'invoices.csv' : 'line-tax.csv'
+        assert.equal(frozen.data.schemaVersion, 2)
+        assert.equal(frozen.data.sourceWatermark.creditNoteCount, 0)
+        assert.equal(frozen.data.breakdown.netReviewedGstPaise, 7199)
+        const liveFiles = {
+          'invoice-register.csv': 'invoices.csv',
+          'line-tax-register.csv': 'line-tax.csv',
+          'credit-note-register.csv': 'credit-notes.csv',
+        }
+        for (const [file, url] of Object.entries(liveFiles)) {
           const live = await call(`/portal/reports/${url}?month=${month}&branch=${branch}`, {
             headers: accountant,
           })
@@ -2165,10 +2488,11 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
 
         assert.equal((await call(path(id, 'compare'))).status, 401)
         assert.equal((await call(path(id, 'compare'), { headers: other })).status, 404)
-        assert.equal((await call(path(id, 'compare'), { headers: developerHeaders })).status, 403)
         const manager = await access('resend-manager.test@gmail.com')
-        for (const headers of [accountant, owner, manager]) {
-          assert.match(await compare(id, headers), /No changes in portal records/)
+        for (const headers of [accountant, owner, manager, developerHeaders]) {
+          const comparison = await compare(id, headers)
+          assert.match(comparison, /No changes in portal records/)
+          assert.match(comparison, /No changes: the draft holds the month&#39;s 0 credit notes\./)
         }
 
         const recoveryId = randomUUID()
@@ -2221,17 +2545,17 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           (await call(`${path(freshId, 'compare')}?page=0`, { headers: accountant })).status,
           400,
         )
-        await db
-          .prepare(
+        await stateFixture(
+          db.prepare(
             "UPDATE issued_invoice SET issued_at = '2025-02-02T00:00:00Z' WHERE id = 'gst-unconfirmed'",
-          )
-          .run()
+          ),
+        )
         assert.match(await compare(freshId), /gst-unconfirmed<\/th>\s*<td>Missing<\/td>/)
-        await db
-          .prepare(
+        await stateFixture(
+          db.prepare(
             "UPDATE issued_invoice SET issued_at = '2024-12-31T18:30:00Z' WHERE id = 'gst-unconfirmed'",
-          )
-          .run()
+          ),
+        )
         assert.equal((await fetchPackage(id)).body, frozen.body)
         const { results: postedInvoices } = await db
           .prepare(`
@@ -2287,6 +2611,11 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.match(registrationMarkup, /Compare version 3/)
         assert.match(registrationMarkup, /Billing check predates the saved draft/)
         assert.match(registrationMarkup, /71\.99 GST/)
+        // A version 2 draft holds the month's credit notes (none here), so the net is shown.
+        assert.match(
+          registrationMarkup,
+          /Credit notes ₹0\.00 GST on ₹0\.00 taxable · net ₹71\.99 GST/,
+        )
         assert.match(registrationMarkup, /Registration coverage unverified/)
         assert.match(registrationMarkup, /29ABCDE1234F1ZW/)
         assert.doesNotMatch(registrationMarkup, /branch-2/)
@@ -2355,7 +2684,8 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           )
           .bind(id)
           .first()
-        assert.equal(downloaded.total, 4)
+        // The package, then each frozen register (invoice, line tax, credit notes) once.
+        assert.equal(downloaded.total, 5)
 
         const frozenHead = await files.head(key(id))
         const freshHead = await files.head(key(freshId))
@@ -2526,7 +2856,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         const draft = await save()
         assert.equal((await call(draft.review)).status, 401)
         assert.equal((await call(draft.review, { headers: other })).status, 404)
-        assert.equal((await call(draft.review, { headers: developerHeaders })).status, 403)
+        assert.match(await reviewPage(draft.review, developerHeaders), /Record feedback/)
         assert.match(await reviewPage(draft.review, owner), /Record feedback/)
 
         const first = {
@@ -2535,7 +2865,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           outcome: 'changes_requested',
           note: 'Check <em>service classification</em> & GST rounding.',
         }
-        for (const headers of [accountant, manager, developerHeaders]) {
+        for (const headers of [accountant, manager]) {
           assert.equal((await submit(draft.review, headers, first)).status, 403)
         }
         assert.equal((await submit(draft.review, other, first)).status, 404)
@@ -2653,6 +2983,117 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       },
     )
     await t.test(
+      'the branch Owner closes a month on the CA sign-off, and the month locks until reopened',
+      async () => {
+        const root = '/portal/reports/close'
+        const month = '2025-11'
+        const branch = 'branch-1'
+        const monthCa = await access('month-ca.test@gmail.com')
+        await db
+          .prepare("INSERT INTO invoice_grant VALUES ('month-ca.test@gmail.com', ?, 'accountant')")
+          .bind(branch)
+          .run()
+        const submit = (path, headers, data) =>
+          call(path, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: {
+              ...headers,
+              origin: 'https://invoice.staging.test',
+              'content-type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams(data),
+          })
+        const page = async (headers) =>
+          (await call(`${root}?${new URLSearchParams({ month, branch })}`, { headers })).text()
+        const id = randomUUID()
+        assert.equal((await submit(root, owner, { id, month, branch })).status, 303)
+        const archive = await call(`${root}/${branch}/${id}/package.json`, { headers: owner })
+        const sha256 = archive.headers.get('x-invoice-close-sha256')
+        await archive.body?.cancel()
+        // Not closable before the CA's sign-off is recorded on the latest draft.
+        assert.match(await page(owner), /<strong>Open<\/strong>/)
+        assert.match(await page(owner), /once the CA's feedback on the latest draft/)
+        const close = { action: 'close', id: randomUUID(), branch, month, draft: id }
+        assert.equal((await submit(`${root}/state`, owner, close)).status, 409)
+        const signOff = {
+          id: randomUUID(),
+          sha256,
+          outcome: 'reviewed',
+          note: 'Filed from this draft.',
+        }
+        assert.equal((await submit(`${root}/${branch}/${id}/review`, owner, signOff)).status, 303)
+        // Earlier scenarios saved drafts of this month too; ours is the latest.
+        assert.match(await page(owner), /Close the month on version \d+/)
+        assert.doesNotMatch(await page(monthCa), /Close the month/)
+        assert.equal(
+          (await submit(`${root}/state`, monthCa, { ...close, id: randomUUID() })).status,
+          403,
+        )
+        assert.equal((await submit(`${root}/state`, owner, close)).status, 303)
+        assert.equal((await submit(`${root}/state`, owner, close)).status, 303)
+        const closed = await page(monthCa)
+        assert.match(closed, /<strong>Closed<\/strong> by owner\.test@gmail\.com/)
+        assert.doesNotMatch(closed, /Save new draft/)
+        // Locked: no new draft or feedback, and D1 refuses records dated in the month.
+        assert.equal((await submit(root, owner, { id: randomUUID(), month, branch })).status, 409)
+        assert.equal(
+          (
+            await submit(`${root}/${branch}/${id}/review`, owner, {
+              ...signOff,
+              id: randomUUID(),
+              outcome: 'changes_requested',
+            })
+          ).status,
+          409,
+        )
+        await assert.rejects(
+          db
+            .prepare(`INSERT INTO invoice_supplier_bill (id, source, branch_id, supplier, bill_number,
+              billed_on, category, total_paise, recorded_by, recorded_at)
+              VALUES ('closed-month-bill', 'staging', ?, 'Supplier', 'B-1', '2025-11-15',
+                'consumables', 1000, 'owner.test@gmail.com', 1)`)
+            .bind(branch)
+            .run(),
+          /month is closed/,
+        )
+        // An invoice of the month that arrives late is listed for review.
+        const late = {
+          ...event,
+          eventId: 'late-november',
+          invoiceId: 'late-november',
+          invoice: {
+            ...event.invoice,
+            invoiceNumber: 'LATE-NOV-1',
+            issuedAt: '2025-11-20T06:00:00.000Z',
+          },
+        }
+        assert.equal((await send(late)).status, 201)
+        assert.match(await page(owner), /1 document of this month arrived after it was closed/)
+        assert.match(await page(owner), /Invoice LATE-NOV-1/)
+        // Reopened with a reason, the month takes drafts again.
+        const reopen = { action: 'reopen', id: randomUUID(), branch, month }
+        assert.equal((await submit(`${root}/state`, owner, { ...reopen, reason: '' })).status, 400)
+        assert.equal(
+          (await submit(`${root}/state`, owner, { ...reopen, reason: 'Late invoice LATE-NOV-1' }))
+            .status,
+          303,
+        )
+        assert.match(await page(owner), /reopened by owner\.test@gmail\.com/)
+        // The signed-off draft no longer holds the month: closing on it is refused.
+        assert.match(
+          await page(owner),
+          /1 document of this month arrived after version \d+ was saved\. Save a new draft/,
+        )
+        assert.doesNotMatch(await page(owner), /Close the month on version/)
+        assert.equal(
+          (await submit(`${root}/state`, owner, { ...close, id: randomUUID() })).status,
+          409,
+        )
+        assert.equal((await submit(root, owner, { id: randomUUID(), month, branch })).status, 303)
+      },
+    )
+    await t.test(
       'signed service collections distinguish unpublished data, receipt totals and branch access',
       async () => {
         const path = '/internal/v1/invoice-events/checkout-collections'
@@ -2689,7 +3130,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         }
         const post = (data, signed = true) => send(data, Date.now(), signed, path)
         assert.equal((await call(page)).status, 401)
-        assert.equal((await call(page, { headers: await access(developer) })).status, 403)
+        assert.equal((await call(page, { headers: await access(developer) })).status, 200)
         assert.equal((await call(page, { headers: other })).status, 404)
         assert.match(await getPage(), /No collections snapshot has been published/)
         assert.equal((await post(payload, false)).status, 401)
@@ -2908,7 +3349,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.equal((await call(page, { headers: other })).status, 404)
         assert.equal((await call(monthPage)).status, 401)
         assert.equal((await call(monthPage, { headers: other })).status, 404)
-        assert.equal((await call(monthPage, { headers: await access(developer) })).status, 403)
+        assert.equal((await call(monthPage, { headers: await access(developer) })).status, 200)
         assert.doesNotMatch(
           await (await call(`${cashClose}/month`, { headers: accountant })).text(),
           /href="\/portal\/cash-close\/month\.csv\?/,
@@ -2916,7 +3357,6 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         for (const [path, headers, status] of [
           [monthCsv, undefined, 401],
           [monthCsv, other, 404],
-          [monthCsv, await access(developer), 403],
           [`${cashClose}/month.csv?branch=${branch}`, owner, 400],
           [`${cashClose}/month.csv?month=${month}`, owner, 400],
           [`${cashClose}/month.csv?branch=${branch}&month=2025-13`, owner, 400],
@@ -3433,10 +3873,11 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       assert.equal((await send(badTotal)).status, 400)
       assert.equal((await send(fixture)).status, 201)
 
-      await db
-        .prepare('UPDATE invoice_register_fact SET has_split_payment = 0 WHERE invoice_id = ?')
-        .bind(fixture.invoiceId)
-        .run()
+      await stateFixture(
+        db
+          .prepare('UPDATE invoice_register_fact SET has_split_payment = 0 WHERE invoice_id = ?')
+          .bind(fixture.invoiceId),
+      )
       assert.equal((await send(fixture)).status, 204)
       const report = await call('/portal/reports/invoices.csv?month=2025-12&branch=branch-1', {
         headers: owner,
@@ -3537,7 +3978,13 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           requestId: active.id,
           decision: 'approved',
           note: 'Approved for follow-up',
+          creditReason: 'deficient_service',
         }
+        // Approval needs the reason the credit note is due.
+        assert.equal(
+          (await post('/decision', owner, { ...approval, creditReason: '' })).status,
+          400,
+        )
         assert.equal((await post('/decision', owner, approval)).status, 303)
         assert.equal((await post('/decision', owner, approval)).status, 303)
         assert.equal(
@@ -3569,6 +4016,395 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           {
             total_paise: 50000,
           },
+        )
+      },
+    )
+
+    await t.test(
+      'an approved refund becomes a credit note from Admin, then a recorded payout',
+      async () => {
+        const refundEvent = {
+          ...event,
+          eventId: 'event-refund-cn',
+          invoiceId: 'refund-cn',
+          bookingId: 'booking-refund-cn',
+          invoice: {
+            ...event.invoice,
+            invoiceNumber: 'TEST/2627/000777',
+            bookingNumber: 'BK-REFUND-1',
+            paymentStatus: 'paid',
+          },
+        }
+        assert.equal((await send(refundEvent)).status, 201)
+        const path = '/portal/refunds/refund-cn'
+        const managerEmail = 'refund-cn-manager.test@gmail.com'
+        for (const table of ['invoice_grant', 'invoice_staff_assignment']) {
+          await db
+            .prepare(`INSERT INTO ${table} VALUES (?, 'branch-1', 'manager')`)
+            .bind(managerEmail)
+            .run()
+        }
+        const manager = await access(managerEmail)
+        const post = (suffix, identity, payload) =>
+          call(`${path}${suffix}`, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin: 'https://invoice.staging.test' },
+            body: new URLSearchParams(payload),
+          })
+        const stateOf = async (id) =>
+          (await db
+            .prepare(
+              `SELECT r.state, c.state AS command, r.credit_note_id
+                FROM invoice_refund_request r
+                LEFT JOIN invoice_credit_note_command c ON c.request_id = r.id WHERE r.id = ?`,
+            )
+            .bind(id)
+            .first()) ?? {}
+        const until = async (id, state) => {
+          for (let tries = 0; tries < 50; tries += 1) {
+            if ((await stateOf(id)).state === state) return
+            await sweep()
+            await new Promise((resolve) => setTimeout(resolve, 100))
+          }
+          assert.fail(`refund ${id} never reached ${state}: ${JSON.stringify(await stateOf(id))}`)
+        }
+        const ask = async (amount, reason) => {
+          const requestId = randomUUID()
+          const form = { requestId, method: 'upi', amount, lines: '1', reason }
+          assert.equal((await post('', manager, form)).status, 303)
+          return requestId
+        }
+        const approve = (requestId) =>
+          post('/decision', owner, {
+            requestId,
+            decision: 'approved',
+            note: 'Customer was right',
+            creditReason: 'deficient_service',
+          })
+
+        // Issued: Admin is asked once with the pinned request, and its credit note is kept.
+        const issued = await ask('100.00', 'Colour faded within a week')
+        const asked = creditNoteRequests.length
+        assert.equal((await approve(issued)).status, 303)
+        await until(issued, 'credit_note_issued')
+        const command = creditNoteRequests.at(-1)
+        assert.equal(creditNoteRequests.length, asked + 1)
+        assert.deepEqual(
+          {
+            source: command.source,
+            invoiceId: command.invoiceId,
+            invoiceNumber: command.invoiceNumber,
+            amountPaise: command.amountPaise,
+            lineNumbers: command.lineNumbers,
+            reason: command.reason,
+            approvedBy: command.approvedBy,
+            requestedBy: command.requestedBy,
+          },
+          {
+            source: 'staging',
+            invoiceId: 'refund-cn',
+            invoiceNumber: 'TEST/2627/000777',
+            amountPaise: 10_000,
+            lineNumbers: [1],
+            reason: 'deficient_service',
+            approvedBy: 'owner.test@gmail.com',
+            requestedBy: managerEmail,
+          },
+        )
+        const { credit_note_id: creditNoteId, command: commandState } = await stateOf(issued)
+        assert.equal(commandState, 'issued')
+        const stored = await db
+          .prepare(
+            'SELECT credit_note_number, amount_paise, taxable_value_paise FROM issued_credit_note WHERE id = ?',
+          )
+          .bind(creditNoteId)
+          .first()
+        assert.equal(stored.amount_paise, 10_000)
+        const lines = await db
+          .prepare('SELECT count(*) AS n FROM credit_note_line_fact WHERE credit_note_id = ?')
+          .bind(creditNoteId)
+          .first()
+        assert.equal(lines.n, 1)
+        const caPage = await (await call(path, { headers: financeCa })).text()
+        assert.match(caPage, new RegExp(stored.credit_note_number))
+        assert.doesNotMatch(caPage, /Record refund paid/)
+        // The customer is emailed the credit note PDF, as its own operation.
+        const subject = `Your Royal Glow credit note ${stored.credit_note_number}`
+        for (
+          let tries = 0;
+          tries < 50 && !attempts.some(({ body }) => body.subject === subject);
+          tries += 1
+        ) {
+          await sweep()
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+        const sent = attempts.find(({ body }) => body.subject === subject)
+        assert.ok(sent, 'the credit note email was sent')
+        assert.deepEqual(sent.body.to, ['refund.customer@example.com'])
+        assert.equal(
+          sent.body.attachments[0].filename,
+          `${stored.credit_note_number.replaceAll('/', '-')}.pdf`,
+        )
+        assert.equal(
+          Buffer.from(sent.body.attachments[0].content, 'base64').subarray(0, 4).toString(),
+          '%PDF',
+        )
+        const operation = await db
+          .prepare(
+            'SELECT operation_id, credit_note_id FROM invoice_delivery WHERE credit_note_id = ?',
+          )
+          .bind(creditNoteId)
+          .first()
+        assert.equal(operation.operation_id, `credit-note:${creditNoteId}`)
+        const pdf = await call(`/portal/credit-notes/${creditNoteId}/pdf`, { headers: financeCa })
+        assert.equal(pdf.status, 200)
+        assert.equal(pdf.headers.get('content-type'), 'application/pdf')
+        assert.equal(
+          Buffer.from(await pdf.arrayBuffer())
+            .subarray(0, 4)
+            .toString(),
+          '%PDF',
+        )
+        assert.equal(
+          (await call(`/portal/credit-notes/${creditNoteId}/pdf`, { headers: other })).status,
+          404,
+        )
+        // The month's GST review and the CA's register include it.
+        const month = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 7)
+        const review = await (
+          await call(`/portal/reports/gst?month=${month}&branch=branch-1`, { headers: financeCa })
+        ).text()
+        assert.match(review, /Credit notes issued this month/)
+        const register = await call(
+          `/portal/reports/credit-notes.csv?month=${month}&branch=branch-1`,
+          {
+            headers: financeCa,
+          },
+        )
+        assert.equal(register.status, 200)
+        const served = Buffer.from(await register.arrayBuffer())
+        const csv = served.toString('utf8')
+        assert.match(csv, /original_invoice_number/)
+        assert.match(csv, new RegExp(`${stored.credit_note_number},branch-1,`))
+        // The download is recorded with the hash of the exact file served.
+        const exported = await db
+          .prepare(`SELECT actor_email, document_count, row_count, total_paise, content_sha256
+            FROM invoice_report_export WHERE report_kind = 'credit_note' AND month = ?
+              AND branch_id = 'branch-1' ORDER BY generated_at DESC LIMIT 1`)
+          .bind(month)
+          .first()
+        const issuedThisMonth = await db
+          .prepare(`SELECT COUNT(*) AS notes, SUM(amount_paise) AS total FROM issued_credit_note
+            WHERE branch_id = 'branch-1' AND strftime('%Y-%m', issued_at, '+330 minutes') = ?`)
+          .bind(month)
+          .first()
+        assert.equal(exported.actor_email, financeCaEmail)
+        assert.equal(exported.document_count, issuedThisMonth.notes)
+        assert.equal(exported.row_count, csv.trim().split('\r\n').length - 1)
+        assert.equal(exported.total_paise, issuedThisMonth.total)
+        assert.equal(exported.content_sha256, createHash('sha256').update(served).digest('hex'))
+        assert.equal(
+          (
+            await call(`/portal/reports/credit-notes.csv?month=${month}&branch=branch-1`, {
+              headers: other,
+            })
+          ).status,
+          404,
+        )
+
+        // Paid out: a reference unless cash, on or after the credit note.
+        const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+        const payout = { requestId: issued, method: 'upi', reference: '', paidOn: today }
+        assert.equal((await post('/payout', financeCa, payout)).status, 403)
+        assert.equal((await post('/payout', manager, payout)).status, 400)
+        assert.equal(
+          (await post('/payout', manager, { ...payout, reference: 'utr778899' })).status,
+          303,
+        )
+        assert.equal((await stateOf(issued)).state, 'paid_out')
+        assert.equal(
+          (await post('/payout', manager, { ...payout, reference: 'utr778899' })).status,
+          409,
+        )
+
+        // Admin busy, then answering: the same request is retried until it is issued.
+        const retried = await ask('50.00', 'Late start')
+        adminAnswers.push(() => Response.json({ message: 'busy' }, { status: 503 }))
+        assert.equal((await approve(retried)).status, 303)
+        await until(retried, 'credit_note_pending')
+        for (
+          let tries = 0;
+          tries < 50 && (await stateOf(retried)).command !== 'retry';
+          tries += 1
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+        assert.equal((await stateOf(retried)).command, 'retry')
+        await db
+          .prepare('UPDATE invoice_credit_note_command SET due_at = 0 WHERE request_id = ?')
+          .bind(retried)
+          .run()
+        await until(retried, 'credit_note_issued')
+        const bodies = creditNoteRequests.filter((sent) => sent.requestId === retried)
+        assert.equal(bodies.length, 2)
+        assert.deepEqual(bodies[0], bodies[1])
+
+        // Refused: the Owner sees Admin's reason, and the amount is released.
+        const refusedId = await ask('300.00', 'Asked for too much')
+        adminAnswers.push((sent) =>
+          Response.json(
+            {
+              version: 1,
+              type: 'credit_note.refused',
+              requestId: sent.requestId,
+              code: 'exceeds_remaining',
+              message: 'That is more than the chosen lines have left to credit.',
+            },
+            { status: 409 },
+          ),
+        )
+        assert.equal((await approve(refusedId)).status, 303)
+        await until(refusedId, 'credit_note_refused')
+        assert.equal((await stateOf(refusedId)).command, 'refused')
+        assert.match(
+          await (await call(path, { headers: owner })).text(),
+          /Admin refused the credit note: That is more than/,
+        )
+        // Withdrawal: by the requester, before a decision.
+        const withdrawn = await ask('10.00', 'Duplicate request')
+        assert.equal((await post('/withdraw', owner, { requestId: issued })).status, 409)
+        assert.equal((await post('/withdraw', manager, { requestId: withdrawn })).status, 303)
+        assert.equal((await stateOf(withdrawn)).state, 'withdrawn')
+      },
+    )
+
+    await t.test(
+      'the Owner, the Developer and the CA discuss a record of their branch',
+      async () => {
+        const discussed = {
+          ...event,
+          eventId: 'event-discussed',
+          invoiceId: 'discussed-1',
+          bookingId: 'booking-discussed',
+          invoice: {
+            ...event.invoice,
+            invoiceNumber: 'TEST/2627/000888',
+            bookingNumber: 'BK-DISCUSS-1',
+          },
+        }
+        assert.equal((await send(discussed)).status, 201)
+        const devHeaders = await access(developer)
+        const post = (path, identity, payload, origin = 'https://invoice.staging.test') =>
+          call(path, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin },
+            body: new URLSearchParams(payload),
+          })
+        const about = '/portal/discussions/about/invoice/discussed-1?branch=branch-1'
+        // The search result links to it; another branch can neither see nor start it.
+        assert.match(
+          await (await call('/portal/search?booking=discussed-1', { headers: financeCa })).text(),
+          /discussions\/about\/invoice\/discussed-1\?branch=branch-1/,
+        )
+        assert.equal((await call(about, { headers: other })).status, 404)
+        const offer = await call(about, { headers: financeCa, redirect: 'manual' })
+        assert.equal(offer.status, 200)
+        const entryId = (await offer.text()).match(/name="entryId" value="([^"]+)"/)?.[1]
+        assert.ok(entryId)
+        const start = {
+          entryId,
+          branch: 'branch-1',
+          kind: 'invoice',
+          subject: 'discussed-1',
+          title: 'GST rate on this invoice',
+          body: 'Why is this service at 5%? <b>bold</b>',
+        }
+        assert.equal(
+          (await post('/portal/discussions', financeCa, start, 'https://elsewhere.test')).status,
+          403,
+        )
+        assert.equal(
+          (await post('/portal/discussions', other, { ...start, entryId: randomUUID() })).status,
+          404,
+        )
+        const started = await post('/portal/discussions', financeCa, start)
+        assert.equal(started.status, 303)
+        const thread = started.headers.get('location')
+        assert.match(thread, /^\/portal\/discussions\/[0-9a-f-]{36}$/)
+        // A replay changes nothing; the record's link now opens the discussion.
+        assert.equal((await post('/portal/discussions', financeCa, start)).status, 303)
+        const opened = await call(about, { headers: owner, redirect: 'manual' })
+        assert.equal(opened.status, 303)
+        assert.equal(opened.headers.get('location'), thread)
+        assert.equal((await call(thread, { headers: owner })).status, 200)
+        assert.equal((await call(thread, { headers: other })).status, 404)
+
+        const reply = (identity, payload) => post(`${thread}/entries`, identity, payload)
+        const comment = { action: 'comment', body: 'Hair services are 5% at this branch.' }
+        assert.equal((await reply(owner, { entryId: randomUUID(), ...comment })).status, 303)
+        assert.equal(
+          (
+            await reply(devHeaders, {
+              entryId: randomUUID(),
+              action: 'comment',
+              body: 'Confirmed.',
+            })
+          ).status,
+          303,
+        )
+        assert.equal(
+          (await reply(financeCa, { entryId: randomUUID(), action: 'resolve' })).status,
+          303,
+        )
+        // A resolved discussion takes no reply until someone reopens it.
+        assert.equal((await reply(owner, { entryId: randomUUID(), ...comment })).status, 409)
+        assert.equal(
+          (
+            await reply(financeCa, {
+              entryId: randomUUID(),
+              replyId: randomUUID(),
+              action: 'reopen_and_comment',
+              body: 'One more: the SAC code?',
+            })
+          ).status,
+          303,
+        )
+        const page = await (await call(thread, { headers: financeCa })).text()
+        assert.match(page, /finance-ca\.test@gmail\.com<\/strong> \(CA\)/)
+        assert.match(page, /owner\.test@gmail\.com<\/strong> \(Owner\)/)
+        assert.match(page, /developer\.test@gmail\.com<\/strong> \(Developer\)/)
+        assert.match(page, /&lt;b&gt;bold&lt;\/b&gt;/)
+        assert.match(page, /<strong>Open<\/strong>/)
+        const { results: entries } = await db
+          .prepare(`SELECT seq, kind, author_role FROM invoice_discussion_entry e
+            JOIN invoice_discussion_thread t ON t.id = e.thread_id
+            WHERE t.subject_id = 'discussed-1' ORDER BY seq`)
+          .all()
+        assert.deepEqual(
+          entries.map((entry) => `${entry.seq}:${entry.kind}:${entry.author_role}`),
+          [
+            '1:comment:accountant',
+            '2:comment:owner',
+            '3:comment:developer',
+            '4:resolved:accountant',
+            '5:reopened:accountant',
+            '6:comment:accountant',
+          ],
+        )
+        // The dashboard counts the open discussion; the list shows it.
+        assert.match(
+          await (await call('/portal/home?branch=branch-1', { headers: owner })).text(),
+          /Discussions \(\d+ open\)/,
+        )
+        assert.match(
+          await (await call('/portal/discussions?branch=branch-1', { headers: financeCa })).text(),
+          /GST rate on this invoice/,
+        )
+        assert.doesNotMatch(
+          await (await call('/portal/discussions', { headers: other })).text(),
+          /GST rate on this invoice/,
         )
       },
     )
@@ -3634,6 +4470,282 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.doesNotMatch(markup, /Preview import/)
       },
     )
+    await t.test(
+      'statement lines are matched to the records they show, by the branch Owner or Manager',
+      async () => {
+        const path = '/portal/statements'
+        const origin = 'https://invoice.staging.test'
+        const manager = await access('refund-manager.test@gmail.com')
+        const post = (suffix, identity, data, requestOrigin = origin) =>
+          call(`${path}/${suffix}`, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin: requestOrigin },
+            body: new URLSearchParams(data),
+          })
+        // A deposit of counted cash, a supplier payment by bank transfer and a
+        // refund paid back by UPI, all at branch-1.
+        const deposit = await db
+          .prepare(`SELECT id, reference, amount_paise AS amountPaise, credited_on AS creditedOn
+            FROM invoice_cash_deposit_evidence WHERE branch_id = 'branch-1' AND voided_at IS NULL
+            ORDER BY id LIMIT 1`)
+          .first()
+        assert.ok(deposit, 'the cash close scenario leaves an active deposit')
+        const refund = await db
+          .prepare(`SELECT r.id, r.amount_paise AS amountPaise, r.paid_out_on AS paidOutOn
+            FROM invoice_refund_request AS r JOIN issued_invoice AS i ON i.id = r.invoice_id
+            WHERE i.branch_id = 'branch-1' AND r.state = 'paid_out' AND r.paid_out_method <> 'cash'
+            ORDER BY r.id LIMIT 1`)
+          .first()
+        assert.ok(refund, 'the refund scenario leaves a refund paid back by bank')
+        const billId = randomUUID()
+        const paymentId = randomUUID()
+        await db.batch([
+          db
+            .prepare(`INSERT INTO invoice_supplier_bill (id, source, branch_id, supplier, bill_number,
+              billed_on, category, total_paise, recorded_by, recorded_at)
+              VALUES (?, 'staging', 'branch-1', 'Linen supplier', 'LIN-25-10', '2025-10-10',
+                'consumables', 25000, 'owner.test@gmail.com', 1)`)
+            .bind(billId),
+          db
+            .prepare(`INSERT INTO invoice_supplier_payment (id, bill_id, paid_on, method, reference,
+              amount_paise, recorded_by, recorded_at)
+              VALUES (?, ?, '2025-10-12', 'bank_transfer', 'NEFT-LINEN-01', 25000,
+                'owner.test@gmail.com', 2)`)
+            .bind(paymentId, billId),
+        ])
+        const statement = [
+          'branch_id,posted_on,reference,direction,amount_paise',
+          `branch-1,${deposit.creditedOn},${deposit.reference},credit,${deposit.amountPaise}`,
+          'branch-1,2025-10-16,STMT-DEBIT-0002,debit,25000',
+          `branch-1,${refund.paidOutOn},STMT-REFUND-0003,debit,${refund.amountPaise}`,
+        ].join('\n')
+        const form = { branch: 'branch-1', account: 'bank-match', statement }
+        const preview = await post('preview', manager, form)
+        assert.equal(preview.status, 200)
+        const digest = (await preview.text()).match(/name="digest" value="([a-f0-9]{64})"/)?.[1]
+        assert.ok(digest)
+        const saved = await post('import', manager, { ...form, digest })
+        assert.equal(saved.status, 303)
+        const location = saved.headers.get('location')
+        const importId = new URL(location, origin).searchParams.get('import')
+        assert.ok(importId)
+        const read = async (identity) => {
+          const response = await call(location, { headers: identity })
+          assert.equal(response.status, 200)
+          return response.text()
+        }
+        const match = (identity, reference, kind, target, id = randomUUID(), requestOrigin) =>
+          post(
+            'match',
+            identity,
+            {
+              branch: 'branch-1',
+              import: importId,
+              id,
+              account: 'BANK-MATCH',
+              reference,
+              kind,
+              target: String(target),
+            },
+            requestOrigin,
+          )
+
+        // Each line lists the records that fit it; the deposit with its own
+        // reference, date and amount is suggested. Only staff get the forms.
+        const ownerView = await read(owner)
+        assert.match(
+          ownerView,
+          new RegExp(`<strong>Suggested</strong>: Cash deposit · ${deposit.reference}`),
+        )
+        assert.match(ownerView, /Supplier payment · Linen supplier · LIN-25-10/)
+        assert.match(ownerView, /Refund payout · Refund · /)
+        assert.match(ownerView, /<button type="submit">Match<\/button>/)
+        const caView = await read(financeCa)
+        assert.match(caView, /Unmatched/)
+        assert.doesNotMatch(caView, /<button type="submit">Match<\/button>/)
+
+        const depositLine = [deposit.reference, 'cash_deposit', deposit.id]
+        assert.equal((await match(financeCa, ...depositLine)).status, 403)
+        assert.equal((await match(other, ...depositLine)).status, 404)
+        assert.equal(
+          (await match(owner, ...depositLine, randomUUID(), 'https://elsewhere.test')).status,
+          403,
+        )
+        // D1 refuses a record that doesn't fit the line.
+        const misfit = await match(owner, deposit.reference, 'supplier_payment', paymentId)
+        assert.equal(misfit.status, 409)
+        assert.match(await misfit.text(), /active record of its branch with its direction/)
+        const matchId = randomUUID()
+        const matched = await match(owner, ...depositLine, matchId)
+        assert.equal(matched.status, 303)
+        assert.equal(matched.headers.get('location'), location)
+        // A replay is answered the same; the line can't be matched twice.
+        assert.equal((await match(owner, ...depositLine, matchId)).status, 303)
+        assert.equal((await match(owner, ...depositLine)).status, 409)
+        assert.equal(
+          (await match(manager, 'STMT-DEBIT-0002', 'supplier_payment', paymentId)).status,
+          303,
+        )
+        // A matched payment can't be voided until its line is unmatched.
+        const voided = await call('/portal/expenses/void', {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { ...owner, origin },
+          body: new URLSearchParams({
+            branch: 'branch-1',
+            billId,
+            paymentId,
+            reason: 'Entered twice',
+          }),
+        })
+        assert.equal(voided.status, 409)
+        assert.match(await voided.text(), /matched to a bank statement line/)
+        const billPage = await (
+          await call(`/portal/expenses/bills/${billId}?branch=branch-1`, { headers: owner })
+        ).text()
+        assert.match(billPage, /Matched to bank statement line BANK-MATCH · STMT-DEBIT-0002/)
+        assert.doesNotMatch(billPage, /Void payment record/)
+        assert.equal(
+          await db
+            .prepare('SELECT voided_at FROM invoice_supplier_payment WHERE id = ?')
+            .bind(paymentId)
+            .first('voided_at'),
+          null,
+        )
+
+        const caMatched = await read(financeCa)
+        assert.match(
+          caMatched,
+          new RegExp(`<strong>Matched</strong>: Cash deposit · ${deposit.reference}`),
+        )
+        assert.match(caMatched, /By <span class="email-address">owner\.test@gmail\.com<\/span>/)
+        assert.doesNotMatch(caMatched, /Reason to unmatch/)
+        assert.match(await read(owner), /Reason to unmatch/)
+        const unmatch = (identity, data) =>
+          post('unmatch', identity, {
+            branch: 'branch-1',
+            import: importId,
+            match: matchId,
+            ...data,
+          })
+        assert.equal((await unmatch(financeCa, { reason: 'Wrong deposit' })).status, 403)
+        assert.equal((await unmatch(owner, { reason: ' ' })).status, 400)
+        assert.equal((await unmatch(manager, { reason: 'Matched the wrong day' })).status, 303)
+        assert.equal((await unmatch(manager, { reason: 'Matched the wrong day' })).status, 409)
+        assert.match(await read(owner), /<strong>Suggested<\/strong>/)
+        assert.deepEqual(
+          await db
+            .prepare(`SELECT matched_by, unmatched_by, unmatch_reason FROM invoice_statement_match
+              WHERE id = ?`)
+            .bind(matchId)
+            .first(),
+          {
+            matched_by: 'owner.test@gmail.com',
+            unmatched_by: 'refund-manager.test@gmail.com',
+            unmatch_reason: 'Matched the wrong day',
+          },
+        )
+        // Matched again, the deposit's correction form gives way to the match.
+        assert.equal((await match(owner, ...depositLine)).status, 303)
+        const day = await db
+          .prepare('SELECT day FROM invoice_cash_deposit_evidence WHERE id = ?')
+          .bind(deposit.id)
+          .first('day')
+        const cashPage = await (
+          await call(`/portal/cash-close?branch=branch-1&day=${day}`, { headers: owner })
+        ).text()
+        assert.match(
+          cashPage,
+          new RegExp(`Matched to bank statement line BANK-MATCH · ${deposit.reference}`),
+        )
+        assert.doesNotMatch(cashPage, /Void bank credit link/)
+        assert.equal(
+          (await match(owner, 'STMT-REFUND-0003', 'refund_payout', refund.id)).status,
+          303,
+        )
+        assert.match(await read(financeCa), /<strong>Matched<\/strong>: Refund payout · Refund · /)
+      },
+    )
+    await t.test('a cash count includes the refunds paid back in cash that day', async () => {
+      const cashClose = '/portal/cash-close'
+      const branch = 'branch-1'
+      const day = '2025-11-24'
+      const origin = 'https://invoice.staging.test'
+      let fixtures = 0
+      // A refund of ₹10 paid back in cash that day, recorded as a historic payout.
+      const paidInCash = () => {
+        fixtures += 1
+        return stateFixture(
+          db
+            .prepare(`INSERT INTO invoice_refund_request (id, invoice_id, snapshot_hash, method,
+                amount_paise, lines, reason, requested_by, requested_at, decision, decision_note,
+                decided_by, decided_at, state, credit_reason, paid_out_method, paid_out_on,
+                paid_out_by, paid_out_at)
+              SELECT ?, id, snapshot_hash, 'cash', 1000, '[1]', 'Historic cash refund',
+                'owner.test@gmail.com', '2025-11-24T05:00:00Z', 'approved', 'Checked',
+                'owner.test@gmail.com', '2025-11-24T05:10:00Z', 'paid_out', 'deficient_service',
+                'cash', ?, 'owner.test@gmail.com', '2025-11-24T06:00:00Z'
+              FROM issued_invoice WHERE id = 'late-november'`)
+            .bind(`cash-refund-day-${fixtures}`, day),
+        )
+      }
+      await paidInCash()
+      const shown = await (
+        await call(`${cashClose}?branch=${branch}&day=${day}`, { headers: owner })
+      ).text()
+      assert.match(
+        shown,
+        /Refunds paid out in cash from the portal: <strong>₹10\.00<\/strong> \(1 refund\)/,
+      )
+      assert.match(shown, /name="refunds" value="10\.00"/)
+      const observedAt = shown.match(/name="observedAt" value="([^"]+)"/)?.[1]
+      assert.ok(observedAt)
+      const submit = (suffix, data) =>
+        call(`${cashClose}${suffix}`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { ...owner, origin },
+          body: new URLSearchParams(data),
+        })
+      const count = {
+        branch,
+        day,
+        draftId: randomUUID(),
+        observedAt,
+        serviceCashPaise: '0',
+        opening: '200.00',
+        otherReceipts: '0.00',
+        refunds: '0.00',
+        payouts: '0.00',
+        deposits: '0.00',
+        counted: '200.00',
+        note: '',
+      }
+      const tooFew = await submit('', count)
+      assert.equal(tooFew.status, 422)
+      assert.match(
+        await tooFew.text(),
+        /Refunds paid out in cash from the portal on this day total ₹10\.00/,
+      )
+      const counted = { ...count, refunds: '10.00', counted: '190.00' }
+      assert.equal((await submit('', counted)).status, 303)
+      // Another cash refund before the approval: the day is counted again.
+      await paidInCash()
+      const approve = (draftId) => submit('/approve', { branch, day, draftId, approvalNote: '' })
+      const stale = await approve(counted.draftId)
+      assert.equal(stale.status, 409)
+      assert.match(await stale.text(), /Count the day again before approving/)
+      const recount = {
+        ...counted,
+        draftId: randomUUID(),
+        refunds: '20.00',
+        counted: '180.00',
+        note: 'A second refund was paid back in cash.',
+      }
+      assert.equal((await submit('', recount)).status, 303)
+      assert.equal((await approve(recount.draftId)).status, 303)
+    })
     await t.test(
       'signed settlement activity exposes branch money only to owners and explicitly approved accountants',
       async () => {
@@ -3760,22 +4872,18 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           call(`/portal/home?branch=${branch}&month=2025-12`, { headers: financeCa })
         const reportLink = /Branch settlement activity/
 
-        assert.equal(
-          (await edit(dev, financeCaEmail, 'accountant', 'none', 'branch-2')).status,
-          303,
-        )
+        await grantAccess(financeCaEmail, 'branch-2', 'accountant')
         assert.doesNotMatch(await (await dashboard('branch-1')).text(), reportLink)
         assert.match(
           await (await call(accessPath, { headers: owner })).text(),
           /action="\/portal\/access\/settlements"/,
         )
-        assert.doesNotMatch(
+        assert.match(
           await (await call(accessPath, { headers: dev })).text(),
           /action="\/portal\/access\/settlements"/,
         )
         assert.equal((await setAccess(financeCa, '1')).status, 403)
         assert.equal((await setAccess(manager, '1')).status, 403)
-        assert.equal((await setAccess(dev, '1')).status, 403)
         assert.equal((await setAccess(owner, '1', { branch: 'branch-2' })).status, 403)
         assert.equal((await setAccess(owner, '1', {}, 'https://outside.test')).status, 403)
         assert.equal(
@@ -3826,22 +4934,21 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           .bind(financeCaEmail)
           .run()
         assert.equal((await setAccess(owner, '1')).status, 303)
-        assert.equal((await edit(owner, financeCaEmail, 'manager', 'accountant')).status, 303)
+        await grantAccess(financeCaEmail, 'branch-1', 'manager')
         assert.doesNotMatch(
           await (await call(path, { headers: financeCa })).text(),
           /amount to receive|amount to pay/,
         )
-        assert.equal((await edit(owner, financeCaEmail, 'accountant', 'manager')).status, 303)
+        await grantAccess(financeCaEmail, 'branch-1', 'accountant')
         assert.equal((await call(path, { headers: financeCa })).status, 404)
         assert.equal((await setAccess(owner, '1')).status, 303)
-        assert.equal((await edit(owner, financeCaEmail, 'revoke', 'accountant')).status, 303)
-        assert.equal((await edit(owner, financeCaEmail, 'accountant')).status, 303)
+        await grantAccess(financeCaEmail, 'branch-1', null)
+        await grantAccess(financeCaEmail, 'branch-1', 'accountant')
         assert.equal((await call(path, { headers: financeCa })).status, 404)
         assert.equal((await setAccess(owner, '1')).status, 303)
-        assert.equal(
-          (await edit(dev, financeCaEmail, 'revoke', 'accountant', 'branch-2')).status,
-          303,
-        )
+        // The Developer can do what the branch's Owner can.
+        assert.equal((await setAccess(dev, '0')).status, 303)
+        await grantAccess(financeCaEmail, 'branch-2', null)
       },
     )
     await t.test(
@@ -3978,6 +5085,242 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
     )
 
     await t.test(
+      'books derive the month from its documents and take manual entries from the branch Owner',
+      async () => {
+        const path = '/portal/books'
+        const origin = 'https://invoice.staging.test'
+        const manager = await access('refund-manager.test@gmail.com')
+        const view = (identity, month = '2025-10') =>
+          call(`${path}?branch=branch-1&month=${month}`, { headers: identity })
+        const post = (suffix, identity, data) =>
+          call(`${path}${suffix}`, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin },
+            body: new URLSearchParams(data),
+          })
+        assert.equal((await view(other)).status, 404)
+        const caView = await view(financeCa)
+        assert.equal(caView.status, 200)
+        const caMarkup = await caView.text()
+        // The October supplier bill and its bank payment, from the statement scenario.
+        assert.match(caMarkup, /Linen supplier · LIN-25-10/)
+        assert.match(caMarkup, /5000 Consumables/)
+        assert.match(caMarkup, /2200 Supplier payables/)
+        assert.doesNotMatch(caMarkup, /Post a manual entry/)
+
+        const entry = {
+          branch: 'branch-1',
+          month: '2025-10',
+          id: randomUUID(),
+          date: '2025-10-31',
+          memo: 'October salaries',
+          account0: '5300',
+          debit0: '3000.00',
+          credit0: '',
+          account1: '1010',
+          debit1: '',
+          credit1: '3000',
+        }
+        assert.equal((await post('/entries', financeCa, entry)).status, 403)
+        assert.equal((await post('/entries', manager, entry)).status, 403)
+        assert.equal((await post('/entries', other, entry)).status, 404)
+        assert.equal((await post('/entries', owner, { ...entry, credit1: '2999.99' })).status, 422)
+        // Revenue and output GST come only from tax documents.
+        assert.equal((await post('/entries', owner, { ...entry, account1: '4000' })).status, 400)
+        const posted = await post('/entries', owner, entry)
+        assert.equal(posted.status, 303)
+        assert.equal(posted.headers.get('location'), `${path}?branch=branch-1&month=2025-10`)
+        assert.equal((await post('/entries', owner, entry)).status, 303)
+        assert.equal((await post('/entries', owner, { ...entry, memo: 'Changed' })).status, 409)
+        const ownerMarkup = await (await view(owner)).text()
+        assert.match(ownerMarkup, /October salaries/)
+        assert.match(ownerMarkup, /5300 Salaries and wages/)
+        assert.match(ownerMarkup, /Reverse this entry/)
+        const [, debits, credits] =
+          ownerMarkup.match(
+            /<th scope="row">Total<\/th><td><\/td><td><strong>([^<]+)<\/strong><\/td><td><strong>([^<]+)<\/strong>/,
+          ) ?? []
+        assert.ok(debits)
+        assert.equal(debits, credits)
+
+        const reverse = {
+          branch: 'branch-1',
+          month: '2025-10',
+          id: randomUUID(),
+          entry: entry.id,
+          date: '2025-11-01',
+          memo: 'Posted to the wrong month',
+        }
+        assert.equal((await post('/entries/reverse', financeCa, reverse)).status, 403)
+        assert.equal(
+          (await post('/entries/reverse', owner, { ...reverse, date: '2025-10-30' })).status,
+          409,
+        )
+        assert.equal((await post('/entries/reverse', owner, reverse)).status, 303)
+        assert.equal((await post('/entries/reverse', owner, reverse)).status, 303)
+        assert.equal(
+          (await post('/entries/reverse', owner, { ...reverse, id: randomUUID() })).status,
+          409,
+        )
+        const november = await (await view(owner, '2025-11')).text()
+        assert.match(november, /Posted to the wrong month/)
+        assert.match(november, /reverses an earlier entry/)
+        assert.doesNotMatch(await (await view(owner)).text(), /Reverse this entry/)
+      },
+    )
+
+    await t.test(
+      'books carry balances forward, index older split payments, record GST paid and export the journal',
+      async () => {
+        const path = '/portal/books'
+        const origin = 'https://invoice.staging.test'
+        const view = async (identity, month) => {
+          const response = await call(`${path}?branch=branch-1&month=${month}`, {
+            headers: identity,
+          })
+          const markup = await response.text()
+          assert.equal(response.status, 200, markup.slice(0, 200))
+          return markup
+        }
+        const post = (identity, data) =>
+          call(`${path}/entries`, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin },
+            body: new URLSearchParams(data),
+          })
+        const tenders = async (invoiceId) =>
+          (
+            await db
+              .prepare(`SELECT position, method, amount_paise FROM invoice_payment_tender
+                WHERE invoice_id = ? ORDER BY position`)
+              .bind(invoiceId)
+              .all()
+          ).results
+        // A reviewed split checkout in September saves its tenders at ingest.
+        const split = {
+          ...event,
+          eventId: 'books-split',
+          invoiceId: 'books-split',
+          bookingId: 'booking-books-split',
+          invoice: {
+            ...event.invoice,
+            templateVersion: 'takumi-v2',
+            invoiceNumber: 'RG/2526/000150',
+            issuedAt: '2025-09-15T08:00:00Z',
+            bookingNumber: 'BK-BOOKS-SPLIT',
+            taxReviewStatus: 'reviewed',
+            paymentStatus: 'paid',
+            paymentMethod: 'cash',
+            paymentTenders: [
+              { method: 'cash', amountPaise: 20000 },
+              { method: 'upi', amountPaise: 30000 },
+            ],
+          },
+        }
+        assert.equal((await send(split)).status, 201)
+        const saved = [
+          { position: 0, method: 'cash', amount_paise: 20000 },
+          { position: 1, method: 'upi', amount_paise: 30000 },
+        ]
+        assert.deepEqual(await tenders('books-split'), saved)
+        // An invoice ingested before 0039 has none; the books index it from its record.
+        await stateFixture(
+          db.prepare('DELETE FROM invoice_payment_tender WHERE invoice_id = ?').bind('books-split'),
+        )
+        const october = await view(owner, '2025-10')
+        assert.deepEqual(await tenders('books-split'), saved)
+        assert.match(october, /Balance sheet at 31\/10\/2025/)
+        assert.doesNotMatch(october, /doesn't balance/)
+        assert.doesNotMatch(october, /being read from their invoices/)
+
+        // What September carries forward, October brings forward, account by account.
+        const balances = (markup) =>
+          new Map(
+            [
+              ...markup.matchAll(
+                /<tr><td>(\d{4}) [^<]+<\/td><td>([^<]*)<\/td><td>[^<]*<\/td><td>[^<]*<\/td><td>([^<]*)<\/td><\/tr>/g,
+              ),
+            ].map(([, code, broughtForward, carriedForward]) => [
+              code,
+              { broughtForward, carriedForward },
+            ]),
+          )
+        const september = balances(await view(owner, '2025-09'))
+        const octoberBalances = balances(october)
+        assert.ok(september.has('1000'))
+        for (const [code, { carriedForward }] of september) {
+          if (carriedForward)
+            assert.equal(octoberBalances.get(code)?.broughtForward, carriedForward, code)
+        }
+
+        // GST paid to the government is a debit to output GST; a credit is refused.
+        const gstPaid = {
+          branch: 'branch-1',
+          month: '2025-11',
+          id: randomUUID(),
+          date: '2025-11-20',
+          memo: 'GST paid for October',
+          account0: '2100',
+          debit0: '1.00',
+          account1: '2110',
+          debit1: '1.00',
+          account2: '1010',
+          credit2: '2.00',
+        }
+        assert.equal(
+          (
+            await post(owner, {
+              ...gstPaid,
+              id: randomUUID(),
+              account0: '1010',
+              debit0: '2.00',
+              account1: '',
+              debit1: '',
+              account2: '2100',
+              credit2: '2.00',
+            })
+          ).status,
+          422,
+        )
+        assert.equal((await post(owner, gstPaid)).status, 303)
+        assert.match(await view(owner, '2025-11'), /GST paid for October/)
+
+        // The CA downloads the month's journal; the download is recorded.
+        const csvPath = `${path}/journal.csv?branch=branch-1&month=2025-10`
+        assert.equal((await call(csvPath, { headers: other })).status, 404)
+        assert.equal(
+          (await call(`${path}/journal.csv?branch=branch-1&month=2025-13`, { headers: financeCa }))
+            .status,
+          400,
+        )
+        const download = await call(csvPath, { headers: financeCa })
+        assert.equal(download.status, 200)
+        assert.match(download.headers.get('content-type'), /text\/csv/)
+        const csv = await download.text()
+        // Response.text() drops the byte-order mark the file starts with.
+        assert.ok(
+          csv
+            .replace(/^\uFEFF/, '')
+            .startsWith(
+              'entry,date,kind,reference,memo,account_code,account_name,debit_paise,credit_paise\r\n',
+            ),
+        )
+        assert.match(csv, /October salaries,5300,Salaries and wages,300000,0/)
+        const recorded = await db
+          .prepare(`SELECT actor_email, branch_id, gstin, row_count, total_paise FROM invoice_report_export
+            WHERE report_kind = 'journal_csv' AND month = '2025-10'`)
+          .all()
+        assert.equal(recorded.results.length, 1)
+        assert.equal(recorded.results[0].actor_email, financeCaEmail)
+        assert.equal(recorded.results[0].branch_id, 'branch-1')
+        assert.equal(recorded.results[0].gstin, null)
+        assert.equal(recorded.results[0].row_count, csv.trim().split('\r\n').length - 1)
+      },
+    )
+
+    await t.test(
       'published outbox recovery preserves exact event bytes without reconstructing email history',
       async () => {
         const id = 'recovered-automatic'
@@ -4053,10 +5396,11 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           .bind(eligible.invoiceId)
           .first()
         await files.delete(original.snapshot_key)
-        await db
-          .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
-          .bind(eligible.invoiceId)
-          .run()
+        await stateFixture(
+          db
+            .prepare('DELETE FROM invoice_line_tax_fact WHERE invoice_id = ?')
+            .bind(eligible.invoiceId),
+        )
         const originalBody = JSON.stringify(eligible)
         assert.equal((await recover({ ...request, eventBody: originalBody })).status, 204)
         assert.equal(await (await files.get(original.snapshot_key)).text(), originalBody)
@@ -4189,14 +5533,24 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       // Use the same local D1 exporter as Wrangler so SQL quoting and schema round-trip together.
       const [dump] = await db.prepare('PRAGMA miniflare_d1_export(?,?,?);').bind(false, false).raw()
       assert.ok(dump?.length > 30)
-      await restored.batch(dump.map((sql) => restored.prepare(sql)))
+      // In order, in batches: one batch of the whole export (about 2,700
+      // statements) resets the local D1 proxy, as `wrangler d1 execute --file`
+      // would also split it.
+      for (let i = 0; i < dump.length; i += 100) {
+        await restored.batch(dump.slice(i, i + 100).map((sql) => restored.prepare(sql)))
+      }
       const checks = [
         'SELECT * FROM invoice_effective_grant ORDER BY email, branch_id',
         'SELECT * FROM invoice_delivery ORDER BY operation_id',
         'SELECT * FROM invoice_email_webhook_receipt ORDER BY event_id',
         'SELECT * FROM invoice_refund_request ORDER BY id',
+        'SELECT * FROM invoice_credit_note_command ORDER BY request_id',
+        'SELECT * FROM issued_credit_note ORDER BY id',
+        'SELECT * FROM credit_note_line_fact ORDER BY credit_note_id, line_number',
         'SELECT * FROM invoice_cash_deposit_evidence ORDER BY id',
         'SELECT * FROM invoice_statement_entry ORDER BY branch_id, account, reference',
+        'SELECT * FROM invoice_statement_match ORDER BY id',
+        'SELECT * FROM invoice_journal_entry ORDER BY id',
         'SELECT * FROM invoice_branch_settlement ORDER BY source, branch_id, month',
         'SELECT * FROM invoice_settlement_access ORDER BY email, branch_id',
         'SELECT * FROM invoice_settlement_grant_change ORDER BY id',
@@ -4218,12 +5572,13 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
           FROM invoice_supplier_bill_evidence
         UNION ALL SELECT 'original-archive/' || id || '/' || sha256 || '.pdf', sha256
           FROM original_invoice_archive
+        UNION ALL SELECT snapshot_key, snapshot_hash FROM issued_credit_note
       `)
           .all()
       ).results
       assert.ok(references.length >= 3)
       for (const { key, hash } of references) {
-        assert.match(key, /^(records|finance-evidence|original-archive)\//)
+        assert.match(key, /^(records|finance-evidence|original-archive|credit-notes)\//)
         const archived = await files.get(key)
         assert.ok(archived, key)
         const bytes = Buffer.from(await archived.arrayBuffer())
@@ -4248,12 +5603,13 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         ).status,
         201,
       )
-      await db
-        .prepare(`UPDATE invoice_delivery SET attempts = 1, state = 'retry',
+      await stateFixture(
+        db
+          .prepare(`UPDATE invoice_delivery SET attempts = 1, state = 'retry',
           failure = 'attachment_unavailable' WHERE invoice_id = ?`)
-        .bind(id)
-        .run()
-      const subject = `Royal Glow invoice ${invoiceNumber}`
+          .bind(id),
+      )
+      const subject = `Your Royal Glow invoice ${invoiceNumber}`
       providerResponses.set(subject, new Response(null, { status: 422 }))
       await sweep()
       assert.deepEqual(
@@ -4279,7 +5635,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         for (const [index, [quota, hadAmbiguousAttempt, state, label]] of outcomes.entries()) {
           const id = `quota-rehearsal-${index}`
           const invoiceNumber = `QUOTA/STAGING/${index + 1}`
-          const subject = `Royal Glow invoice ${invoiceNumber}`
+          const subject = `Your Royal Glow invoice ${invoiceNumber}`
           const operation = `initial:${id}`
           assert.equal(
             (

@@ -149,12 +149,19 @@ export function MembershipsList() {
         cell: ({ row }) => {
           const m = row.original
           const held = m.reservedMinutes ?? 0
+          const refunded = m.surrenderedMinutes ?? 0
           return (
             <span>
               {minutesToHM(m.usedHoursMinutes)} / {minutesToHM(m.totalHoursMinutes)}
               {/* Booked or in progress: not used yet, not free either. */}
               {held > 0 ? (
                 <span className="block text-[11px] text-dusty-gray">{minutesToHM(held)} held</span>
+              ) : null}
+              {/* Refunded with a credit note on the purchase. */}
+              {refunded > 0 ? (
+                <span className="block text-[11px] text-dusty-gray">
+                  {minutesToHM(refunded)} refunded
+                </span>
               ) : null}
             </span>
           )

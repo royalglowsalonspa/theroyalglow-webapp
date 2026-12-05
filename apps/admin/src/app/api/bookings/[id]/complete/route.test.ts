@@ -1008,38 +1008,18 @@ describe('POST /api/bookings/[id]/complete — the invoice’s tax (R6.1, R6.4)'
 
   it.each([
     {
-      scope: 'selected branch',
-      branchId: TEST_BRANCH.id,
-      cutoff: '2020-01-01T00:00:00Z',
-      recipient: 'customer@example.invalid',
-      owned: true,
+      scope: 'with a publisher and reviewed rates',
+      publisher: true,
+      review: 'reviewed',
+      handed: true,
     },
-    {
-      scope: 'other branch',
-      branchId: 'other-branch',
-      cutoff: '2020-01-01T00:00:00Z',
-      recipient: 'customer@example.invalid',
-      owned: false,
-    },
-    {
-      scope: 'before cutoff',
-      branchId: TEST_BRANCH.id,
-      cutoff: '2090-01-01T00:00:00Z',
-      recipient: 'customer@example.invalid',
-      owned: false,
-    },
-    {
-      scope: 'without a valid address',
-      branchId: TEST_BRANCH.id,
-      cutoff: '2020-01-01T00:00:00Z',
-      recipient: 'invalid',
-      owned: false,
-    },
-  ])(
-    'only hands eligible paid service checkout ownership to the Worker for $scope',
-    async ({ branchId, cutoff, recipient, owned }) => {
-      seed({ customerEmail: recipient })
-      harness.live = true
+    { scope: 'without a publisher', publisher: false, review: 'reviewed', handed: false },
+    { scope: 'with provisional rates', publisher: true, review: 'provisional', handed: false },
+  ] as const)(
+    'lets the issuing statement hand the email to the invoice portal $scope',
+    async ({ publisher, review, handed }) => {
+      seed({ customerEmail: 'customer@example.invalid' })
+      harness.live = review === 'reviewed'
       harness.branch = {
         id: TEST_BRANCH.id,
         number: 1,
@@ -1047,21 +1027,20 @@ describe('POST /api/bookings/[id]/complete — the invoice’s tax (R6.1, R6.4)'
         legalName: 'Royal Glow Salon and Spa LLP',
         gstin: '29ABCDE1234F1Z5',
       }
-      harness.versions = [version('999721', 500, { reviewStatus: 'reviewed' })]
-      vi.stubEnv('INVOICE_EVENTS_URL', 'https://invoice.test/internal/v1/invoice-events')
-      vi.stubEnv('INVOICE_EVENTS_SOURCE', 'staging')
-      vi.stubEnv('INVOICE_EVENTS_SECRET', 'fixture-issue-secret-at-least-32-characters')
-      vi.stubEnv('INVOICE_EVENTS_ACCESS_CLIENT_ID', 'fixture-client-id')
-      vi.stubEnv('INVOICE_EVENTS_ACCESS_CLIENT_SECRET', 'fixture-client-secret')
-      vi.stubEnv('INVOICE_AUTOMATIC_EMAIL_BRANCH_ID', branchId)
-      vi.stubEnv('INVOICE_AUTOMATIC_EMAIL_START_AT', cutoff)
+      harness.versions = [version('999721', 500, { reviewStatus: review })]
+      if (publisher) {
+        vi.stubEnv('INVOICE_EVENTS_URL', 'https://invoice.test/internal/v1/invoice-events')
+        vi.stubEnv('INVOICE_EVENTS_SOURCE', 'staging')
+        vi.stubEnv('INVOICE_EVENTS_SECRET', 'fixture-issue-secret-at-least-32-characters')
+        vi.stubEnv('INVOICE_EVENTS_ACCESS_CLIENT_ID', 'fixture-client-id')
+        vi.stubEnv('INVOICE_EVENTS_ACCESS_CLIENT_SECRET', 'fixture-client-secret')
+      }
 
       expect((await POST(completeRequest('cash'), ctx)).status).toBe(200)
       const [params] = dbMocks.completeBookingWithInvoice.mock.calls[0] ?? []
-      if (owned) {
-        expect(params).toMatchObject({
-          automaticDelivery: { branchId, cutoff: new Date(cutoff), source: 'staging', recipient },
-        })
+      // The branch's own setting decides in the issuing statement (invoice-issue.ts).
+      if (handed) {
+        expect(params).toMatchObject({ automaticDelivery: { source: 'staging' } })
       } else {
         expect(params).not.toHaveProperty('automaticDelivery')
       }
@@ -1070,6 +1049,11 @@ describe('POST /api/bookings/[id]/complete — the invoice’s tax (R6.1, R6.4)'
         expect.objectContaining({ invoiceId: expect.any(String) }),
         0,
       )
+      // The invoice portal gets the invoice now, not on the next sweep.
+      const pushes = enqueueMocks.enqueueJob.mock.calls.filter(
+        (call: unknown[]) => call[0] === '/api/jobs/invoice-outbox',
+      )
+      expect(pushes).toHaveLength(publisher ? 1 : 0)
     },
   )
 
