@@ -410,6 +410,7 @@ export const immutableTables = [
   'invoice_month_close_event',
   'invoice_ledger_account',
   'invoice_journal_entry',
+  'invoice_payment_tender',
 ] as const
 
 /** Snapshots of Neon observations only move to a newer observation. */

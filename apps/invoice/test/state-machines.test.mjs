@@ -1429,10 +1429,22 @@ test('the chart of accounts is the one the books derive to, and changes only by 
   const db = await freshDatabase()
   assert.deepEqual(
     db
-      .prepare('SELECT code, name, kind, manual FROM invoice_ledger_account ORDER BY code')
+      .prepare(
+        'SELECT code, name, kind, manual, manual_debit FROM invoice_ledger_account ORDER BY code',
+      )
       .all()
-      .map((row) => ({ ...row, manual: row.manual === 1 })),
-    LEDGER_ACCOUNTS.map(({ code, name, kind, manual }) => ({ code, name, kind, manual })),
+      .map(({ manual_debit, ...row }) => ({
+        ...row,
+        manual: row.manual === 1,
+        manualDebit: manual_debit === 1,
+      })),
+    LEDGER_ACCOUNTS.map((account) => ({
+      code: account.code,
+      name: account.name,
+      kind: account.kind,
+      manual: account.manual,
+      manualDebit: 'manualDebit' in account && account.manualDebit === true,
+    })),
   )
   refused(
     () => db.prepare("UPDATE invoice_ledger_account SET name = 'Till' WHERE code = '1000'").run(),
@@ -1528,4 +1540,86 @@ test('a journal entry is posted balanced by the branch Owner, and corrected only
     /month is closed/,
   )
   postEntry(db, { lines: mirror(salaries), reverses: october, date: '2026-11-02' })
+})
+
+test('a manual entry records GST paid as a debit to output GST, and only its reversal credits it', async () => {
+  const db = await freshDatabase()
+  seedPeople(db)
+  const gstPaid = [
+    { account: '2100', debit: 2_500, credit: 0 },
+    { account: '2110', debit: 2_500, credit: 0 },
+    { account: '1010', debit: 0, credit: 5_000 },
+  ]
+  const paid = postEntry(db, { lines: gstPaid, memo: 'GST paid for October' })
+  // Crediting output GST outside a reversal would create tax without a document.
+  refused(
+    () =>
+      postEntry(db, {
+        lines: [
+          { account: '1010', debit: 2_500, credit: 0 },
+          { account: '2100', debit: 0, credit: 2_500 },
+        ],
+      }),
+    /posted by the branch Owner/,
+  )
+  postEntry(db, { lines: mirror(gstPaid), reverses: paid, date: '2026-11-21' })
+})
+
+test('a split payment is saved as its two tenders, once, adding up to the invoice', async () => {
+  const db = await freshDatabase()
+  const fact = (invoice, split, method = 'cash') =>
+    db
+      .prepare(`INSERT INTO invoice_register_fact (invoice_id, received_at, issuer_name,
+        payment_method, subtotal_paise, discount_paise, taxable_value_paise, cgst_paise,
+        sgst_paise, gst_paise, has_split_payment)
+      VALUES (?, 1, 'Royal Glow', ?, 100000, 0, 95238, 2381, 2381, 4762, ?)`)
+      .run(invoice, method, split)
+  const tender = (invoice, position, method, amount) =>
+    db
+      .prepare(`INSERT INTO invoice_payment_tender (invoice_id, position, method, amount_paise)
+      VALUES (?, ?, ?, ?) ON CONFLICT (invoice_id, position) DO NOTHING`)
+      .run(invoice, position, method, amount)
+  const single = issueInvoice(db)
+  fact(single, 0)
+  refused(() => tender(single, 0, 'cash', 100_000), /two tenders/)
+
+  const split = issueInvoice(db)
+  fact(split, 1)
+  refused(() => tender(split, 1, 'upi', 40_000), /two tenders/)
+  refused(() => tender(split, 0, 'upi', 60_000), /two tenders/)
+  tender(split, 0, 'cash', 60_000)
+  refused(() => tender(split, 1, 'cash', 40_000), /two tenders/)
+  refused(() => tender(split, 1, 'upi', 39_999), /two tenders/)
+  tender(split, 1, 'upi', 40_000)
+  // A replayed ingest is a no-op; the saved pair never changes.
+  tender(split, 0, 'cash', 60_000)
+  tender(split, 1, 'upi', 40_000)
+  refused(() =>
+    db
+      .prepare('UPDATE invoice_payment_tender SET amount_paise = 1 WHERE invoice_id = ?')
+      .run(split),
+  )
+  refused(() => db.prepare('DELETE FROM invoice_payment_tender WHERE invoice_id = ?').run(split))
+})
+
+test('a journal download is a branch record; a GSTR-3B download names its GSTIN', async () => {
+  const db = await freshDatabase()
+  const record = (kind, branch, gstin) =>
+    db
+      .prepare(`INSERT INTO invoice_report_export (id, actor_email, source, report_kind, month,
+        branch_id, gstin, generated_at, document_count, row_count, total_paise, content_sha256,
+        schema_version)
+      VALUES (?, 'ca@example.com', 'test', ?, '2026-10', ?, ?, 1, 2, 4, 100, ?, 1)`)
+      .run(randomUUID(), kind, branch, gstin, 'a'.repeat(64))
+  const gstin = '29CHCPR8550F1ZZ'
+  record('journal_csv', 'b1', null)
+  refused(() => record('journal_csv', null, null), /CHECK/)
+  refused(() => record('journal_csv', 'b1', gstin), /CHECK/)
+  record('gstr3b_csv', null, gstin)
+  refused(() => record('gstr3b_csv', 'b1', gstin), /CHECK/)
+  refused(() => record('balance_sheet', 'b1', null), /CHECK/)
+  refused(
+    () => db.prepare("UPDATE invoice_report_export SET month = '2026-11'").run(),
+    /never change/,
+  )
 })

@@ -2220,6 +2220,10 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       assert.match(blockedPage, /Table 7 · B2C small/)
       assert.doesNotMatch(blockedPage, /gstr1\.json/)
       assert.equal((await gstr1(`/gstr1.json${january}`)).status, 409)
+      // GSTR-3B Table 3.1(a) shows on a blocked month; its working paper waits.
+      assert.match(blockedPage, /GSTR-3B · Table 3.1\(a\)/)
+      assert.doesNotMatch(blockedPage, /gstr3b\.csv/)
+      assert.equal((await gstr1(`/gstr3b.csv${january}`)).status, 409)
       const papers = await gstr1(`/gstr1.csv${january}`)
       assert.equal(papers.status, 200)
       const workingPapers = await papers.text()
@@ -2264,6 +2268,30 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       )
       const ready = await (await gstr1('?month=2024-06&gstin=29ABCDE1234F1ZW')).text()
       assert.match(ready, /Ready for the CA/)
+      assert.match(ready, /gstr3b\.csv/)
+      const gstr3b = await gstr1('/gstr3b.csv?month=2024-06&gstin=29ABCDE1234F1ZW')
+      assert.equal(gstr3b.status, 200)
+      assert.match(gstr3b.headers.get('content-disposition'), /gstr3b-29ABCDE1234F1ZW-062024\.csv/)
+      const summaryRows = (await gstr3b.text())
+        .replace(/^\uFEFF/, '')
+        .trim()
+        .split('\r\n')
+      assert.equal(
+        summaryRows[0],
+        'table,description,taxable_value_paise,integrated_tax_paise,central_tax_paise,state_tax_paise,cess_paise',
+      )
+      assert.equal(
+        summaryRows[1],
+        [
+          '3.1(a)',
+          '"Outward taxable supplies (other than zero rated, nil rated and exempted)"',
+          reviewedTotals.taxableValuePaise,
+          0,
+          reviewedTotals.cgstPaise,
+          reviewedTotals.sgstPaise,
+          0,
+        ].join(','),
+      )
       const json = await gstr1('/gstr1.json?month=2024-06&gstin=29ABCDE1234F1ZW')
       assert.equal(json.status, 200)
       assert.match(json.headers.get('content-disposition'), /gstr1-29ABCDE1234F1ZW-062024\.json/)
@@ -2302,7 +2330,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
       ])
       const recorded = await db
         .prepare(`SELECT report_kind AS kind, month, gstin, branch_id AS branch, document_count AS documents
-          FROM invoice_report_export WHERE report_kind LIKE 'gstr1%' ORDER BY generated_at`)
+          FROM invoice_report_export WHERE report_kind LIKE 'gstr%' ORDER BY generated_at, rowid`)
         .all()
       assert.deepEqual(
         recorded.results.map(({ kind, month, gstin, branch, documents }) => [
@@ -2314,6 +2342,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         ]),
         [
           ['gstr1_csv', '2025-01', '29ABCDE1234F1ZW', null, recorded.results[0]?.documents],
+          ['gstr3b_csv', '2024-06', '29ABCDE1234F1ZW', null, 1],
           ['gstr1_json', '2024-06', '29ABCDE1234F1ZW', null, 1],
         ],
       )
@@ -5110,7 +5139,7 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.match(ownerMarkup, /Reverse this entry/)
         const [, debits, credits] =
           ownerMarkup.match(
-            /<th scope="row">Total<\/th><td><strong>([^<]+)<\/strong><\/td><td><strong>([^<]+)<\/strong>/,
+            /<th scope="row">Total<\/th><td><\/td><td><strong>([^<]+)<\/strong><\/td><td><strong>([^<]+)<\/strong>/,
           ) ?? []
         assert.ok(debits)
         assert.equal(debits, credits)
@@ -5138,6 +5167,156 @@ async function exerciseInvoiceWorker(t, legacyResendEnabled) {
         assert.match(november, /Posted to the wrong month/)
         assert.match(november, /reverses an earlier entry/)
         assert.doesNotMatch(await (await view(owner)).text(), /Reverse this entry/)
+      },
+    )
+
+    await t.test(
+      'books carry balances forward, index older split payments, record GST paid and export the journal',
+      async () => {
+        const path = '/portal/books'
+        const origin = 'https://invoice.staging.test'
+        const view = async (identity, month) => {
+          const response = await call(`${path}?branch=branch-1&month=${month}`, {
+            headers: identity,
+          })
+          const markup = await response.text()
+          assert.equal(response.status, 200, markup.slice(0, 200))
+          return markup
+        }
+        const post = (identity, data) =>
+          call(`${path}/entries`, {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { ...identity, origin },
+            body: new URLSearchParams(data),
+          })
+        const tenders = async (invoiceId) =>
+          (
+            await db
+              .prepare(`SELECT position, method, amount_paise FROM invoice_payment_tender
+                WHERE invoice_id = ? ORDER BY position`)
+              .bind(invoiceId)
+              .all()
+          ).results
+        // A reviewed split checkout in September saves its tenders at ingest.
+        const split = {
+          ...event,
+          eventId: 'books-split',
+          invoiceId: 'books-split',
+          bookingId: 'booking-books-split',
+          invoice: {
+            ...event.invoice,
+            templateVersion: 'takumi-v2',
+            invoiceNumber: 'RG/2526/000150',
+            issuedAt: '2025-09-15T08:00:00Z',
+            bookingNumber: 'BK-BOOKS-SPLIT',
+            taxReviewStatus: 'reviewed',
+            paymentStatus: 'paid',
+            paymentMethod: 'cash',
+            paymentTenders: [
+              { method: 'cash', amountPaise: 20000 },
+              { method: 'upi', amountPaise: 30000 },
+            ],
+          },
+        }
+        assert.equal((await send(split)).status, 201)
+        const saved = [
+          { position: 0, method: 'cash', amount_paise: 20000 },
+          { position: 1, method: 'upi', amount_paise: 30000 },
+        ]
+        assert.deepEqual(await tenders('books-split'), saved)
+        // An invoice ingested before 0039 has none; the books index it from its record.
+        await stateFixture(
+          db.prepare('DELETE FROM invoice_payment_tender WHERE invoice_id = ?').bind('books-split'),
+        )
+        const october = await view(owner, '2025-10')
+        assert.deepEqual(await tenders('books-split'), saved)
+        assert.match(october, /Balance sheet at 31\/10\/2025/)
+        assert.doesNotMatch(october, /doesn't balance/)
+        assert.doesNotMatch(october, /being read from their invoices/)
+
+        // What September carries forward, October brings forward, account by account.
+        const balances = (markup) =>
+          new Map(
+            [
+              ...markup.matchAll(
+                /<tr><td>(\d{4}) [^<]+<\/td><td>([^<]*)<\/td><td>[^<]*<\/td><td>[^<]*<\/td><td>([^<]*)<\/td><\/tr>/g,
+              ),
+            ].map(([, code, broughtForward, carriedForward]) => [
+              code,
+              { broughtForward, carriedForward },
+            ]),
+          )
+        const september = balances(await view(owner, '2025-09'))
+        const octoberBalances = balances(october)
+        assert.ok(september.has('1000'))
+        for (const [code, { carriedForward }] of september) {
+          if (carriedForward)
+            assert.equal(octoberBalances.get(code)?.broughtForward, carriedForward, code)
+        }
+
+        // GST paid to the government is a debit to output GST; a credit is refused.
+        const gstPaid = {
+          branch: 'branch-1',
+          month: '2025-11',
+          id: randomUUID(),
+          date: '2025-11-20',
+          memo: 'GST paid for October',
+          account0: '2100',
+          debit0: '1.00',
+          account1: '2110',
+          debit1: '1.00',
+          account2: '1010',
+          credit2: '2.00',
+        }
+        assert.equal(
+          (
+            await post(owner, {
+              ...gstPaid,
+              id: randomUUID(),
+              account0: '1010',
+              debit0: '2.00',
+              account1: '',
+              debit1: '',
+              account2: '2100',
+              credit2: '2.00',
+            })
+          ).status,
+          422,
+        )
+        assert.equal((await post(owner, gstPaid)).status, 303)
+        assert.match(await view(owner, '2025-11'), /GST paid for October/)
+
+        // The CA downloads the month's journal; the download is recorded.
+        const csvPath = `${path}/journal.csv?branch=branch-1&month=2025-10`
+        assert.equal((await call(csvPath, { headers: other })).status, 404)
+        assert.equal(
+          (await call(`${path}/journal.csv?branch=branch-1&month=2025-13`, { headers: financeCa }))
+            .status,
+          400,
+        )
+        const download = await call(csvPath, { headers: financeCa })
+        assert.equal(download.status, 200)
+        assert.match(download.headers.get('content-type'), /text\/csv/)
+        const csv = await download.text()
+        // Response.text() drops the byte-order mark the file starts with.
+        assert.ok(
+          csv
+            .replace(/^\uFEFF/, '')
+            .startsWith(
+              'entry,date,kind,reference,memo,account_code,account_name,debit_paise,credit_paise\r\n',
+            ),
+        )
+        assert.match(csv, /October salaries,5300,Salaries and wages,300000,0/)
+        const recorded = await db
+          .prepare(`SELECT actor_email, branch_id, gstin, row_count, total_paise FROM invoice_report_export
+            WHERE report_kind = 'journal_csv' AND month = '2025-10'`)
+          .all()
+        assert.equal(recorded.results.length, 1)
+        assert.equal(recorded.results[0].actor_email, financeCaEmail)
+        assert.equal(recorded.results[0].branch_id, 'branch-1')
+        assert.equal(recorded.results[0].gstin, null)
+        assert.equal(recorded.results[0].row_count, csv.trim().split('\r\n').length - 1)
       },
     )
 

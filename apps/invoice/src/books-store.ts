@@ -1,15 +1,17 @@
-import type {
-  BookCashCount,
-  BookCreditNote,
-  BookDeposit,
-  BookDocuments,
-  BookInvoice,
-  BookManualEntry,
-  BookRefundPayout,
-  BookSupplierBill,
-  BookSupplierPayment,
-  JournalLine,
-  ReceiptMethod,
+import {
+  type BookAggregates,
+  type BookCashCount,
+  type BookCreditNote,
+  type BookDeposit,
+  type BookDocuments,
+  type BookInvoice,
+  type BookManualEntry,
+  type BookRefundPayout,
+  type BookSupplierBill,
+  type BookSupplierPayment,
+  emptyAggregates,
+  type JournalLine,
+  type ReceiptMethod,
 } from './books-ledger'
 import type { InvoiceEnv } from './env'
 import { loadSnapshot } from './snapshot'
@@ -40,7 +42,45 @@ type InvoiceRow = {
   sgstPaise: number
   review: 'provisional' | 'reviewed' | null
   hasFacts: number
+  /** JSON array of the saved split tenders, in order (0039). */
+  tenders: string
 }
+
+type SnapshotRow = Pick<
+  InvoiceRow,
+  | 'id'
+  | 'branch_id'
+  | 'invoice_number'
+  | 'issued_at'
+  | 'total_paise'
+  | 'snapshot_hash'
+  | 'snapshot_key'
+>
+
+/**
+ * Save a split invoice's tenders from its record (for invoices ingested before
+ * 0039). The record is immutable, so this is a copy; D1 checks the pair.
+ */
+async function indexTenders(env: InvoiceEnv, invoice: SnapshotRow) {
+  const snapshot = await loadSnapshot(env.FILES, invoice)
+  const split = snapshot.invoice.paymentTenders
+  if (!split?.length) return null
+  const tenders = split.map((tender) => ({
+    method: tender.method as ReceiptMethod,
+    amountPaise: tender.amountPaise,
+  }))
+  await env.DB.prepare(`
+    INSERT INTO invoice_payment_tender (invoice_id, position, method, amount_paise)
+    SELECT ?1, t.key, t.value ->> '$.method', t.value ->> '$.amountPaise' FROM json_each(?2) AS t
+    WHERE true -- an upsert's SELECT needs a WHERE clause, or ON CONFLICT parses as a join
+    ON CONFLICT (invoice_id, position) DO NOTHING`)
+    .bind(invoice.id, JSON.stringify(tenders))
+    .run()
+  return tenders
+}
+
+/** At most this many older split invoices are indexed per request. */
+const INDEX_BATCH = 20
 
 type EntryRow = {
   id: string
@@ -82,7 +122,10 @@ export async function readMonthBooks(
           i.snapshot_key, date(i.issued_at, '+330 minutes') AS issuedOn, f.invoice_type AS type,
           f.payment_method AS method, COALESCE(f.has_split_payment, 0) AS split,
           f.taxable_value_paise AS taxablePaise, f.cgst_paise AS cgstPaise, f.sgst_paise AS sgstPaise,
-          f.tax_review_status AS review, f.invoice_id IS NOT NULL AS hasFacts
+          f.tax_review_status AS review, f.invoice_id IS NOT NULL AS hasFacts,
+          (SELECT json_group_array(json_object('method', t.method, 'amountPaise', t.amount_paise))
+            FROM (SELECT method, amount_paise FROM invoice_payment_tender
+              WHERE invoice_id = i.id ORDER BY position) AS t) AS tenders
         FROM issued_invoice AS i LEFT JOIN invoice_register_fact AS f ON f.invoice_id = i.id
         WHERE i.branch_id = ?1 AND strftime('%Y-%m', i.issued_at, '+330 minutes') = ?2
         ORDER BY i.issued_at, i.invoice_number`).bind(...values.slice(0, 2)),
@@ -156,15 +199,11 @@ export async function readMonthBooks(
       { method: invoice.method, amountPaise: invoice.total_paise },
     ]
     if (invoice.split) {
-      // The split lives in the invoice record, not in D1.
-      const snapshot = await loadSnapshot(env.FILES, invoice)
-      const split = snapshot.invoice.paymentTenders
-      if (split?.length) {
-        tenders = split.map((tender) => ({
-          method: tender.method as ReceiptMethod,
-          amountPaise: tender.amountPaise,
-        }))
-      }
+      // The split is saved in D1 at ingest (0039); older invoices are indexed
+      // from their record the first time the books read them.
+      const saved = JSON.parse(invoice.tenders) as BookInvoice['tenders']
+      const split = saved.length === 2 ? saved : await indexTenders(env, invoice)
+      if (split?.length) tenders = split
     }
     booked.push({
       number: invoice.invoice_number,
@@ -251,6 +290,225 @@ export async function postJournalEntry(
   ])
   if (write?.meta.changes) return 'posted'
   return existing?.results[0]?.same ? 'replay' : 'conflict'
+}
+
+export type BooksBalances = {
+  /** Everything before the financial year began. */
+  earlier: BookAggregates
+  /** The financial year before the month. */
+  year: BookAggregates
+  notes: {
+    /** Earlier invoices without saved tax facts, left out of the balances. */
+    missingFacts: number
+    /** Earlier test invoices and credit notes, left out like the month's. */
+    provisional: number
+    /** Earlier split invoices whose tenders aren't indexed yet. */
+    unindexed: number
+  }
+}
+
+type Bucketed = { bucket: 0 | 1 }
+type InvoiceSums = Bucketed & {
+  missingFacts: number
+  provisional: number
+  unindexed: number
+  serviceTaxable: number
+  membershipTaxable: number
+  cgst: number
+  sgst: number
+  receipts: number
+  cashReceipts: number
+  roundingCredit: number
+  roundingDebit: number
+}
+
+/**
+ * The sums of a branch's documents before an IST month, split at the start of
+ * its financial year, for balances brought forward (aggregateDocuments is the
+ * reference these queries follow). The caller has checked the reader's access.
+ */
+export async function readBooksBalances(
+  env: InvoiceEnv,
+  branch: string,
+  month: string,
+  financialYearStart: string,
+): Promise<BooksBalances> {
+  const start = `${month}-01`
+  const read = () =>
+    env.DB.batch<Record<string, unknown>>([
+      env.DB.prepare(`
+        WITH booked AS (
+          SELECT CASE WHEN date(i.issued_at, '+330 minutes') < ?3 THEN 0 ELSE 1 END AS bucket,
+            i.total_paise AS total, f.invoice_id IS NULL AS missing,
+            COALESCE(f.tax_review_status = 'provisional', 0) AS test,
+            f.invoice_type IS 'membership_purchase' AS membership,
+            f.payment_method = 'cash' AS cash, COALESCE(f.has_split_payment, 0) AS split,
+            f.taxable_value_paise AS taxable, f.cgst_paise AS cgst, f.sgst_paise AS sgst,
+            (SELECT COUNT(*) FROM invoice_payment_tender AS t WHERE t.invoice_id = i.id) AS tenders,
+            (SELECT COALESCE(SUM(t.amount_paise), 0) FROM invoice_payment_tender AS t
+              WHERE t.invoice_id = i.id AND t.method = 'cash') AS splitCash
+          FROM issued_invoice AS i LEFT JOIN invoice_register_fact AS f ON f.invoice_id = i.id
+          WHERE i.branch_id = ?1 AND date(i.issued_at, '+330 minutes') < ?2),
+        kept AS (SELECT * FROM booked WHERE NOT missing AND NOT test)
+        SELECT b.bucket, b.missingFacts, b.provisional,
+          COALESCE(k.unindexed, 0) AS unindexed, COALESCE(k.serviceTaxable, 0) AS serviceTaxable,
+          COALESCE(k.membershipTaxable, 0) AS membershipTaxable, COALESCE(k.cgst, 0) AS cgst,
+          COALESCE(k.sgst, 0) AS sgst, COALESCE(k.receipts, 0) AS receipts,
+          COALESCE(k.cashReceipts, 0) AS cashReceipts,
+          COALESCE(k.roundingCredit, 0) AS roundingCredit,
+          COALESCE(k.roundingDebit, 0) AS roundingDebit
+        FROM (SELECT bucket, SUM(missing) AS missingFacts, SUM(NOT missing AND test) AS provisional
+          FROM booked GROUP BY bucket) AS b
+        LEFT JOIN (SELECT bucket, SUM(split AND tenders <> 2) AS unindexed,
+            SUM(CASE WHEN membership THEN 0 ELSE taxable END) AS serviceTaxable,
+            SUM(CASE WHEN membership THEN taxable ELSE 0 END) AS membershipTaxable,
+            SUM(cgst) AS cgst, SUM(sgst) AS sgst, SUM(total) AS receipts,
+            SUM(CASE WHEN split THEN splitCash WHEN cash THEN total ELSE 0 END) AS cashReceipts,
+            SUM(MAX(total - taxable - cgst - sgst, 0)) AS roundingCredit,
+            SUM(MAX(taxable + cgst + sgst - total, 0)) AS roundingDebit
+          FROM kept GROUP BY bucket) AS k ON k.bucket = b.bucket`).bind(
+        branch,
+        start,
+        financialYearStart,
+      ),
+      env.DB.prepare(`
+        SELECT CASE WHEN date(issued_at, '+330 minutes') < ?3 THEN 0 ELSE 1 END AS bucket,
+          SUM(tax_review_status = 'provisional') AS provisional,
+          SUM(CASE WHEN tax_review_status = 'provisional' THEN 0 ELSE taxable_value_paise END) AS taxable,
+          SUM(CASE WHEN tax_review_status = 'provisional' THEN 0 ELSE cgst_paise END) AS cgst,
+          SUM(CASE WHEN tax_review_status = 'provisional' THEN 0 ELSE sgst_paise END) AS sgst,
+          SUM(CASE WHEN tax_review_status = 'provisional' THEN 0 ELSE amount_paise END) AS amount,
+          SUM(CASE WHEN tax_review_status = 'provisional' THEN 0
+            ELSE MAX(taxable_value_paise + cgst_paise + sgst_paise - amount_paise, 0) END) AS roundingCredit,
+          SUM(CASE WHEN tax_review_status = 'provisional' THEN 0
+            ELSE MAX(amount_paise - taxable_value_paise - cgst_paise - sgst_paise, 0) END) AS roundingDebit
+        FROM issued_credit_note
+        WHERE branch_id = ?1 AND date(issued_at, '+330 minutes') < ?2 GROUP BY bucket`).bind(
+        branch,
+        start,
+        financialYearStart,
+      ),
+      env.DB.prepare(`
+        SELECT CASE WHEN r.paid_out_on < ?3 THEN 0 ELSE 1 END AS bucket,
+          SUM(r.amount_paise) AS amount,
+          SUM(CASE WHEN r.paid_out_method = 'cash' THEN r.amount_paise ELSE 0 END) AS cash
+        FROM invoice_refund_request AS r JOIN issued_invoice AS i ON i.id = r.invoice_id
+        WHERE i.branch_id = ?1 AND r.state = 'paid_out' AND r.paid_out_on < ?2
+        GROUP BY bucket`).bind(branch, start, financialYearStart),
+      env.DB.prepare(`
+        SELECT CASE WHEN d.day < ?3 THEN 0 ELSE 1 END AS bucket,
+          SUM(MAX(d.variance_paise, 0)) AS cashOver, SUM(MAX(-d.variance_paise, 0)) AS cashShort
+        FROM invoice_cash_close_draft AS d
+        WHERE d.branch_id = ?1 AND d.source = ?4 AND d.day < ?2
+          AND d.revision = (SELECT MAX(x.revision) FROM invoice_cash_close_draft AS x
+            WHERE x.source = d.source AND x.branch_id = d.branch_id AND x.day = d.day)
+          AND EXISTS (SELECT 1 FROM invoice_cash_close_approval AS a WHERE a.draft_id = d.id)
+        GROUP BY bucket`).bind(branch, start, financialYearStart, env.BILLING_SOURCE),
+      env.DB.prepare(`
+        SELECT CASE WHEN credited_on < ?3 THEN 0 ELSE 1 END AS bucket, SUM(amount_paise) AS amount
+        FROM invoice_cash_deposit_evidence
+        WHERE branch_id = ?1 AND source = ?4 AND voided_at IS NULL AND credited_on < ?2
+        GROUP BY bucket`).bind(branch, start, financialYearStart, env.BILLING_SOURCE),
+      env.DB.prepare(`
+        SELECT CASE WHEN billed_on < ?3 THEN 0 ELSE 1 END AS bucket, category,
+          SUM(total_paise) AS total, SUM(COALESCE(gst_paise, 0)) AS gst
+        FROM invoice_supplier_bill
+        WHERE branch_id = ?1 AND source = ?4 AND voided_at IS NULL AND billed_on < ?2
+        GROUP BY bucket, category`).bind(branch, start, financialYearStart, env.BILLING_SOURCE),
+      env.DB.prepare(`
+        SELECT CASE WHEN p.paid_on < ?3 THEN 0 ELSE 1 END AS bucket, SUM(p.amount_paise) AS amount,
+          SUM(CASE WHEN p.method = 'cash' THEN p.amount_paise ELSE 0 END) AS cash
+        FROM invoice_supplier_payment AS p JOIN invoice_supplier_bill AS b ON b.id = p.bill_id
+        WHERE b.branch_id = ?1 AND b.source = ?4 AND p.voided_at IS NULL AND p.paid_on < ?2
+        GROUP BY bucket`).bind(branch, start, financialYearStart, env.BILLING_SOURCE),
+      env.DB.prepare(`
+        SELECT CASE WHEN e.entry_date < ?3 THEN 0 ELSE 1 END AS bucket,
+          l.value ->> '$.account' AS account, SUM(l.value ->> '$.debit') AS debit,
+          SUM(l.value ->> '$.credit') AS credit
+        FROM invoice_journal_entry AS e CROSS JOIN json_each(e.lines) AS l
+        WHERE e.branch_id = ?1 AND e.entry_date < ?2 GROUP BY bucket, account`).bind(
+        branch,
+        start,
+        financialYearStart,
+      ),
+    ])
+
+  let results = await read()
+  let invoiceRows = (results[0]?.results ?? []) as InvoiceSums[]
+  if (invoiceRows.some((row) => row.unindexed > 0)) {
+    // Index older split invoices (ingested before 0039), then read again.
+    const { results: pending } = await env.DB.prepare(`
+      SELECT i.id, i.branch_id, i.invoice_number, i.issued_at, i.total_paise, i.snapshot_hash,
+        i.snapshot_key
+      FROM issued_invoice AS i JOIN invoice_register_fact AS f ON f.invoice_id = i.id
+      WHERE i.branch_id = ?1 AND f.has_split_payment = 1 AND date(i.issued_at, '+330 minutes') < ?2
+        AND (SELECT COUNT(*) FROM invoice_payment_tender AS t WHERE t.invoice_id = i.id) <> 2
+      LIMIT ?3`)
+      .bind(branch, start, INDEX_BATCH)
+      .all<SnapshotRow>()
+    for (const invoice of pending) await indexTenders(env, invoice)
+    results = await read()
+    invoiceRows = (results[0]?.results ?? []) as InvoiceSums[]
+  }
+
+  const buckets = [emptyAggregates(), emptyAggregates()] as const
+  const notes = { missingFacts: 0, provisional: 0, unindexed: 0 }
+  const rows = <T>(index: number) => (results[index]?.results ?? []) as (T & Bucketed)[]
+  for (const row of invoiceRows) {
+    const sums = buckets[row.bucket]
+    notes.missingFacts += row.missingFacts
+    notes.provisional += row.provisional
+    notes.unindexed += row.unindexed
+    sums.serviceTaxablePaise = row.serviceTaxable
+    sums.membershipTaxablePaise = row.membershipTaxable
+    sums.invoiceCgstPaise = row.cgst
+    sums.invoiceSgstPaise = row.sgst
+    sums.receiptsPaise = row.receipts
+    sums.cashReceiptsPaise = row.cashReceipts
+    sums.invoiceRoundingCreditPaise = row.roundingCredit
+    sums.invoiceRoundingDebitPaise = row.roundingDebit
+  }
+  type NoteSums = {
+    provisional: number
+    taxable: number
+    cgst: number
+    sgst: number
+    amount: number
+    roundingCredit: number
+    roundingDebit: number
+  }
+  for (const row of rows<NoteSums>(1)) {
+    const sums = buckets[row.bucket]
+    notes.provisional += row.provisional
+    sums.creditTaxablePaise = row.taxable
+    sums.creditCgstPaise = row.cgst
+    sums.creditSgstPaise = row.sgst
+    sums.creditAmountPaise = row.amount
+    sums.creditRoundingCreditPaise = row.roundingCredit
+    sums.creditRoundingDebitPaise = row.roundingDebit
+  }
+  for (const row of rows<{ amount: number; cash: number }>(2)) {
+    buckets[row.bucket].payoutPaise = row.amount
+    buckets[row.bucket].cashPayoutPaise = row.cash
+  }
+  for (const row of rows<{ cashOver: number; cashShort: number }>(3)) {
+    buckets[row.bucket].cashOverPaise = row.cashOver
+    buckets[row.bucket].cashShortPaise = row.cashShort
+  }
+  for (const row of rows<{ amount: number }>(4)) buckets[row.bucket].depositPaise = row.amount
+  for (const row of rows<{ category: keyof BookAggregates['bills']; total: number; gst: number }>(
+    5,
+  )) {
+    buckets[row.bucket].bills[row.category] = { totalPaise: row.total, gstPaise: row.gst }
+  }
+  for (const row of rows<{ amount: number; cash: number }>(6)) {
+    buckets[row.bucket].supplierPaidPaise = row.amount
+    buckets[row.bucket].cashSupplierPaidPaise = row.cash
+  }
+  for (const row of rows<{ account: string; debit: number; credit: number }>(7)) {
+    buckets[row.bucket].manual.set(row.account, { debit: row.debit, credit: row.credit })
+  }
+  return { earlier: buckets[0], year: buckets[1], notes }
 }
 
 /** A manual entry of the branch, for its reversal. */

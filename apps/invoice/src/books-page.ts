@@ -5,27 +5,46 @@ import { html } from 'hono/html'
 import { z } from 'zod'
 import {
   type AccountCode,
+  aggregateTotals,
+  balanceSheet,
+  debitOnly,
   deriveJournal,
+  financialYearStart,
+  JOURNAL_CSV_HEADER,
   type JournalEntry,
   type JournalLine,
+  journalRows,
   LEDGER_ACCOUNTS,
   ledgerAccount,
   MANUAL_ACCOUNTS,
+  mergeTotals,
   profitAndLoss,
-  trialBalance,
+  totalsOf,
+  trialBalanceWithOpening,
 } from './books-ledger'
-import { type MonthBooks, postJournalEntry, readJournalEntry, readMonthBooks } from './books-store'
-import { invoiceId } from './contracts'
+import {
+  type BooksBalances,
+  type MonthBooks,
+  postJournalEntry,
+  readBooksBalances,
+  readJournalEntry,
+  readMonthBooks,
+} from './books-store'
+import { invoiceId, snapshotHash } from './contracts'
 import type { PortalEnv } from './env'
 import { monthlyCloseBranchRole } from './monthly-close-store'
+import { csvCell, csvFile } from './register-csv'
 
 /**
  * A branch's books for an IST month (finance-platform SM-12, FD-6): the
- * profit and loss, the trial balance of the month's entries and the journal,
- * all derived from the documents, plus manual entries the branch Owner posts
- * (D1 0038). The CA and the Manager read; only the Owner posts or reverses.
+ * profit and loss, the trial balance with balances brought forward, the
+ * balance sheet at the month's end and the journal, all derived from the
+ * documents, plus manual entries the branch Owner posts (D1 0038, 0039). The
+ * CA and the Manager read and download the journal; only the Owner posts or
+ * reverses.
  */
 const booksPath = '/portal/books'
+const EXPORT_SCHEMA_VERSION = 1
 const MAX_FORM_LINES = 6
 const monthKey = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/)
 const dayKey = z.iso.date()
@@ -84,6 +103,13 @@ function page(body: ReturnType<typeof html>, branch?: string) {
 
 const accountName = (code: string) => ledgerAccount(code)?.name ?? code
 const money = (paise: number) => (paise ? formatINR(paise) : '')
+/** A balance: positive is a debit balance, negative a credit balance. */
+const drCr = (paise: number) =>
+  paise > 0 ? `${formatINR(paise)} Dr` : paise < 0 ? `${formatINR(-paise)} Cr` : ''
+function monthEnd(month: string) {
+  const [year, m] = month.split('-').map(Number) as [number, number]
+  return new Date(Date.UTC(year, m, 0)).toISOString().slice(0, 10)
+}
 
 function linesTable(lines: readonly JournalLine[]) {
   return html`<table class="books-lines"><tbody>${lines.map(
@@ -115,7 +141,10 @@ function manualNote(entry: JournalEntry) {
 
 function postForm(branch: string, month: string, today: string) {
   const options = html`<option value="">Account</option>${MANUAL_ACCOUNTS.map(
-    (account) => html`<option value="${account.code}">${account.code} ${account.name}</option>`,
+    (account) =>
+      html`<option value="${account.code}">${account.code} ${account.name}${
+        debitOnly(account.code) ? ' (debit only: GST paid)' : ''
+      }</option>`,
   )}`
   return html`<h2>Post a manual entry</h2>
     <form action="${booksPath}/entries" method="post" class="close-review-form">
@@ -124,7 +153,7 @@ function postForm(branch: string, month: string, today: string) {
       <input type="hidden" name="id" value="${crypto.randomUUID()}">
       <label>Date <input type="date" name="date" value="${today.slice(0, 7) === month ? today : `${month}-01`}" required></label>
       <label>Memo <input name="memo" maxlength="300" required></label>
-      <p class="dashboard-note">Each line is a debit or a credit in rupees; the debits must equal the credits. For what the documents don't record: salaries, rent paid outside the portal, opening balances. Output GST and revenue come only from tax documents.</p>
+      <p class="dashboard-note">Each line is a debit or a credit in rupees; the debits must equal the credits. For what the documents don't record: salaries, rent paid outside the portal, opening balances (for example cash and bank against owner's capital on the first day). Revenue and output GST come only from tax documents; GST paid to the government is a debit to output CGST and SGST against the bank.</p>
       <div class="gst-review-table"><table><thead><tr><th scope="col">Account</th><th scope="col">Debit (₹)</th><th scope="col">Credit (₹)</th></tr></thead>
       <tbody>${Array.from(
         { length: MAX_FORM_LINES },
@@ -139,11 +168,43 @@ function postForm(branch: string, month: string, today: string) {
     </form>`
 }
 
+function balanceSheetSection(
+  month: string,
+  today: string,
+  balances: BooksBalances,
+  journal: readonly JournalEntry[],
+) {
+  const sheet = balanceSheet(
+    aggregateTotals(balances.earlier),
+    mergeTotals(aggregateTotals(balances.year), totalsOf(journal)),
+  )
+  const end = monthEnd(month)
+  const at = today < end ? today : end
+  const rows = (items: { code: string; name: string; amountPaise: number }[]) =>
+    items.map(
+      (row) =>
+        html`<tr><th scope="row">${row.code} ${row.name}</th><td>${formatINR(row.amountPaise)}</td></tr>`,
+    )
+  return html`<h2>Balance sheet at ${shortDate(at)}</h2>
+    <div class="gst-review-table"><table><tbody>
+      ${rows(sheet.assets)}
+      <tr><th scope="row">Assets</th><td><strong>${formatINR(sheet.assetsPaise)}</strong></td></tr>
+      ${rows(sheet.liabilities)}
+      ${rows(sheet.capital)}
+      <tr><th scope="row">Profit brought forward from earlier financial years</th><td>${formatINR(sheet.profitBroughtForwardPaise)}</td></tr>
+      <tr><th scope="row">Profit this financial year (from ${shortDate(financialYearStart(month))})</th><td>${formatINR(sheet.profitThisYearPaise)}</td></tr>
+      <tr><th scope="row">Liabilities, capital and profit</th><td><strong>${formatINR(sheet.fundsPaise)}</strong></td></tr>
+    </tbody></table></div>
+    ${sheet.balanced ? '' : html`<p role="alert">The balance sheet doesn't balance. Report this: every entry should balance.</p>`}
+    <p class="dashboard-note">A negative amount is a balance on the other side: a negative bank balance is an overdraft or a payment recorded without its receipt. Input GST is the GST on supplier bills; where your rates give no input tax credit, ask your CA whether to move it to expenses with a manual entry. The year's profit isn't closed to capital: the CA closes the year.</p>`
+}
+
 function render(
   branches: string[],
   branch: string | undefined,
   month: string,
   books: MonthBooks | null,
+  balances: BooksBalances | null,
   role: string | null,
   today: string,
   error?: string,
@@ -154,11 +215,13 @@ function render(
     </select></label>
     <label>Month <input type="month" name="month" value="${month}" required></label>
     <button type="submit">View books</button></form>`
-  if (!branch || !books) return page(html`${filters}`, branch)
+  if (!branch || !books || !balances) return page(html`${filters}`, branch)
   const journal = deriveJournal(books.documents)
-  const balance = trialBalance(journal)
+  const opening = mergeTotals(aggregateTotals(balances.earlier), aggregateTotals(balances.year))
+  const balance = trialBalanceWithOpening(opening, journal)
   const pnl = profitAndLoss(journal)
   const { notes } = books
+  const before = balances.notes
   const owner = role === 'owner'
   return page(
     html`${filters}
@@ -167,7 +230,10 @@ function render(
     ${notes.provisional ? html`<p>${notes.provisional} test invoices or credit notes (tax rates not reviewed) are left out.</p>` : ''}
     ${notes.missingFacts ? html`<p role="status">${notes.missingFacts} invoices have no saved tax facts and can't be booked. Publish their billing source check.</p>` : ''}
     ${notes.unapprovedCashDays ? html`<p>${notes.unapprovedCashDays} cash days wait for an approved count; their variance isn't booked yet.</p>` : ''}
-    <h2>Profit and loss</h2>
+    ${before.missingFacts || before.provisional ? html`<p>Before this month: ${before.missingFacts} invoices without saved tax facts and ${before.provisional} test documents are left out of the balances brought forward.</p>` : ''}
+    ${before.unindexed ? html`<p role="status">${before.unindexed} earlier split payments are still being read from their invoices, so cash and bank balances may be off between them. Reload the page.</p>` : ''}
+    <p><a href="${booksPath}/journal.csv?${new URLSearchParams({ branch, month })}">Download the month's journal (CSV)</a> · one row per line, amounts in paise; each download is recorded.</p>
+    <h2>Profit and loss of the month</h2>
     <div class="gst-review-table"><table><tbody>
       ${pnl.income.map((row) => html`<tr><th scope="row">${row.code} ${row.name}</th><td>${formatINR(row.amountPaise)}</td></tr>`)}
       <tr><th scope="row">Income</th><td><strong>${formatINR(pnl.incomePaise)}</strong></td></tr>
@@ -175,12 +241,13 @@ function render(
       <tr><th scope="row">Expenses</th><td><strong>${formatINR(pnl.expensesPaise)}</strong></td></tr>
       <tr><th scope="row">${pnl.profitPaise < 0 ? 'Loss' : 'Profit'}</th><td><strong>${formatINR(Math.abs(pnl.profitPaise))}</strong></td></tr>
     </tbody></table></div>
-    <h2>Trial balance of the month's entries</h2>
-    <div class="gst-review-table"><table><thead><tr><th scope="col">Account</th><th scope="col">Debit</th><th scope="col">Credit</th></tr></thead><tbody>
-      ${balance.rows.map((row) => html`<tr><td>${row.code} ${row.name}</td><td>${money(row.debitPaise)}</td><td>${money(row.creditPaise)}</td></tr>`)}
-      <tr><th scope="row">Total</th><td><strong>${formatINR(balance.debitPaise)}</strong></td><td><strong>${formatINR(balance.creditPaise)}</strong></td></tr>
+    <h2>Trial balance</h2>
+    <div class="gst-review-table"><table><thead><tr><th scope="col">Account</th><th scope="col">Brought forward</th><th scope="col">Debit</th><th scope="col">Credit</th><th scope="col">Carried forward</th></tr></thead><tbody>
+      ${balance.rows.map((row) => html`<tr><td>${row.code} ${row.name}</td><td>${drCr(row.openingPaise)}</td><td>${money(row.debitPaise)}</td><td>${money(row.creditPaise)}</td><td>${drCr(row.closingPaise)}</td></tr>`)}
+      <tr><th scope="row">Total</th><td></td><td><strong>${formatINR(balance.debitPaise)}</strong></td><td><strong>${formatINR(balance.creditPaise)}</strong></td><td></td></tr>
     </tbody></table></div>
-    ${balance.debitPaise === balance.creditPaise ? '' : html`<p role="alert">The month's debits and credits differ. Report this: every entry should balance.</p>`}
+    ${balance.debitPaise === balance.creditPaise && balance.openingPaise === 0 ? '' : html`<p role="alert">The debits and credits differ. Report this: every entry should balance.</p>`}
+    ${balanceSheetSection(month, today, balances, journal)}
     <h2>Journal</h2>
     ${
       journal.length
@@ -225,7 +292,12 @@ async function show(
       ])
     : [null, null]
   if (branch && !books) return c.notFound()
-  return c.html(render(branches, branch, month, books, role, istToday(), error), status)
+  // Read only after readMonthBooks confirmed the reader's access to the branch.
+  const balances =
+    branch && books
+      ? await readBooksBalances(c.env, branch, month, financialYearStart(month))
+      : null
+  return c.html(render(branches, branch, month, books, balances, role, istToday(), error), status)
 }
 
 function sameOrigin(c: Context<PortalEnv>) {
@@ -243,6 +315,55 @@ booksRoutes.get('/', async (c) => {
   const month = monthKey.optional().safeParse(c.req.query('month') || undefined)
   if (!branch.success || !month.success) return c.text('Choose a valid branch and month.', 400)
   return show(c, branch.data, month.data ?? istToday().slice(0, 7))
+})
+
+// The month's journal for the CA: one row per line of every entry, derived and
+// manual, amounts in paise. Each download is recorded with the file's hash.
+booksRoutes.get('/journal.csv', async (c) => {
+  const branch = invoiceId.safeParse(c.req.query('branch'))
+  const month = monthKey.safeParse(c.req.query('month'))
+  if (!branch.success || !month.success) return c.text('Choose a valid branch and month.', 400)
+  const email = c.get('email')
+  const books = await readMonthBooks(c.env, email, branch.data, month.data)
+  if (!books) return c.notFound()
+  const journal = deriveJournal(books.documents)
+  const rows = journalRows(journal)
+  const file = csvFile([
+    JOURNAL_CSV_HEADER.join(','),
+    ...rows.map((row) => row.map(csvCell).join(',')),
+  ])
+  const debits = journal.reduce(
+    (sum, entry) => sum + entry.lines.reduce((total, line) => total + line.debit, 0),
+    0,
+  )
+  const write = await c.env.DB.prepare(`
+    INSERT INTO invoice_report_export (id, actor_email, source, report_kind, month, branch_id,
+      gstin, generated_at, document_count, row_count, total_paise, content_sha256, schema_version)
+    SELECT ?1, ?2, ?3, 'journal_csv', ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10, ?11
+    WHERE EXISTS (SELECT 1 FROM invoice_effective_grant WHERE email = ?2 AND branch_id = ?5
+      AND role IN ('owner', 'manager', 'accountant'))`)
+    .bind(
+      crypto.randomUUID(),
+      email,
+      c.env.BILLING_SOURCE,
+      month.data,
+      branch.data,
+      Date.now(),
+      journal.length,
+      rows.length,
+      debits,
+      await snapshotHash(file),
+      EXPORT_SCHEMA_VERSION,
+    )
+    .run()
+  if (write.meta.changes !== 1) return c.text('Your access changed. Open the books again.', 403)
+  return new Response(file, {
+    headers: {
+      'cache-control': 'private, no-store',
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="journal-${branch.data}-${month.data}.csv"`,
+    },
+  })
 })
 
 booksRoutes.use('*', bodyLimit({ maxSize: 8192, onError: (c) => c.text('Form too large.', 413) }))
@@ -278,6 +399,15 @@ booksRoutes.post('/entries', async (c) => {
         month,
         422,
         `Line ${i + 1} needs an account and either a debit or a credit.`,
+      )
+    }
+    if (credit > 0 && debitOnly(account)) {
+      return show(
+        c,
+        branch,
+        month,
+        422,
+        `Line ${i + 1}: ${accountName(account)} takes only debits here, for GST paid. Output GST arises from invoices and credit notes.`,
       )
     }
     lines.push({ account: account as AccountCode, debit, credit })

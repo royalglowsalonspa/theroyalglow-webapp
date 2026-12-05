@@ -3,7 +3,24 @@
 // profit and loss add up.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deriveJournal, profitAndLoss, trialBalance } from '../src/books-ledger.ts'
+import {
+  aggregateDocuments,
+  aggregateTotals,
+  balanceSheet,
+  debitOnly,
+  deriveJournal,
+  emptyAggregates,
+  financialYearStart,
+  JOURNAL_CSV_HEADER,
+  journalRows,
+  MANUAL_ACCOUNTS,
+  mergeTotals,
+  profitAndLoss,
+  profitOf,
+  totalsOf,
+  trialBalance,
+  trialBalanceWithOpening,
+} from '../src/books-ledger.ts'
 
 const documents = {
   invoices: [
@@ -201,4 +218,203 @@ test('the trial balance balances and the profit and loss adds up', () => {
   assert.equal(pnl.expensesPaise, 10_000 + 500_000 + 300_000 + 1)
   assert.equal(pnl.profitPaise, pnl.incomePaise - pnl.expensesPaise)
   assert.ok(pnl.income.some((row) => row.code === '4900' && row.amountPaise === -10_000))
+})
+
+const totalsArray = (totals) =>
+  [...totals]
+    .filter(([, total]) => total.debit || total.credit)
+    .map(([account, total]) => [account, total.debit, total.credit])
+    .sort(([a], [b]) => a.localeCompare(b))
+
+/** A deterministic pseudo-random month of documents (a linear congruential generator). */
+function randomDocuments(seed) {
+  let state = seed
+  const next = (max) => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+    return state % max
+  }
+  const methods = ['cash', 'upi', 'card']
+  const day = () => `2026-11-${String(next(28) + 1).padStart(2, '0')}`
+  const invoices = Array.from({ length: 40 }, (_, i) => {
+    const taxable = next(200_000)
+    const cgst = Math.round(taxable * 0.025) + next(3) - 1
+    const sgst = Math.round(taxable * 0.025) + next(3) - 1
+    const total = Math.max(0, taxable + cgst + sgst + next(5) - 2)
+    const first = methods[next(3)]
+    const second = methods.filter((m) => m !== first)[next(2)]
+    const cash = next(total + 1)
+    return {
+      number: `RS/2627/${String(i + 1).padStart(6, '0')}`,
+      issuedOn: day(),
+      type: ['service', 'membership_purchase', 'membership_session', null][next(4)],
+      taxablePaise: taxable,
+      cgstPaise: Math.max(cgst, 0),
+      sgstPaise: Math.max(sgst, 0),
+      tenders:
+        next(4) === 0 && total > 1
+          ? [
+              { method: first, amountPaise: Math.max(1, cash) },
+              { method: second, amountPaise: total - Math.max(1, cash) },
+            ]
+          : [{ method: methods[next(3)], amountPaise: total }],
+    }
+  })
+  const creditNotes = Array.from({ length: 8 }, (_, i) => {
+    const taxable = next(20_000)
+    const cgst = Math.round(taxable * 0.025)
+    const sgst = Math.round(taxable * 0.025) + next(2)
+    return {
+      number: `RS/CN2627/${String(i + 1).padStart(4, '0')}`,
+      issuedOn: day(),
+      invoiceNumber: 'RS/2627/000001',
+      amountPaise: taxable + cgst + sgst + next(3) - 1,
+      taxablePaise: taxable,
+      cgstPaise: cgst,
+      sgstPaise: sgst,
+    }
+  })
+  const categories = ['consumables', 'rent', 'utilities', 'other']
+  return {
+    invoices,
+    creditNotes,
+    refundPayouts: Array.from({ length: 6 }, () => ({
+      invoiceNumber: 'RS/2627/000001',
+      paidOn: day(),
+      method: ['cash', 'upi', 'card', 'bank_transfer'][next(4)],
+      amountPaise: next(9_000) + 1,
+    })),
+    supplierBills: Array.from({ length: 6 }, (_, i) => {
+      const total = next(50_000) + 1
+      return {
+        supplier: `Supplier ${i}`,
+        billNumber: `B-${i}`,
+        billedOn: day(),
+        category: categories[next(4)],
+        totalPaise: total,
+        gstPaise: next(3) === 0 ? null : next(total + 1),
+      }
+    }),
+    supplierPayments: Array.from({ length: 5 }, (_, i) => ({
+      supplier: `Supplier ${i}`,
+      billNumber: `B-${i}`,
+      paidOn: day(),
+      method: ['cash', 'upi', 'bank_transfer'][next(3)],
+      amountPaise: next(20_000) + 1,
+    })),
+    deposits: Array.from({ length: 3 }, (_, i) => ({
+      reference: `DEP-${i}`,
+      creditedOn: day(),
+      amountPaise: next(100_000) + 1,
+    })),
+    cashCounts: Array.from({ length: 6 }, (_, i) => ({
+      day: day(),
+      revision: i + 1,
+      variancePaise: next(2_001) - 1_000,
+    })),
+    manual: [
+      {
+        id: 'm1',
+        date: day(),
+        memo: 'Salaries',
+        lines: [
+          { account: '5300', debit: 30_000, credit: 0 },
+          { account: '1010', debit: 0, credit: 30_000 },
+        ],
+        reversesId: null,
+        reversedBy: null,
+        createdBy: 'owner@example.com',
+        createdAt: 1,
+      },
+      {
+        id: 'm2',
+        date: day(),
+        memo: 'GST paid',
+        lines: [
+          { account: '2100', debit: 4_000, credit: 0 },
+          { account: '2110', debit: 4_000, credit: 0 },
+          { account: '1010', debit: 0, credit: 8_000 },
+        ],
+        reversesId: null,
+        reversedBy: null,
+        createdBy: 'owner@example.com',
+        createdAt: 2,
+      },
+    ],
+  }
+}
+
+test('the sums D1 keeps post to the same totals as the journal of the documents behind them', () => {
+  for (const seed of [1, 7, 42, 2026, 99_991]) {
+    const docs = randomDocuments(seed)
+    assert.deepEqual(
+      totalsArray(aggregateTotals(aggregateDocuments(docs))),
+      totalsArray(totalsOf(deriveJournal(docs))),
+      `seed ${seed}`,
+    )
+  }
+  assert.deepEqual(
+    totalsArray(aggregateTotals(aggregateDocuments(documents))),
+    totalsArray(totalsOf(deriveJournal(documents))),
+  )
+  assert.deepEqual(totalsArray(aggregateTotals(emptyAggregates())), [])
+})
+
+test('balances carry forward: the opening of one month is the closing of the last', () => {
+  const october = deriveJournal(randomDocuments(3))
+  const november = deriveJournal(documents)
+  const opening = totalsOf(october)
+  const trial = trialBalanceWithOpening(opening, november)
+  const closing = mergeTotals(opening, totalsOf(november))
+  for (const row of trial.rows) {
+    const total = closing.get(row.code) ?? { debit: 0, credit: 0 }
+    assert.equal(row.closingPaise, total.debit - total.credit, row.code)
+    assert.equal(row.closingPaise, row.openingPaise + row.debitPaise - row.creditPaise, row.code)
+  }
+  // Every entry balances, so the balances net to zero before and after.
+  assert.equal(trial.openingPaise, 0)
+  assert.equal(trial.closingPaise, 0)
+  assert.equal(trial.debitPaise, trial.creditPaise)
+})
+
+test('the balance sheet balances, with the year’s profit apart from earlier years’', () => {
+  const earlier = totalsOf(deriveJournal(randomDocuments(11)))
+  const year = mergeTotals(
+    totalsOf(deriveJournal(randomDocuments(12))),
+    totalsOf(deriveJournal(documents)),
+  )
+  const sheet = balanceSheet(earlier, year)
+  assert.equal(sheet.balanced, true)
+  assert.equal(sheet.assetsPaise, sheet.fundsPaise)
+  assert.equal(sheet.profitBroughtForwardPaise, profitOf(earlier))
+  assert.equal(sheet.profitThisYearPaise, profitOf(year))
+  const cash = sheet.assets.find((row) => row.code === '1000')
+  const all = mergeTotals(earlier, year).get('1000')
+  assert.equal(cash?.amountPaise ?? 0, (all?.debit ?? 0) - (all?.credit ?? 0))
+  // GST paid by a manual entry lowers the output GST owed.
+  const owed = (sheetOf) => sheetOf.liabilities.find((row) => row.code === '2100')?.amountPaise ?? 0
+  const withoutPayment = balanceSheet(
+    earlier,
+    totalsOf(deriveJournal({ ...documents, manual: [] })),
+  )
+  const withPayment = balanceSheet(earlier, totalsOf(deriveJournal(documents)))
+  assert.ok(owed(withPayment) <= owed(withoutPayment))
+})
+
+test('the financial year starts on 1 April and the journal CSV has a row per line', () => {
+  assert.equal(financialYearStart('2026-04'), '2026-04-01')
+  assert.equal(financialYearStart('2027-03'), '2026-04-01')
+  assert.equal(financialYearStart('2026-12'), '2026-04-01')
+  const journal = deriveJournal(documents)
+  const rows = journalRows(journal)
+  assert.equal(
+    rows.length,
+    journal.reduce((sum, entry) => sum + entry.lines.length, 0),
+  )
+  assert.equal(JOURNAL_CSV_HEADER.length, rows[0].length)
+  const debits = rows.reduce((sum, row) => sum + row[7], 0)
+  const credits = rows.reduce((sum, row) => sum + row[8], 0)
+  assert.equal(debits, credits)
+  assert.ok(debitOnly('2100') && debitOnly('2110') && !debitOnly('1010') && !debitOnly('4000'))
+  assert.ok(MANUAL_ACCOUNTS.some((account) => account.code === '2100'))
+  assert.ok(!MANUAL_ACCOUNTS.some((account) => account.code === '4000'))
 })

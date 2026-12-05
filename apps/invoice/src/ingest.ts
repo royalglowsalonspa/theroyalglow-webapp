@@ -114,8 +114,18 @@ export async function ingest(
     WHERE i.id = ? AND i.event_id = ? AND i.snapshot_hash = ?
     ON CONFLICT (invoice_id, line_number) DO NOTHING
   `).bind(receivedAt, JSON.stringify(invoice.items), invoiceId, eventId, hash)
+  // A split payment's tenders, for the books (0039); none for a single tender.
+  const projectTenders = env.DB.prepare(`
+    INSERT INTO invoice_payment_tender (invoice_id, position, method, amount_paise)
+    SELECT i.id, t.key, t.value ->> '$.method', t.value ->> '$.amountPaise'
+    FROM issued_invoice i
+    JOIN invoice_register_fact f ON f.invoice_id = i.id AND f.has_split_payment = 1
+    CROSS JOIN json_each(?) t
+    WHERE i.id = ? AND i.event_id = ? AND i.snapshot_hash = ?
+    ON CONFLICT (invoice_id, position) DO NOTHING
+  `).bind(JSON.stringify(invoice.paymentTenders ?? []), invoiceId, eventId, hash)
   if (existing) {
-    await env.DB.batch([projectHeader, projectLines])
+    await env.DB.batch([projectHeader, projectLines, projectTenders])
     return new Response(null, { status: 204 })
   }
 
@@ -136,7 +146,7 @@ export async function ingest(
     key,
     Number(recover),
   )
-  const writes = [insert, projectHeader, projectLines]
+  const writes = [insert, projectHeader, projectLines, projectTenders]
   const emailNow = !recover && Boolean(delivery) && isAutomaticDeliveryEligible(parsed.data)
   if (emailNow) {
     writes.push(

@@ -1,4 +1,4 @@
-import { formatINR, istToday } from '@rgss/business'
+import { buildGstr3b, formatINR, GSTR3B_CSV_HEADER, gstr3bRows, istToday } from '@rgss/business'
 import { gstinSchema } from '@rgss/types'
 import { type Context, Hono } from 'hono'
 import { html } from 'hono/html'
@@ -51,6 +51,31 @@ function problemText(problem: Gstr1Report['gstr1']['problems'][number]) {
     case 'nil_rated':
       return 'Some lines are taxed at 0%. Nil-rated supplies go in Table 8, which this page does not prepare.'
   }
+}
+
+/** GSTR-3B Table 3.1(a) from the same figures (FD-11), for the CA to enter. */
+function gstr3bSection(report: Gstr1Report, query: URLSearchParams) {
+  const summary = buildGstr3b(report.gstr1)
+  const row = (
+    label: string,
+    amounts: { taxablePaise: number; cgstPaise: number; sgstPaise: number },
+  ) =>
+    html`<tr><th scope="row">${label}</th><td>${formatINR(amounts.taxablePaise)}</td><td>${formatINR(0)}</td><td>${formatINR(amounts.cgstPaise)}</td><td>${formatINR(amounts.sgstPaise)}</td><td>${formatINR(0)}</td></tr>`
+  return html`<section aria-labelledby="gstr3b">
+    <h2 id="gstr3b">GSTR-3B · Table 3.1(a)</h2>
+    <p class="dashboard-note">Outward taxable supplies other than zero-rated, nil-rated and exempt, net of the credit notes issued in the month: the same figures as Table 7. Every supply here is intra-state to unregistered customers, so there is no integrated tax and no Table 3.2 row. This portal doesn't compute input tax credit (Table 4): your CA takes it from GSTR-2B.</p>
+    <table aria-label="GSTR-3B Table 3.1(a)">
+      <thead><tr><th scope="col">Figure</th><th scope="col">Taxable value</th><th scope="col">Integrated tax</th><th scope="col">Central tax</th><th scope="col">State tax</th><th scope="col">Cess</th></tr></thead>
+      <tbody>
+        ${row('3.1(a) outward taxable supplies', summary.outward)}
+        ${row('Invoices issued in the month', summary.invoiced)}
+        ${row('Credit notes issued in the month', summary.credited)}
+      </tbody>
+    </table>
+    <p>Output tax on these supplies, before any input tax credit: <strong>${formatINR(summary.payablePaise)}</strong>.</p>
+    ${summary.negative ? html`<p role="status">The month's credit notes exceed its invoices on a figure. GSTR-3B takes no negative value: the CA decides how to report it.</p>` : ''}
+    ${report.fileable ? html`<p class="close-files"><a href="/portal/reports/gstr1/gstr3b.csv?${query}">GSTR-3B working paper (CSV)</a></p>` : html`<p class="dashboard-note">The working paper is offered once nothing above blocks the month.</p>`}
+  </section>`
 }
 
 function renderPage(gstin: string | undefined, month: string, report: Gstr1Report | null) {
@@ -117,7 +142,8 @@ function renderPage(gstin: string | undefined, month: string, report: Gstr1Repor
               html`<tr><th scope="row">${row.kind === 'invoice' ? 'Invoices' : 'Credit notes'} · ${row.series}</th><td>${row.from}</td><td>${row.to}</td><td>${row.count}</td><td>${row.missing}</td></tr>`,
           )}</tbody>
         </table>
-      </section>`
+      </section>
+      ${gstr3bSection(report, query)}`
       }
     </main></body></html>`
 }
@@ -199,7 +225,7 @@ function workingPapers(report: Gstr1Report) {
 async function recordExport(
   env: InvoiceEnv,
   email: string,
-  kind: 'gstr1_json' | 'gstr1_csv',
+  kind: 'gstr1_json' | 'gstr1_csv' | 'gstr3b_csv',
   report: Gstr1Report,
   file: string,
   rowCount: number,
@@ -311,6 +337,33 @@ gstr1Routes.get('/gstr1.csv', async (c) => {
       'cache-control': 'private, no-store',
       'content-type': 'text/csv; charset=utf-8',
       'content-disposition': `attachment; filename="gstr1-${report.gstr1.gstin}-${report.gstr1.fp}.csv"`,
+    },
+  })
+})
+
+gstr1Routes.get('/gstr3b.csv', async (c) => {
+  const loaded = await load(c)
+  if (loaded instanceof Response) return loaded
+  const { gstin, report } = loaded
+  if (!gstin) return c.text('Choose a GSTIN.', 400)
+  if (report instanceof Response) return report
+  if (!report) return c.text('You have no branch in the invoice portal.', 403)
+  if (!report.fileable) {
+    return c.text('This month is not ready. Open the GSTR-1 page for what blocks it.', 409)
+  }
+  const rows = gstr3bRows(buildGstr3b(report.gstr1))
+  const file = csvFile([
+    GSTR3B_CSV_HEADER.join(','),
+    ...rows.map((row) => row.map(csvCell).join(',')),
+  ])
+  if (!(await recordExport(c.env, c.get('email'), 'gstr3b_csv', report, file, rows.length))) {
+    return c.text('Your access changed. Open the GSTR-1 page again.', 403)
+  }
+  return new Response(file, {
+    headers: {
+      'cache-control': 'private, no-store',
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename="gstr3b-${report.gstr1.gstin}-${report.gstr1.fp}.csv"`,
     },
   })
 })
