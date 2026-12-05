@@ -95,7 +95,8 @@
     "minimatch@>=7.0.0 <11.0.1": "$minimatch",
     "zod@^3.25.50": "$zod",
     "json-schema-to-zod": "2.8.1",
-    "body-parser@>=2.0.0 <2.4.0": "$body-parser"
+    "body-parser@>=2.0.0 <2.4.0": "$body-parser",
+    "cross-spawn": "7.1.2"
   },
   "lint-staged": {
     "*.{ts,tsx,json,css}": [
