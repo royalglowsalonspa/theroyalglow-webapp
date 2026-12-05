@@ -47,9 +47,10 @@ export const branches = [
     status: 'operational' as const,
     isPrimary: true,
     displayOrder: 1,
-    // The branch's real GST registration (from the maintainer, 01/12/2026). A
-    // branch issues live invoices only with its legal name too (TX-08), which
-    // the Developer enters on Branches from the registration certificate.
+    // The branch's real GST registration and legal name, from the maintainer
+    // (01/12/2026; a regular registration). Both are required for live
+    // invoices (TX-08); production gets them through Admin → Branches.
+    legalName: 'Royal Glow Salon & SPA - Rayasandra',
     gstin: '29CHCPR8550F1ZZ',
   },
   {
