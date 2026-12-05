@@ -60,7 +60,7 @@
     "husky": "^9.1.7",
     "joi": "^18.3.1",
     "lint-staged": "^17.6.1",
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.10",
     "sass": "^1.108.2",
     "semver": "^7.8.6",
     "sst": "^4.17.2",
@@ -71,7 +71,7 @@
   },
   "overrides": {
     "kysely": "0.29.9",
-    "dompurify": "3.4.18",
+    "dompurify": "3.5.0",
     "postcss": "8.5.33",
     "form-data": "4.0.6",
     "undici@^7.0.0": "$undici",
@@ -92,11 +92,12 @@
     "fast-xml-parser@<=5.11.2": "$fast-xml-parser",
     "glob@>=9.0.0 <=14.0.1": "$glob",
     "joi@>=18.0.0 <18.3.1": "$joi",
-    "minimatch@>=7.0.0 <11.0.1": "$minimatch",
+    "minimatch@>=7.0.0 <11.0.10": "$minimatch",
     "zod@^3.25.50": "$zod",
     "json-schema-to-zod": "2.8.1",
     "body-parser@>=2.0.0 <2.4.0": "$body-parser",
-    "cross-spawn": "7.1.2"
+    "cross-spawn": "7.1.2",
+    "ws": "8.23.1"
   },
   "lint-staged": {
     "*.{ts,tsx,json,css}": [
