@@ -68,7 +68,8 @@ export async function getAllServicesGrouped() {
 // branch) so a surface can show only what the chosen branch offers. Pure read
 // — no side effects; suitable for a future cache wrapper.
 export async function getActiveCatalogue() {
-  const categories = await db
+  // Two independent reads, made together (#339).
+  const categoriesRead = db
     .select({
       id: serviceCategory.id,
       name: serviceCategory.name,
@@ -79,7 +80,7 @@ export async function getActiveCatalogue() {
     .where(eq(serviceCategory.isActive, true))
     .orderBy(asc(serviceCategory.displayOrder))
 
-  const services = await db
+  const servicesRead = db
     .select({
       id: service.id,
       categoryId: service.categoryId,
@@ -97,6 +98,8 @@ export async function getActiveCatalogue() {
     .innerJoin(serviceCategory, eq(service.categoryId, serviceCategory.id))
     .where(and(eq(service.isActive, true), eq(serviceCategory.isActive, true)))
     .orderBy(asc(service.displayOrder))
+
+  const [categories, services] = await Promise.all([categoriesRead, servicesRead])
 
   return categories.map((cat) => ({
     ...cat,
