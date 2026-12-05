@@ -461,6 +461,10 @@ The CloudFront distributions, ACM certificates, and real domains are live.
 - [x] `NEXT_PUBLIC_*` set as GitHub Actions variables
 - [x] GitHub OIDC provider + deploy role `rgss-github-deploy` created,
       `AWS_DEPLOY_ROLE_ARN` secret set (trust policy: `infra/aws/oidc-trust.json`)
+- [ ] Narrow `rgss-github-deploy`: trust only the `production-aws` environment and replace
+      `AdministratorAccess` with `infra/aws/deploy-policy.json`. Apply, verify and roll back as
+      in [`infra/aws/README.md`](../infra/aws/README.md), which also records the Cloudflare
+      token rotation cadence: when exposed, and at least every 12 months
 - [x] Repo variable `AWS_DEPLOY_ENABLED=true` — the deploy job is gated on it
       and **skips** until then, so it does not fail on every `prod` push
 - [x] SST state bootstrapped (`/sst/bootstrap`)

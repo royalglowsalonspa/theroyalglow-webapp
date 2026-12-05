@@ -1,0 +1,152 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SstStateAndAssetBuckets",
+      "Effect": "Allow",
+      "Action": "s3:*",
+      "Resource": ["arn:aws:s3:::sst-state-*", "arn:aws:s3:::sst-asset-*"]
+    },
+    {
+      "Sid": "SstBootstrapRepository",
+      "Effect": "Allow",
+      "Action": ["ecr:CreateRepository", "ecr:DescribeRepositories"],
+      "Resource": "arn:aws:ecr:ap-southeast-1:343277178041:repository/sst-asset"
+    },
+    {
+      "Sid": "SstParametersRead",
+      "Effect": "Allow",
+      "Action": ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"],
+      "Resource": "arn:aws:ssm:ap-southeast-1:343277178041:parameter/sst/*"
+    },
+    {
+      "Sid": "SstBootstrapParametersWrite",
+      "Effect": "Allow",
+      "Action": "ssm:PutParameter",
+      "Resource": [
+        "arn:aws:ssm:ap-southeast-1:343277178041:parameter/sst/bootstrap",
+        "arn:aws:ssm:ap-southeast-1:343277178041:parameter/sst/passphrase/*"
+      ]
+    },
+    {
+      "Sid": "AppBuckets",
+      "Effect": "Allow",
+      "Action": "s3:*",
+      "Resource": "arn:aws:s3:::rgss-*"
+    },
+    {
+      "Sid": "AppFunctionsAndLogs",
+      "Effect": "Allow",
+      "Action": ["lambda:*", "logs:*"],
+      "Resource": "*",
+      "Condition": { "StringEquals": { "aws:RequestedRegion": "ap-southeast-1" } }
+    },
+    {
+      "Sid": "AppRevalidationQueuesAndTables",
+      "Effect": "Allow",
+      "Action": ["sqs:*", "dynamodb:*"],
+      "Resource": [
+        "arn:aws:sqs:ap-southeast-1:343277178041:rgss-*",
+        "arn:aws:dynamodb:ap-southeast-1:343277178041:table/rgss-*"
+      ]
+    },
+    {
+      "Sid": "AppCdnAndCertificates",
+      "Effect": "Allow",
+      "Action": ["cloudfront:*", "cloudfront-keyvaluestore:*", "acm:*"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "AppAlarms",
+      "Effect": "Allow",
+      "Action": ["sns:*", "cloudwatch:*"],
+      "Resource": [
+        "arn:aws:sns:ap-southeast-1:343277178041:rgss-*",
+        "arn:aws:cloudwatch:ap-southeast-1:343277178041:alarm:rgss-*"
+      ]
+    },
+    {
+      "Sid": "AppAlarmsList",
+      "Effect": "Allow",
+      "Action": ["cloudwatch:DescribeAlarms", "sns:ListTopics"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "FunctionRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:AttachRolePolicy",
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListInstanceProfilesForRole",
+        "iam:ListRolePolicies",
+        "iam:ListRoleTags",
+        "iam:PutRolePolicy",
+        "iam:TagRole",
+        "iam:UntagRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription"
+      ],
+      "Resource": "arn:aws:iam::343277178041:role/*"
+    },
+    {
+      "Sid": "PassFunctionRolesToLambda",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::343277178041:role/*",
+      "Condition": { "StringEquals": { "iam:PassedToService": "lambda.amazonaws.com" } }
+    },
+    {
+      "Sid": "ReadManagedPolicies",
+      "Effect": "Allow",
+      "Action": ["iam:GetPolicy", "iam:GetPolicyVersion"],
+      "Resource": "arn:aws:iam::aws:policy/*"
+    },
+    {
+      "Sid": "KeysThroughLambdaAndSsmOnly",
+      "Effect": "Allow",
+      "Action": ["kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey", "kms:Encrypt"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": [
+            "lambda.ap-southeast-1.amazonaws.com",
+            "ssm.ap-southeast-1.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "WhoAmI",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverChangeTheDeployRoleOrServiceRoles",
+      "Effect": "Deny",
+      "Action": "iam:*",
+      "Resource": [
+        "arn:aws:iam::343277178041:role/rgss-github-deploy",
+        "arn:aws:iam::343277178041:role/aws-service-role/*"
+      ]
+    },
+    {
+      "Sid": "AttachOnlyTheLambdaLoggingPolicy",
+      "Effect": "Deny",
+      "Action": "iam:AttachRolePolicy",
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "iam:PolicyARN": "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        }
+      }
+    }
+  ]
+}
