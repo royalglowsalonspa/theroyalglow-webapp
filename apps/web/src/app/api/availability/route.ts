@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 04-06-2026 & Updated - 30-10-2026
+ * Date         : Created - 04-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : GET /api/availability
@@ -58,26 +58,25 @@ import { getBranchById, getBranchPolicy, getClosureOn, getPublicBranches } from 
 import { badRequest } from '@rgss/errors'
 import { availabilityQuerySchema } from '@rgss/types'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
+import { settle, unwrap } from '@/lib/api/settled'
 
-// The branch to offer slots for, or a 400 when there is none. A request that
-// names no branch is answered for the default bookable branch.
-async function assertBookableBranch(branchId: string | undefined): Promise<string> {
-  if (branchId === undefined) {
-    const fallback = resolveDefaultBranch(await getPublicBranches())
-    if (!fallback) {
-      throw badRequest('No branch is taking bookings right now.')
-    }
-    return fallback.id
+// The default bookable branch, for a request that names none, or a 400.
+async function defaultBranchId(): Promise<string> {
+  const fallback = resolveDefaultBranch(await getPublicBranches())
+  if (!fallback) {
+    throw badRequest('No branch is taking bookings right now.')
   }
+  return fallback.id
+}
 
-  const branch = await getBranchById(branchId)
+// A named branch must exist and be taking bookings.
+function assertBookableBranch(branch: Awaited<ReturnType<typeof getBranchById>>): void {
   if (!branch) {
     throw badRequest('Branch not found.')
   }
   if (!isBranchBookable(branch.status)) {
     throw badRequest('Selected branch is not accepting bookings.')
   }
-  return branch.id
 }
 
 export const GET = withErrorHandler(async (req: Request) => {
@@ -92,14 +91,22 @@ export const GET = withErrorHandler(async (req: Request) => {
     throw badRequest('Invalid availability query', parsed.error.flatten().fieldErrors)
   }
   const { date, durationMinutes } = parsed.data
+  const named = parsed.data.branchId
+  const branchId = named ?? (await defaultBranchId())
 
-  const branchId = await assertBookableBranch(parsed.data.branchId)
-  // The branch's own hours and booking rules, and a holiday or one-off
-  // closure that shuts it that day (R1.8): independent reads.
-  const [policy, closure] = await Promise.all([
-    getBranchPolicy(branchId),
-    getClosureOn(branchId, date),
+  // A named branch, its own hours and booking rules, and a holiday or one-off
+  // closure that shuts it that day (R1.8): independent reads, made in one
+  // round trip and checked in this order (#339).
+  const [branchRead, policyRead, closureRead] = await Promise.all([
+    named === undefined ? null : settle(getBranchById(named)),
+    settle(getBranchPolicy(branchId)),
+    settle(getClosureOn(branchId, date)),
   ])
+  if (branchRead) {
+    assertBookableBranch(unwrap(branchRead))
+  }
+  const policy = unwrap(policyRead)
+  const closure = unwrap(closureRead)
   if (!policy) {
     throw badRequest('Branch not found.')
   }

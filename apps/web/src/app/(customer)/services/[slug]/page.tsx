@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 08-06-2026 & Updated - 08-06-2026
+ * Date         : Created - 08-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : ServiceDetailPage
@@ -40,6 +40,7 @@ import { ArrowLeft } from 'lucide-react'
 import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
+import { cache } from 'react'
 import { JsonLd } from '@/components/seo/JsonLd'
 import { Button } from '@/components/ui/button'
 import { SITE_URL } from '@/lib/seo/business'
@@ -52,6 +53,10 @@ export const revalidate = 3600
 type ServiceDetailPageProps = {
   params: Promise<{ slug: string }>
 }
+
+// One read per request: generateMetadata and the page both need the service
+// (React cache; a Drizzle read isn't a fetch, so Next doesn't memoize it, #339).
+const loadService = cache((slug: string) => getServiceBySlug(slug))
 
 // Friendly label for the service_type enum (salon | spa).
 function serviceTypeLabel(type: 'salon' | 'spa'): string {
@@ -81,7 +86,7 @@ export async function generateStaticParams(): Promise<{ slug: string }[]> {
 
 export async function generateMetadata({ params }: ServiceDetailPageProps): Promise<Metadata> {
   const { slug } = await params
-  const service = await getServiceBySlug(slug)
+  const service = await loadService(slug)
 
   if (service === null) {
     return buildMetadata({
@@ -101,7 +106,13 @@ export async function generateMetadata({ params }: ServiceDetailPageProps): Prom
 
 export default async function ServiceDetailPage({ params }: ServiceDetailPageProps) {
   const { slug } = await params
-  const service = await getServiceBySlug(slug)
+  // The branches are read alongside the service, not after it (#339). Where a
+  // restricted service is offered (multi-branch R7.2), naming public branches
+  // only; a failed branch read just leaves the note out.
+  const [service, branches] = await Promise.all([
+    loadService(slug),
+    getPublicBranches().catch(() => []),
+  ])
 
   if (service === null) {
     notFound()
@@ -110,11 +121,7 @@ export default async function ServiceDetailPage({ params }: ServiceDetailPagePro
   const description = service.description ?? describeService(service.name, service.categoryName)
   const bookHref = `/?book=1&service=${encodeURIComponent(service.slug)}`
 
-  // Where a restricted service is offered (multi-branch R7.2), naming public
-  // branches only. A failed branch read just leaves the note out.
-  const branchNames = new Map(
-    (await getPublicBranches().catch(() => [])).map((b) => [b.id, b.name] as const),
-  )
+  const branchNames = new Map(branches.map((b) => [b.id, b.name] as const))
   const offeredAt = availabilityLabel(service.availableBranchIds, branchNames)
 
   const facts: { label: string; value: string }[] = [

@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 04-06-2026 & Updated - 30-10-2026
+ * Date         : Created - 04-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : GET|POST /api/bookings
@@ -31,6 +31,10 @@
  * Notes        :
  * - POST enqueues background jobs best-effort; failures never break booking creation.
  * - All prices are GST-inclusive in paise (integer math only).
+ * - POST reads the branch, its closure and settings, the services and the
+ *   customer's upcoming bookings in one round trip, then checks them in a
+ *   fixed order (#339). Usually 5 sequential database round trips: profile,
+ *   request replay, those reads, default staff, the write.
  ************************************************************/
 
 import { createHash } from 'node:crypto'
@@ -60,6 +64,7 @@ import { badRequest, conflict, ERROR_CODES } from '@rgss/errors'
 import { bookingStatusSchema, type CreateBookingInput, createBookingSchema } from '@rgss/types'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
 import { requireOnboardedCustomer, requireSession } from '@/lib/api/session'
+import { settle, unwrap } from '@/lib/api/settled'
 import { enqueueJob } from '@/lib/jobs/enqueue'
 import { publishBookingEvent } from '@/lib/realtime/publish'
 
@@ -148,29 +153,41 @@ async function createCustomerBooking(
   request?: { key: string; fingerprint: string },
 ) {
   const { branchId, serviceType, bookingDate, startTime, serviceIds, notes } = input
+  const now = new Date()
+  const uniqueServiceIds = [...new Set(serviceIds)]
+
+  // Every read the checks below need, in one round trip (#339). A read's
+  // error surfaces where its result is first used, so the checks refuse in
+  // the same order, with the same errors, as when the reads ran one by one.
+  const [branchRead, closureRead, policyRead, servicesRead, upcomingRead] = await Promise.all([
+    settle(getBranchById(branchId)),
+    settle(getClosureOn(branchId, bookingDate)),
+    settle(getBranchPolicy(branchId)),
+    settle(getServicesByIds(uniqueServiceIds)),
+    settle(countUpcomingBookingsAtBranch(customerId, branchId, istToday(now))),
+  ])
 
   // Branch must exist and be operational.
-  const branch = await getBranchById(branchId)
+  const branch = unwrap(branchRead)
   if (!branch) {
     throw badRequest('Branch not found.')
   }
   if (branch.status !== 'operational') {
     throw badRequest('Selected branch is not accepting bookings.')
   }
-  // ...and open that day: no booking on a holiday or closure (R1.8).
-  const [closure, policy] = await Promise.all([
-    getClosureOn(branch.id, bookingDate),
-    getBranchPolicy(branch.id),
-  ])
+  // ...and open that day: no booking on a holiday or closure (R1.8). Settings
+  // that can't be read refuse first (409), as they did when both reads were
+  // awaited together.
+  const closure = unwrap(closureRead)
+  const policy = unwrap(policyRead)
   assertBranchOpenOn(closure, branch.name, bookingDate)
   // The branch's own hours and booking rules decide the booking (R6.3).
   if (!policy) {
     throw badRequest('Branch not found.')
   }
 
-  // Fetch services and validate them. De-duplicate ids before lookup.
-  const uniqueServiceIds = [...new Set(serviceIds)]
-  const services = await getServicesByIds(uniqueServiceIds)
+  // Validate the services, looked up by their de-duplicated ids.
+  const services = unwrap(servicesRead)
 
   if (services.length !== uniqueServiceIds.length) {
     throw badRequest('One or more selected services do not exist.')
@@ -195,7 +212,6 @@ async function createCustomerBooking(
 
   // The branch's settings decide the slot: its opening hours that weekday,
   // the 30-minute grid, its lead time and booking window (409 saying why).
-  const now = new Date()
   assertSlotBookable(policy, {
     date: bookingDate,
     startTime,
@@ -207,7 +223,7 @@ async function createCustomerBooking(
   // ...and how many upcoming bookings a customer may hold there (409).
   assertBookingCap({
     rules: policy.bookingRules,
-    upcomingAtBranch: await countUpcomingBookingsAtBranch(customerId, branch.id, istToday(now)),
+    upcomingAtBranch: unwrap(upcomingRead),
     branchName: branch.name,
   })
 
@@ -276,30 +292,30 @@ async function createCustomerBooking(
     },
   )
 
-  // Best-effort triggered-job enqueues. enqueueJob never throws and no-ops
-  // without QSTASH_TOKEN, so these can never break booking creation or change
-  // its response.
+  // Best-effort follow-ups, sent together (#339): each is an HTTPS call to
+  // QStash or Ably, and none waits for another. enqueueJob and
+  // publishBookingEvent never throw and no-op without their credentials, so
+  // they can never break booking creation or change its response.
   // 1. Stale-pending alert at +2h.
-  await enqueueJob('/api/jobs/stale-booking-alert', { bookingId: created.id }, 2 * 60 * 60)
   // 2. No-show check 15 minutes after the appointment's end. The end instant is
   //    the IST wall-clock (the salon's timezone) of bookingDate + endTime; only
   //    enqueue when that instant is still in the future.
+  // 3. Realtime: announce the new booking on the booking's own channel and the
+  //    per-branch admin feed.
   const noShowDelaySeconds = noShowCheckDelaySeconds(bookingDate, startTime, endTime)
-  if (noShowDelaySeconds > 0) {
-    await enqueueJob('/api/jobs/noshow-check', { bookingId: created.id }, noShowDelaySeconds)
-  }
-
-  // Best-effort realtime publish: announce the new booking on the booking's own
-  // channel and the per-branch admin feed. publishBookingEvent no-ops without
-  // ABLY_PRIVATE_KEY and never throws, so it can never break booking creation or
-  // change its response (same contract as the enqueueJob calls above).
-  await publishBookingEvent({
-    bookingId: created.id,
-    branchId,
-    customerId,
-    event: 'created',
-    data: { status: created.status },
-  })
+  await Promise.all([
+    enqueueJob('/api/jobs/stale-booking-alert', { bookingId: created.id }, 2 * 60 * 60),
+    noShowDelaySeconds > 0
+      ? enqueueJob('/api/jobs/noshow-check', { bookingId: created.id }, noShowDelaySeconds)
+      : undefined,
+    publishBookingEvent({
+      bookingId: created.id,
+      branchId,
+      customerId,
+      event: 'created',
+      data: { status: created.status },
+    }),
+  ])
 
   return apiSuccess(
     {
