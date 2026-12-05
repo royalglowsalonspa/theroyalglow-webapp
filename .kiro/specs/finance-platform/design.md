@@ -92,7 +92,9 @@ access roster (Owner/Mgr/CA)  ── roster ──▶ discussions, CA read-only 
 | Bank and provider statement import | exists | matching machine new (SM-11) |
 | Supplier bills and payments (+ evidence) | exists | machine hardened (SM-7) |
 | Month close (drafts, CA review) | exists | becomes an explicit, locking period machine (SM-8) |
-| Books: chart of accounts, journal, trial balance, P&L | **new** | derived from documents (SM-12) |
+| Books: chart of accounts, journal, trial balance with balances brought forward, balance sheet, P&L, journal CSV | **new** | derived from documents (SM-12, FD-11) |
+| GSTR-3B Table 3.1(a) worksheet | **new** | from the GSTR-1 figures (FD-11) |
+| Nightly D1 and R2 backup outside the portal | **new** | FD-12 |
 | Discussions on any record (all roles incl. CA) | **new** | SM-13 |
 | Branch settlement view | exists | Neon ledger stays authoritative |
 
@@ -317,8 +319,20 @@ closed month are refused.
   only from tax documents (FD-1).
 - A reversal mirrors its entry line for line, once (unique index), at the same
   branch, on or after its date; a reversal isn't reversed.
+- D1 0039: output CGST and SGST take manual debits only, for GST paid to the
+  government; only a reversal credits them back, so output tax still arises
+  only from documents.
+- Balances brought forward (D1 0039) are D1 sums over everything before the
+  month, split at the financial year's start, put through the same posting
+  rules as the journal (`aggregateDocuments` is the reference). A split
+  payment's tenders are saved at ingest (`invoice_payment_tender`) so the sums
+  need no R2 reads; older invoices are indexed from their record on first read.
+  The balance sheet shows the year's profit apart from earlier years'; no
+  year-end entry closes it to capital (the CA's job).
 - Rejected: storing a copy of the derived journal (it would drift from the
-  documents), and editable entries.
+  documents), editable entries, and caching closed months' totals (late
+  documents reach closed months, FD-7, so a cache would need invalidation on
+  every document table).
 
 ### SM-13 Discussion thread (D1) — new
 
@@ -361,3 +375,17 @@ anyone with access to the record may comment, the CA included.
   gaps or negative net values is shown but its JSON isn't offered. The JSON
   hasn't been validated against the GST portal: the CA imports it into the
   offline tool and checks it there.
+- **FD-11** The CA's working files, each download recorded with its hash (D1
+  0039): GSTR-3B Table 3.1(a) from the same figures as GSTR-1 (invoices less
+  the month's credit notes; no integrated tax, Table 3.2 or cess for a salon's
+  intra-state B2C supplies), offered like the JSON once nothing blocks the
+  month, with input tax credit left to the CA from GSTR-2B; and each branch's
+  month journal as CSV, one row per line in paise. GSTR-3B takes no negative
+  value, so a month whose credit notes exceed its invoices is flagged.
+- **FD-12** Backups leave the portal's resources nightly (02:15 IST): a D1
+  snapshot read with a D1 Read token through the query API (not the export
+  API, which needs broader permission and blocks the database), restored and
+  checked before and after upload, and an add-only mirror of the R2 records
+  to `rgss-backups`. 35 nightly snapshots plus the first of every month are
+  kept (GST records: 72 months). Rejected: a Worker cron dump (CPU limits, and
+  the same credentials could delete it).

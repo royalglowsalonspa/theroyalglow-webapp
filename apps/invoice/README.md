@@ -74,9 +74,9 @@ Every lifecycle in D1 is an explicit machine, listed in [`src/state-machines.ts`
 - **Supplier bill** (view `invoice_supplier_bill_state`: `unpaid`, `partly_paid`, `paid`, `voided`): a payment needs an open bill and a date on or after it, and fits the balance; a bill is voided only with no active payment; voids are one-way.
 - **Bank statement line** (D1 `0037`; its active row in `invoice_statement_match`, no row means unmatched): `unmatched → matched` by the branch Owner or Manager, to an active record of the branch with the line's direction and amount, dated on or before it; `matched → unmatched` once per match, with a reason. One active match per line and per record; a matched deposit or supplier payment can't be voided; matches are never edited or deleted, and a closed month locks them both ways.
 - **Cash refunds in the cash close** (D1 `0037`, view `invoice_cash_refund_day`): a count names at least the refunds the portal paid out in cash that day, an approval needs the same, and a cash payout on a day whose latest count is approved must already be inside it.
-- **Manual journal entry** (D1 `0038`, `invoice_journal_entry`): `posted → reversed`. Posted once by the branch Owner (the Developer included), balanced, each line a debit or a credit in whole paise on an account open to manual entries; never changed or deleted. The only correction is a reversing entry that mirrors it line for line, once, at its branch, on or after its date; a reversal is not reversed. A closed month takes no entry dated in it. The chart of accounts (`invoice_ledger_account`) changes only by migration.
+- **Manual journal entry** (D1 `0038`, `0039`, `invoice_journal_entry`): `posted → reversed`. Posted once by the branch Owner (the Developer included), balanced, each line a debit or a credit in whole paise on an account open to manual entries (output GST as a debit only, for tax paid; only a reversal credits it); never changed or deleted. The only correction is a reversing entry that mirrors it line for line, once, at its branch, on or after its date; a reversal is not reversed. A closed month takes no entry dated in it. The chart of accounts (`invoice_ledger_account`) changes only by migration.
 - **Forward only**: the access roster revision, and the collection, coverage and settlement snapshots.
-- **Never changed or deleted**: issued invoices, register and line-tax facts (a register fact may only gain its split-payment flag), originals, month close drafts, reviews and downloads, exports (including the credit-note register's, `invoice_report_export`), provider receipts, send reviews, statement imports and lines, access history, cash counts and approvals.
+- **Never changed or deleted**: issued invoices, register and line-tax facts (a register fact may only gain its split-payment flag), a split payment's two tenders (D1 `0039`: saved only for an invoice recorded as split, its own method first, together its total), originals, month close drafts, reviews and downloads, exports (`invoice_report_export`: the credit-note register, GSTR-1, GSTR-3B and journal downloads), provider receipts, send reviews, statement imports and lines, access history, cash counts and approvals.
 
 A refused write fails with `state_machine: …` (`SQLITE_CONSTRAINT_TRIGGER`). `test/state-machines.test.mjs` runs every D1 migration in `node:sqlite` and checks that each listed transition is accepted and every other one refused; it runs with `test:runtime`.
 
@@ -148,6 +148,21 @@ Run `bun run --filter @rgss/invoice configure:production` with a Royal Glow Wran
 For the production AWS Admin deploy, set `INVOICE_EVENTS_URL=https://invoice.theroyalglow.in/internal/v1/invoice-events` and `INVOICE_EVENTS_SOURCE=production` together. Set `INVOICE_ROSTER_URL=https://invoice.theroyalglow.in/internal/v1/staff-roster` and `INVOICE_ROSTER_SOURCE=production` together. Leave both settings for each publisher unset until that route is ready. SST rejects a partial pair or a different target before creating resources.
 
 From `apps/invoice`, inspect the bindings with `bun run wrangler deploy --dry-run --config wrangler.production.local.json`. Use stage-specific Worker secrets and service credentials. Follow the [launch checks](../../design/invoicing-modernization-plan.md#launch-checks-for-each-increment) before applying migrations or attaching the hostname.
+
+### Production go-live, in order
+
+Each step needs the maintainer's accounts or approval; stop at the first that fails.
+
+1. **Wrangler identity.** In `apps/invoice`: `$env:CLOUDFLARE_AUTH_PROFILE='rgss-invoice-staging'; bun run wrangler login`, sign in with the Royal Glow Cloudflare account, and confirm `bun run wrangler whoami` lists that account (ID starting `6493306f`). A different account listed means stop.
+2. **Staging D1.** `bun run wrangler d1 migrations list DB --remote --config wrangler.staging.local.json`, then `… apply …` for `0031` to `0039`. Deploy the staging Worker and run `smoke:staging` and `smoke:staging-renderer` (above).
+3. **Neon.** Resolve the `0046` number clash with the state-machines branch first (whichever merges second regenerates its unapplied migrations, then `bun run drift:reference`). Apply `0046` to `0053` through `migrate.yml`: dev, test, pprd, then prod.
+4. **Production D1 and Worker.** Back up first (`wrangler d1 export` or D1 Time Travel's bookmark), apply `0031` to `0039` with `wrangler.production.local.json`, deploy, and set the production secrets: `BILLING_EVENT_SECRET`, `INVOICE_ROSTER_SECRET`, `INVOICE_PDF_HMAC_SECRET`, `INVOICE_COMMANDS_SECRET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, and the Access service tokens (`ACCESS_POLICY_TOKEN` only once policy sync is staged).
+5. **Admin.** Set `INVOICING_SERVICE_URL=https://invoice.theroyalglow.in` (issue #199), the `INVOICE_EVENTS_*` and `INVOICE_ROSTER_*` pairs and the matching secrets in the production SST stage, then deploy Admin. Admin's credit-note handling needs the new Worker, so the Worker goes first.
+6. **Issuer details.** In Admin → Branches (Developer), Rayasandra's GSTIN is `29CHCPR8550F1ZZ` (Karnataka, from the maintainer); enter it with the legal name exactly as on the GST registration certificate. Every other branch keeps no GSTIN until it has its own registration: it can't issue live invoices (TX-08), which is the intended block. Staging uses synthetic GSTINs only.
+7. **Tax review.** The CA confirms the rate and SAC codes per branch; the Developer marks the versions reviewed on Settings → Tax, then switches on live invoicing in Settings. Until then invoices say they are test invoices and aren't emailed.
+8. **People.** Add the CA in Admin → Users & Roles → Invoice portal before the first v2 roster runs (it replaces D1 grants), then confirm the roster job delivered.
+9. **Switch one branch.** Admin → Users & Roles → Invoice portal → **Send from the invoice portal** for Rayasandra. Issue one real invoice: check its PDF, its email, the GST review, the books and the month's journal download.
+10. **Backups.** Configure and enable the nightly backup (below), run it once by hand and confirm both restore checks pass.
 
 ### Serve signed Admin PDF requests on the Worker
 
@@ -331,11 +346,15 @@ Apply D1 migration `0038_books.sql`. **Books** on the dashboard shows one branch
 | Supplier bill | the category's expense (net of GST), Input GST | Supplier payables |
 | Supplier payment | Supplier payables | Cash in drawer or Bank |
 
-A split payment is booked per tender from the invoice record. A difference of a paisa between the tenders and the tax facts goes to Rounding differences. Test invoices and credit notes (tax rates not reviewed) stay out, like they stay out of GST, and the page counts them. So does it count invoices without saved tax facts and cash days whose latest count waits for approval.
+A split payment is booked per tender: Admin's checkout sends both tenders, and D1 `0039` keeps them in `invoice_payment_tender` at ingest; an invoice ingested before `0039` is indexed from its record the first time the books read it. A difference of a paisa between the tenders and the tax facts goes to Rounding differences. Test invoices and credit notes (tax rates not reviewed) stay out, like they stay out of GST, and the page counts them. So does it count invoices without saved tax facts and cash days whose latest count waits for approval.
 
-The branch Owner (and the Developer) can post a manual entry for what no document records: salaries, rent paid outside the portal, opening balances. Each line is a debit or a credit; the debits must equal the credits. Output GST, revenue and sales returns come only from tax documents and can't take a manual line. An entry is never edited or deleted: **Reverse this entry** posts its mirror image, once, dated on or after it, in an open month. Managers and the CA read the books. Include `invoice_journal_entry` in D1 backups.
+Apply D1 migration `0039_books_balances_and_exports.sql` for balances and the downloads below. The **trial balance** shows each account's balance brought forward, the month's debits and credits, and the balance carried forward. D1 sums every document before the month, so the page never re-derives years of documents; the sums follow the same posting rules as the journal (`aggregateDocuments` in `src/books-ledger.ts` is the reference the tests hold them to). The **balance sheet** at the month's end lists assets, liabilities and owner's capital, with the financial year's profit (from 1 April) apart from the profit brought forward from earlier years. No year-end entry closes the year's profit to capital: the CA does that.
 
-The trial balance covers the month's entries, not balances brought forward. Books by GSTIN across branches, opening balances and a journal CSV are later slices.
+The branch Owner (and the Developer) can post a manual entry for what no document records: salaries, rent paid outside the portal, and opening balances on the first day (for example cash and bank against owner's capital). Each line is a debit or a credit; the debits must equal the credits. Revenue and sales returns come only from tax documents and can't take a manual line. Output CGST and SGST take only debits, for GST paid to the government (Dr Output CGST, Dr Output SGST, Cr Bank); only a reversal credits them back. An entry is never edited or deleted: **Reverse this entry** posts its mirror image, once, dated on or after it, in an open month. Managers and the CA read the books.
+
+**Download the month's journal (CSV)** gives one row per line of every entry, derived and manual: entry number, date, kind, reference, memo, account code and name, debit and credit in paise. The CA imports it into their accounting software. Each download is recorded in `invoice_report_export` (`journal_csv`) with the SHA-256 of the file served.
+
+Input GST is the GST on supplier bills. Where the branch's rates give no input tax credit, the CA decides whether to move it to expenses with a manual entry. Books by GSTIN across branches are a later slice.
 
 ### Review refund requests
 
@@ -372,6 +391,8 @@ Open **GSTR-1 by GSTIN** from the monthly GST review (`/portal/reports/gstr1?gst
 
 **GSTR-1 JSON** (the GST offline tool's layout: `b2cs`, `hsn.hsn_b2c`, `doc_issue`, rupees with two decimals) is offered only when nothing blocks the month: no test (provisional) invoices or credit notes, no invoices needing review, an Admin billing source check taken after the month ended that matches the portal's invoices, no credit note still on its way from Admin, no numbering gaps or unknown numbers, no negative net row and no nil-rated line (Table 8 isn't prepared). The page lists each reason. **Working papers (CSV)** download whenever the month has documents. Every download is recorded in `invoice_report_export` with the SHA-256 of the file served (D1 `0036`). The JSON hasn't been validated against the GST portal: import it into the offline tool and check it there before filing.
 
+The same page shows **GSTR-3B Table 3.1(a)**: outward taxable supplies other than zero-rated, nil-rated and exempt, which is the month's invoices less its credit notes (the Table 7 figures), with the output tax they owe before any input tax credit. Every supply is intra-state to unregistered customers, so there is no integrated tax and no Table 3.2 row. The portal doesn't compute input tax credit (Table 4); the CA takes it from GSTR-2B. A month whose credit notes exceed its invoices is flagged, since GSTR-3B takes no negative value. The **GSTR-3B working paper (CSV)** is offered when nothing blocks the month, like the JSON, and recorded as `gstr3b_csv` (D1 `0039`).
+
 ### Track supplier bills and payments
 
 Under **Supplier bills and payments**, choose a branch and the bill's IST month. Owners and managers can enter a bill once, recording any known GST amount as shown on the supplier document. Attach the original PDF, up to 1 MiB, as private evidence. The branch owner records outgoing payments and can void a mistaken bill or payment with a reason. A bill with active payments can be voided after those payment entries are corrected. The register shows billed cost, active payments and remaining balance separately.
@@ -398,7 +419,30 @@ Maintain a consistent D1 export and an independent private copy of R2 `records/`
 
 The synthetic `bun run --filter @rgss/invoice test:runtime` suite rehearses a local D1 SQL export and restore, compares finance rows and access grants, and verifies copies of invoice snapshots and private finance evidence in a different local R2 binding. Run it after `bun run --filter @rgss/invoice build:worker`.
 
-On 2026-11-29, a hosted rehearsal restored one synthetic invoice, one line item and two export audits in a dedicated staging D1 database. Its verifier checked the byte lengths and SHA-256 hashes of the restored invoice snapshot and archived original PDF in the private `rgss-invoice-staging-restore` bucket. It recorded zero email operations. The local restore test also regenerated a PDF from an empty cache. A designated independent production backup location and the staging per-object expiry check are pending.
+On 2026-11-29, a hosted rehearsal restored one synthetic invoice, one line item and two export audits in a dedicated staging D1 database. Its verifier checked the byte lengths and SHA-256 hashes of the restored invoice snapshot and archived original PDF in the private `rgss-invoice-staging-restore` bucket. It recorded zero email operations. The local restore test also regenerated a PDF from an empty cache. The staging per-object expiry check is pending.
+
+#### Nightly production backup
+
+[Invoice Portal Backup](../../.github/workflows/invoice-backup.yml) runs at 02:15 IST once the `INVOICE_BACKUP_ENABLED` repository variable is `true`, and on demand:
+
+1. [`invoice-d1-snapshot.ts`](../../scripts/backup/invoice-d1-snapshot.ts) reads every D1 table through the D1 query API, page by page in rowid order (month close watermarks are rowids). It uses a read-only token; D1's export API needs broader permission and blocks the database while it runs. The run fails if any table's row count changes while it copies.
+2. [`invoice-d1-restore-check.ts`](../../scripts/backup/invoice-d1-restore-check.ts) restores the copy into an empty SQLite database (rows before triggers, original rowids) and checks integrity, foreign keys, row counts and the migration history against the checkout. The workflow uploads the archive to `rgss-backups` under `invoice/d1/YYYY/MM/DD/`, reads it back, compares its SHA-256 and runs the restore check again on the stored copy, then writes a manifest beside it.
+3. [`invoice-r2-mirror.sh`](../../scripts/backup/invoice-r2-mirror.sh) copies each object the backup doesn't hold yet from the invoice bucket to `rgss-backups/invoice/r2/`, except `pdf-cache/` (regenerated from the records). It checks each `records/` object against the SHA-256 its key names, and never overwrites or deletes a copy. A backlog drains over several nights at roughly 1,000 objects a run.
+4. It keeps the newest 35 snapshots and the first snapshot of every month for good: GST records are kept for 72 months.
+
+Configure, then run it once by hand and check that both restore checks pass:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `INVOICE_BACKUP_ENABLED` | variable | `true` |
+| `INVOICE_D1_ACCOUNT_ID`, `INVOICE_R2_ACCOUNT_ID` | variables | the Royal Glow Cloudflare account ID |
+| `INVOICE_D1_DATABASE_ID` | variable | the `rgss-invoice-production` database ID |
+| `INVOICE_R2_BUCKET` | variable | `rgss-invoices` (the default) |
+| `INVOICE_BACKUP_D1_TOKEN` | secret | an API token with Account → D1 → Read only |
+| `R2_INVOICE_READ_ACCESS_KEY_ID`, `R2_INVOICE_READ_SECRET_ACCESS_KEY` | secrets | an R2 key with Object Read only, on `rgss-invoices` only |
+| `BETTER_STACK_HEARTBEAT_INVOICE_BACKUP` | secret (optional) | a heartbeat that alerts when a night is missed |
+
+It reuses `R2_BACKUP_ACCOUNT_ID` and the `R2_BACKUP_WRITE_*` keys of the weekly database backup. To restore, extract the archive and run `node scripts/backup/invoice-d1-restore-check.ts <dir> restored.sqlite`, which writes a checked SQLite file. Dump it with `sqlite3 restored.sqlite .dump > restore.sql`, delete the dump's `BEGIN TRANSACTION;` and `COMMIT;` lines (D1 refuses them), and load it into a new, empty D1 database with `wrangler d1 execute <database> --remote --file restore.sql`; then follow the steps below. [Import into D1](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
 
 Pause the relevant publishers, portal writes and customer delivery during a planned capture or recovery. Export D1 to SQL with the environment's reviewed Wrangler configuration. Restore into a new isolated database and private bucket first, then confirm migration history, grants, issued snapshots, monthly drafts, statement and supplier histories, refund requests and delivery receipts. Check the hash of each retained object before restoring its original key. Enable delivery after checking the restored receipts and billing cutoff against the publisher. [Cloudflare D1 import and export](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
 

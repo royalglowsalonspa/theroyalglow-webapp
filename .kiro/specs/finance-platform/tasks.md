@@ -182,9 +182,20 @@ Legend: [x] done and tested · [~] in progress · [ ] not started.
 - [x] `/portal/books`: P&L, trial balance, journal, manual entry and reversal
   forms for the Owner; Managers and the CA read. Tests: `test/books.test.mjs`
   (derivation), two machine tests, a runtime scenario.
-- [ ] Balances brought forward and a balance sheet, books by GSTIN across
-  branches, a journal CSV for the CA (an audited export kind needs the
-  `invoice_report_export` CHECK widened by a table rebuild).
+- [x] D1 0039: balances brought forward (D1 sums before the month, split at
+  1 April, checked against `aggregateDocuments` across random document sets),
+  balance sheet at the month's end, split tenders saved at ingest
+  (`invoice_payment_tender`, older invoices indexed on first read), GST paid as
+  a manual debit to output GST, the journal CSV (`journal_csv`, the
+  `invoice_report_export` table rebuilt to widen its kinds).
+- [x] GSTR-3B Table 3.1(a) on the GSTR-1 page and its audited working paper
+  (`gstr3b_csv`, FD-11); `packages/business/src/invoicing/gstr3b.ts`.
+- [x] Nightly backup outside the portal (FD-12): `.github/workflows/invoice-backup.yml`,
+  `scripts/backup/invoice-d1-snapshot.ts`, `invoice-d1-restore-check.ts`,
+  `invoice-r2-mirror.sh`. Not run against Cloudflare yet: it needs the
+  variables and secrets in the app README.
+- [ ] Books by GSTIN across branches (only matters when branches share a
+  registration).
 
 ## Phase 7: Neon outbox and payment machines (SM-9, SM-14)
 
