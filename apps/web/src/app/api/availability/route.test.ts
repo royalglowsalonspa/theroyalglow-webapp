@@ -112,12 +112,37 @@ describe('GET /api/availability — the branch', () => {
     expect(dbMocks.getBranchById).toHaveBeenCalledWith('branch_rayasandra')
   })
 
-  it('rejects an unknown branch', async () => {
+  it('rejects an unknown branch, before anything its settings read found', async () => {
+    // The settings are read in the same round trip (#339); the branch check
+    // still answers first.
+    dbMocks.getBranchPolicy.mockRejectedValueOnce(
+      conflict(ERROR_CODES.BRANCH_SETTINGS_INCOMPLETE, 'No valid booking settings.'),
+    )
+
     const { status, body } = await get(`date=${FUTURE_DATE}&branchId=branch_nowhere`)
 
     expect(status).toBe(400)
     expect(body.error).toMatchObject({ code: 'VALIDATION_ERROR', message: 'Branch not found.' })
-    expect(dbMocks.getBranchPolicy).not.toHaveBeenCalled()
+  })
+
+  it('reads a named branch, its settings and its closures in one round trip (#339)', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    dbMocks.getBranchById.mockImplementationOnce(async () => {
+      await gate
+      return RAYASANDRA
+    })
+
+    const pending = get(`date=${FUTURE_DATE}&branchId=branch_rayasandra`)
+    await vi.waitFor(() => {
+      expect(dbMocks.getBranchPolicy).toHaveBeenCalledWith('branch_rayasandra')
+      expect(dbMocks.getClosureOn).toHaveBeenCalledWith('branch_rayasandra', FUTURE_DATE)
+    })
+    release()
+
+    expect((await pending).status).toBe(200)
   })
 
   it('rejects a branch that is not taking bookings yet', async () => {
