@@ -6,8 +6,7 @@ import { BUSINESS } from '@/lib/seo/business'
 const mocks = vi.hoisted(() => ({ getBranchById: vi.fn(), sendEmail: vi.fn() }))
 vi.mock('@rgss/db/queries', () => ({ getBranchById: mocks.getBranchById }))
 vi.mock('@/lib/api/rate-limit', () => ({
-  enforceRateLimit: vi.fn(),
-  getClientIp: vi.fn(() => 'unknown'),
+  enforceClientRateLimit: vi.fn(),
 }))
 vi.mock('@/lib/notifications/providers/email', () => ({ sendEmail: mocks.sendEmail }))
 

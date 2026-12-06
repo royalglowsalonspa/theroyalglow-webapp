@@ -101,6 +101,7 @@ const capiMock = vi.hoisted(() => vi.fn())
 const publishMock = vi.hoisted(() => vi.fn())
 const rateLimitMocks = vi.hoisted(() => ({
   enforceRateLimit: vi.fn(),
+  enforceClientRateLimit: vi.fn(),
   getClientIp: vi.fn(),
 }))
 
@@ -129,6 +130,7 @@ beforeEach(() => {
   capiMock.mockResolvedValue(undefined)
   publishMock.mockResolvedValue(undefined)
   rateLimitMocks.enforceRateLimit.mockResolvedValue(undefined)
+  rateLimitMocks.enforceClientRateLimit.mockResolvedValue(undefined)
   rateLimitMocks.getClientIp.mockReturnValue('203.0.113.7')
 })
 
@@ -250,6 +252,7 @@ describe('POST /api/leads preservation (Req 3.1)', () => {
       fc.asyncProperty(leadBodyArb, async (body) => {
         vi.clearAllMocks()
         rateLimitMocks.enforceRateLimit.mockResolvedValue(undefined)
+        rateLimitMocks.enforceClientRateLimit.mockResolvedValue(undefined)
         rateLimitMocks.getClientIp.mockReturnValue('203.0.113.7')
         dbMocks.createLead.mockResolvedValue({ id: 'lead_generated_1' })
         dbMocks.getPublicBranches.mockResolvedValue([

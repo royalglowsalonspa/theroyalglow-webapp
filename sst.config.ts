@@ -62,6 +62,8 @@ export default $config({
       rehearsalDatabaseUrl,
       rehearsalQStashOrigin,
     } = await import('./scripts/release/rehearsal-config')
+    const { createHmac } = await import('node:crypto')
+    const { edgeIdentityInjection } = await import('./packages/business/src/security/client-ip')
     const isProd = $app.stage === 'production'
     const rehearsal = readRehearsalConfig($app.stage, process.env)
     const invoicePdfServiceUrl =
@@ -161,6 +163,15 @@ export default $config({
 
     // Both apps share one signing secret for the stage's cookie domain.
     const betterAuthSecret = stageSecret('BetterAuthSecret')
+    // Trusted viewer IP (#191). Each distribution's viewer-request function
+    // overwrites x-rgss-client-ip with the viewer's address and adds this edge
+    // secret; the apps trust the address only alongside it, because the Lambda
+    // function URLs are public. Derived from the auth secret, so it needs no
+    // secret of its own and rotates with it.
+    const edgeSecret = betterAuthSecret.value.apply((secret) =>
+      createHmac('sha256', secret).update('rgss-edge-identity-v1').digest('base64url'),
+    )
+    const edge = { viewerRequest: { injection: edgeSecret.apply(edgeIdentityInjection) } }
 
     const googleClientId = stageSecret('GoogleOauthClientId')
     const googleClientSecret = stageSecret('GoogleOauthClientSecret')
@@ -217,6 +228,7 @@ export default $config({
       QSTASH_CURRENT_SIGNING_KEY: qstashCurrentKey.value,
       QSTASH_NEXT_SIGNING_KEY: qstashNextKey.value,
       INTERNAL_JOB_TOKEN: internalJobToken.value,
+      RGSS_EDGE_SECRET: edgeSecret,
       // Storage stays on Cloudflare R2 (S3-compatible, zero egress).
       R2_ACCESS_KEY_ID: r2AccessKeyId.value,
       R2_SECRET_ACCESS_KEY: r2SecretAccessKey.value,
@@ -259,6 +271,7 @@ export default $config({
     // ── Customer site — theroyalglow.in ───────────────────────────────────
     const web = new sst.aws.Nextjs('Web', {
       path: 'apps/web',
+      edge,
       ...(dns && {
         domain: {
           name: 'theroyalglow.in',
@@ -296,6 +309,7 @@ export default $config({
     // Also the background-job target: QStash POSTs to /api/jobs/* here.
     const admin = new sst.aws.Nextjs('Admin', {
       path: 'apps/admin',
+      edge,
       // Separate distribution, separate certificate — but sessions still work
       // across both because the auth cookie is scoped to `.theroyalglow.in`,
       // and cookie scope follows the domain, not the origin.
