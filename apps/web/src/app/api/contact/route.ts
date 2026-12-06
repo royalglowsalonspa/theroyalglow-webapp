@@ -167,6 +167,12 @@ export const POST = withErrorHandler(async (req: Request) => {
     logger.error('contact enquiry email threw unexpectedly')
   }
   if (!delivered) {
+    // The visitor sees a retryable 503; this is the operator's signal. It says
+    // whether email is configured at all, and carries no personal data.
+    logger.error('Contact enquiry was not delivered; the visitor was asked to retry', {
+      emailConfigured: Boolean(process.env.RESEND_API_KEY),
+      branchRouted: branch !== null,
+    })
     throw new AppError({
       code: ERROR_CODES.SERVICE_UNAVAILABLE,
       message: 'We could not send your message right now. Please try again or call us directly.',
