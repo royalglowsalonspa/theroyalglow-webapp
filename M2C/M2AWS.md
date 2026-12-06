@@ -80,6 +80,7 @@ tier is also a 12-month grant rather than always-free.
 
 **Everything runs in `ap-southeast-1` (Singapore): Lambda, Neon, and the Render CMS.**
 Ratified 31/07/2026, to be reviewed after one month in production ([§3.1](#31-one-month-latency-review)).
+Reviewed 05/12/2026: stay in Singapore.
 
 Reasoning:
 
@@ -130,6 +131,38 @@ first one:
    4-branch workflow. See [`infra/aws/_ec2-path/ARCHIVED.md`](../infra/aws/_ec2-path/ARCHIVED.md).
 
 Record the decision and the numbers here when the month is up, so the next person sees why.
+
+#### Result, 05/12/2026: stay in Singapore
+
+Due early September 2026; done 05/12/2026, with production on `3a829dd` (deployed 27/11/2026).
+
+| Metric | Result | Source, window and sample | Threshold |
+|---|---|---|---|
+| SSR Lambda duration | Web p50 164 ms, p95 492 ms. Admin p50 8 ms, p95 416 ms. The p99 (2,406 ms web, 1,896 ms admin) looks like cold starts | CloudWatch `AWS/Lambda` `Duration`, 01/11 to 01/12/2026: 108,628 web and 24,296 admin invocations, no errors | p95 > 1.5 s: within |
+| TTFB from India | Warm p75 335 to 538 ms across the hot pages and booking APIs. `/`: p50 402, p75 538, p95 605 ms; the first request took 856 ms | 15 requests per path from one broadband connection in India, through CloudFront's Mumbai edge (BOM78), 01/12/2026 18:27 to 18:29 UTC. PostHog's `$web_vitals` has no TTFB metric | p75 > 800 ms: within |
+| LCP for visitors in India | p75 5,183 ms (poor), p50 3,932 ms. FCP p75 2,592 ms; INP p75 292 ms on 7 samples | PostHog `$web_vitals`, 05/11 to 05/12/2026 IST: 12 LCP samples from 7 visitors, all on `/`, 9 on mobile. Analytics runs only after consent, so the sample is too small for a stable percentile | p75 > 2.5 s: over (cause below) |
+| Sequential DB round trips | 1 or 2 on the server-rendered pages; 8 on the booking submit, 12 at most | Code audit of `eff59a8`, which matches production for these paths (table below) | > 6 on a hot page: over on the booking submit only |
+| Neon latency | `SELECT 1` from the web Lambda: p50 7 ms, p75 12 ms, p95 26 ms, max 177 ms | 20 production `/api/health` checks, 01/12/2026 18:29 UTC. The Neon dashboard wasn't readable during this review | Rules the database out |
+
+**LCP is over its threshold, and the region isn't the cause.** CI Lighthouse (desktop preset, `bc93ee3`, 01/12/2026) measured `/` at 3.9 s with a 20 ms server response, and 92% of that was render delay. On `/`, `/about`, `/faq` and `/offers`, the LCP element is server-rendered at `opacity: 0` and appears only once hydration starts its entrance animation. Pages without that wrapper reach LCP in 0.5 to 0.7 s. Every first visit also downloads 3.2 MB of oversized logo and favicon images. Compute closer to India would change neither. The fix is tracked in [#338](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/338).
+
+**Query audit.** Sequential database round trips per request; reads in one `Promise.all` count once.
+
+| Path | Round trips | In sequence |
+|---|---|---|
+| `/` | 1 signed out, 2 signed in | Layout: the session lookup, with the branch directory's 3 reads in parallel. Page: the onboarding guard's session lookup, then its profile check. CMS content comes from the Next.js data cache |
+| `/services` | 1 | The layout only. The catalogue loads in the browser from `/api/services` |
+| `/services/[slug]` | 2 | The service by slug, then the public branches |
+| `GET /api/branches` | 1 | |
+| `GET /api/services` | 2 | The categories, then the services; the branches in parallel |
+| `GET /api/availability` | 2 | The branch, then its policy and closures in parallel |
+| `POST /api/bookings` | 8, at most 12 | Session, profile, idempotency replay, branch, closure and policy, services, upcoming-booking count, default staff (1 to 4 reads), then the write. Two QStash publishes and an Ably publish run before the response |
+
+At 7 ms per round trip, the booking submit's sequence costs about 55 to 85 ms. Collapsing it is tracked in [#339](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/339).
+
+**Decision: stay in `ap-southeast-1`.** Compute is 7 ms from the database, and Lambda duration and TTFB from India are within their thresholds. LCP, the one metric over its threshold, comes from the page, not the region. Next steps, cheapest first: #338, then #339. Review the region again only if TTFB from India rises above 800 ms at p75 under real traffic.
+
+**Upstash Redis is farther away than Neon.** The same health checks reached Upstash Redis in 66 ms at p50, against 7 ms for Neon, so the Redis database doesn't appear to be in Singapore. The admin API's per-user rate limit and the lead and contact forms pay that round trip on every request. Check the database's region in the Upstash console before caching hot reads there (step 2 above): a cache 66 ms away would be slower than reading Neon directly.
 
 ---
 
@@ -521,9 +554,10 @@ The CloudFront distributions, ACM certificates, and real domains are live.
 - [x] ~~7-day Render window~~ — void, Render web + admin were already suspended
 
 **One month after go-live (early September 2026)**
-- [ ] Collect the [§3.1](#31-one-month-latency-review) metrics
-- [ ] Audit sequential DB queries on hot pages; parallelise or join
-- [ ] Record the region decision + numbers in §3.1
+- [x] Collect the [§3.1](#31-one-month-latency-review) metrics (05/12/2026)
+- [x] Audit sequential DB queries on hot pages; parallelise or join (audited 05/12/2026; the
+      collapsing is [#339](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/339))
+- [x] Record the region decision + numbers in §3.1 (stay in Singapore)
 
 **Later**
 - [x] `docs` site deployed — on Mintlify-hosted infrastructure, not AWS
