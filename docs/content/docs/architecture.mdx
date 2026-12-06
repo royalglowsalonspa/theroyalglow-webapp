@@ -1,6 +1,6 @@
 ---
 title: Architecture
-description: High-level architecture of the Royal Glow Salon & Spa platform.
+description: High-level architecture of the Royal Glow Salon & Spa platform — the four apps, the layering rules, multi-branch boundaries, and where each piece is hosted.
 icon: workflow
 ---
 
@@ -8,61 +8,127 @@ icon: workflow
   Royal Glow is a **monolithic modular** monorepo, not microservices. Strict layer boundaries give the modularity of microservices without the ops burden — and three hard conventions hold everywhere: **money is integer paise**, **IDs are app-generated text**, and **business logic never imports the database or framework**.
 </Info>
 
-## Layered monorepo
+## How the system fits together
 
-The Bun + Turborepo workspace holds four apps/packages workspaces:
+```mermaid
+flowchart LR
+    Customer[Customer browser] --> Web[Web app]
+    Team[Salon team] --> Admin[Admin app]
+    Editor[Content editor] --> CMS[Payload CMS]
+    Finance[Owner, Manager, CA] --> Portal[Invoice portal Worker]
+    Web --> DB[(Neon: application tables)]
+    Admin --> DB
+    CMS --> CMSDB[(Neon: cms schema)]
+    CMS -->|Catalogue and offer sync| DB
+    Web -->|Published content| CMS
+    QStash[QStash] -->|Signed jobs| Admin
+    Admin -->|Signed render request| Renderer[PDF renderer]
+    Admin -->|Invoice snapshots and staff roster| Portal
+    CMS --> R2[Cloudflare R2]
+    Renderer --> R2
+    Portal --> R2
+```
 
-| Name | Type | Description |
+## The apps
+
+| Name | Where | Description |
 | --- | --- | --- |
-| `@rgss/web` | `theroyalglow.in` | Customer Next.js site — AWS Lambda + CloudFront via SST (dev port 3000). |
-| `@rgss/admin` | `admin.theroyalglow.in` | Admin Next.js portal — AWS Lambda + CloudFront via SST (dev port 3001). |
-| `@rgss/cms` | `cms.theroyalglow.in` | Payload CMS v3 — Render service rgss-cms (dev port 3002). |
-| `@rgss/invoicing` | `Cloud Run` | PDF invoice render service. |
+| `@rgss/web` | `theroyalglow.in` | Customer Next.js site — public pages, booking dialog, account pages, public APIs. AWS Lambda + CloudFront via SST (dev port 3000). |
+| `@rgss/admin` | `admin.theroyalglow.in` | Admin Next.js portal — branch operations, administrative APIs, and every signed `/api/jobs/*` route. AWS Lambda + CloudFront via SST (dev port 3001). |
+| `@rgss/cms` | `cms.theroyalglow.in` | Payload CMS v3 — content, media, and the catalogue authority. Render service `rgss-cms` (dev port 3002). |
+| `@rgss/invoice` | `invoice-staging.theroyalglow.in` (staging) | Cloudflare Worker invoice portal (Hono, D1, R2, Durable Objects), plus the signed Node PDF renderer in `src/node` for the existing render contract. |
+
+## Layering rules
 
 The codebase enforces a strict dependency direction so business rules stay
-testable and framework-agnostic. Each layer may only import inward.
+testable and framework-agnostic.
 
-| Name | Type | Description |
-| --- | --- | --- |
-| `Presentation` | `apps/web + apps/admin (app, components)` | May import: business, db, types, errors. Must not import: nothing restricted. |
-| `API (thin)` | `apps/web/app/api + apps/admin/app/api` | May import: business, db, types, errors. Must not import: UI components. |
-| `Business logic` | `packages/business` | May import: types, errors. Must not import: db, framework, UI. |
-| `Data access` | `packages/db` | May import: types. Must not import: business, framework, UI. |
-| `Types / validation` | `packages/types` | May import: nothing. Must not import: everything else. |
+| Layer | Location | May import | Must not import |
+| --- | --- | --- | --- |
+| Presentation | `apps/*/src/app`, `apps/*/src/components` | business, db, types, errors | — |
+| API (thin) | `apps/web/src/app/api`, `apps/admin/src/app/api` | business, db queries, types, errors | UI components |
+| Business logic | `packages/business` | types, errors | db, framework, UI |
+| Data access | `packages/db` | types | business, framework, UI |
+| Types / validation | `packages/types` | — | everything else |
 
 <Warning>
-  **API routes are thin orchestrators:** parse → validate with Zod → call business logic → return JSON. No database queries live in route handlers.
+  **API routes are thin orchestrators:** authenticate and authorize → validate
+  with Zod → call business logic → call the query layer → return the JSON
+  envelope. SQL lives in `packages/db`, never in route handlers.
 </Warning>
 
-## Hosting topology
+## Multi-branch boundaries
 
-`apps/web` and `apps/admin` are live on AWS; Render now hosts only the CMS. Pick a concern below.
+The platform runs several branches from one database, so isolation is enforced
+in layers:
+
+| Layer | What enforces it |
+| --- | --- |
+| Request | `requireBranchRole(minRole)` re-reads the person's roles from the database on every admin request and settles the active branch from the switcher cookie, never trusting a branch the person can't act on. |
+| Query | Branch-owned queries take `ctx.branch.id` and constrain by it, so another branch's record reads as not found. |
+| Write | Every branch-owned write sends the branch its page was rendered for; a stale tab gets 409 `BRANCH_CONTEXT_CHANGED`. |
+| Route inventory | `apps/admin/src/lib/api/route-policy.ts` classifies every admin route and method as `branch`, `people`, `shared_money`, `shared`, `developer`, `settlement`, `self`, `job`, `auth`, `health` or `retired`; its test fails on an unclassified route. |
+| Database | Constraints, exclusion constraints and triggers enforce the branch roles, staff occupancy, membership holds, catalogue availability, tax snapshots and the settlement ledger, even against direct SQL. |
+| Realtime | Ably tokens name the person's branches only, and a role change queues their revocation. |
+| Jobs | Jobs read the branch from the row, never the payload, and route alerts to that branch's people. |
+
+## Hosting topology
 
 <Tabs>
 
 <Tab title="Web & Admin">
 
-The customer site (`apps/web`) and admin portal (`apps/admin`) are Next.js 16 App Router apps on **AWS Lambda behind CloudFront** in `ap-southeast-1`. `sst.config.ts` declares one `sst.aws.Nextjs` component per app; SST uses OpenNext to package the production output. Each app has an ARM64 SSR Lambda and its own CloudFront distribution.
+The customer site and admin portal are Next.js 16 App Router apps on **AWS
+Lambda behind CloudFront** in `ap-southeast-1` (Singapore), next to Neon.
+`sst.config.ts` declares one `sst.aws.Nextjs` component per app; SST uses
+OpenNext to package each build. Each app has an ARM64 SSR Lambda and its own
+CloudFront distribution.
 
-Cloudflare remains the authoritative DNS provider. SST manages only the DNS records needed for ACM validation and the public aliases; Cloudflare runs no web/admin application compute. Service catalogue endpoints read Neon directly through Drizzle. No Redis catalogue cache is implemented; a 5-minute Upstash read-through cache remains planned.
+Cloudflare remains the authoritative DNS provider. SST manages only the DNS
+records needed for ACM validation and the DNS-only public aliases. Service
+catalogue endpoints read Neon directly; a 5-minute Upstash cache is planned, not
+implemented.
 
 </Tab>
 
-<Tab title="CMS & PDF">
+<Tab title="CMS">
 
-**Render (Singapore)** hosts the **Payload CMS** (`rgss-cms`, `cms.theroyalglow.in`). The **`@rgss/invoicing`** PDF render service remains on **Cloud Run**.
+**Render (Singapore)** hosts **Payload CMS** (`rgss-cms`, `cms.theroyalglow.in`).
+Payload owns its own `cms` schema and migrations. Its catalogue hooks mirror every
+service, category and offer save into the application tables in the same
+transaction, a nightly drift job compares the two, and the Developer repairs
+chosen records from Integrations → Catalogue sync.
+
+</Tab>
+
+<Tab title="Invoices">
+
+Admin issues invoices in Neon. The `invoice-pdf` job sends an HMAC-signed render
+request to `INVOICING_SERVICE_URL`: the Node renderer, or the Worker, which
+implements the same contract behind a Cloudflare Access service token. PDFs are
+stored privately in R2.
+
+The invoice portal Worker (`apps/invoice`) receives each issued invoice's
+snapshot from Admin's outbox and the branches' Owner and Manager assignments from
+the roster job, both signed and opt-in. It runs in staging; the production
+rollout is pending.
 
 </Tab>
 
 <Tab title="Database">
 
-A single **Neon** project with four branches (`prod`, `pprd`, `test`, `dev`). The CMS owns its own tables, disjoint from the app's Drizzle schema.
+A single **Neon** project with four branches (`prod`, `pprd`, `test`, `dev`).
+Drizzle owns the application schema (59 tables, 46 migrations); Payload owns the
+`cms` schema. Migrations are applied over the unpooled connection, branch by
+branch.
 
 </Tab>
 
-<Tab title="Media & Queue">
+<Tab title="Media, queue & realtime">
 
-**Cloudflare R2** for media (S3-compatible, zero egress). **Upstash Redis** for distributed API rate limiting and **QStash** for background jobs. Five-minute catalogue/availability caches are planned, not live. **Ably** for realtime.
+**Cloudflare R2** for media, private invoice PDFs and backups. **Upstash Redis**
+for distributed API rate limiting and **QStash** for scheduled and delayed jobs.
+**Ably** for realtime booking updates.
 
 </Tab>
 
@@ -70,17 +136,16 @@ A single **Neon** project with four branches (`prod`, `pprd`, `test`, `dev`). Th
 
 ## Observability
 
-Five layers, each on a free tier.
-
 | Name | Type | Description |
 | --- | --- | --- |
-| `Sentry` | `errors` | Guarded web/admin browser capture, wrapped API error capture, and optional invoicing capture. Payload CMS has no current Sentry wiring. |
-| `BetterStack` | `uptime` | Uptime, status page, job heartbeats, and logs. |
-| `PostHog` | `product analytics` | Product analytics plus feature flags. |
-| `Microsoft Clarity` | `UX` | Heatmaps and session replay. |
-| `Checkly` | `synthetic` | Synthetic browser monitoring. |
+| `Sentry` | errors | Guarded web/admin browser capture, wrapped API error capture, and optional Node renderer capture. Payload CMS has no current Sentry wiring. |
+| `Better Stack` | uptime | Uptime, status page and job heartbeats. |
+| `PostHog` | product analytics | Product analytics, after consent. |
+| `Microsoft Clarity` | UX | Heatmaps and session replay, after consent. |
+| `Checkly` | synthetic | Synthetic checks in `tests/synthetic/`. |
 
-All third-party browser scripts load only after explicit cookie consent and only when their keys are configured.
+All third-party browser scripts load only after explicit cookie consent and only
+when their keys are configured.
 
 ## Conventions
 
@@ -89,11 +154,10 @@ All third-party browser scripts load only after explicit cookie consent and only
 </Info>
 
 - Money is stored as integer **paise**; never floating point.
-- Timestamps are `timestamptz` (stored UTC, displayed IST).
+- Timestamps are `timestamptz` (stored UTC, displayed IST); business dates are IST.
 - Dates display as DD/MM/YYYY and currency in Indian grouping (₹1,00,000.00).
-- Every external integration is a guarded extension point: with no key
-  configured it no-ops and logs, so the whole monorepo builds and runs locally
-  without secrets.
+- Optional integrations are guarded: with no key configured they skip and log,
+  so a job can succeed without delivering anything.
 
 ## Related Pages
 

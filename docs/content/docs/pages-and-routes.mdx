@@ -1,13 +1,22 @@
 ---
 title: Pages & Routes
-description: Complete map of all 104 pages and API routes in the Royal Glow platform.
+description: Complete map of the pages and API routes in the Royal Glow customer site and admin portal.
 icon: route
 ---
 
-The platform spans two Next.js apps: the customer site `@rgss/web` (`theroyalglow.in`) and the admin portal `@rgss/admin` (`admin.theroyalglow.in`). Together they cover ~104 pages plus the API layer.
+The platform spans two Next.js apps: the customer site `@rgss/web`
+(`theroyalglow.in`, 23 pages and 22 API route files) and the admin portal
+`@rgss/admin` (`admin.theroyalglow.in`, 32 pages and 104 API route files, 28 of
+them background jobs). Payload CMS and the invoice portal have their own routes;
+see their READMEs.
 
 <Info>
-  The customer site uses Next.js App Router **route groups** (folders in parentheses) to share a layout without affecting the URL. The admin portal is a **separate app** served from `admin.theroyalglow.in` at root paths — the subdomain provides the admin namespace, so there is no `/admin` prefix. Legacy `theroyalglow.in/admin/*` paths 301-redirect to the subdomain. Staff self-service lives at `/me/*` within the admin app. Admin routes are RBAC-gated; everything else is public or customer-authenticated.
+  The customer site uses Next.js App Router **route groups** (folders in
+  parentheses) to share a layout without affecting the URL. The admin portal is
+  a **separate app** served at root paths — the subdomain provides the admin
+  namespace, so there is no `/admin` prefix. Legacy `theroyalglow.in/admin/*`
+  paths 301-redirect to the subdomain. Admin pages work on the active branch
+  chosen in the sidebar's branch switcher.
 </Info>
 
 ## Route Groups (`@rgss/web` — `theroyalglow.in`)
@@ -15,60 +24,53 @@ The platform spans two Next.js apps: the customer site `@rgss/web` (`theroyalglo
 | Group | URL Pattern | Layout | Auth |
 | --- | --- | --- | --- |
 | `(customer)` | `/`, `/services`, `/bookings`, etc. | Header + footer + nav | Optional |
-| `(auth)` | `/sign-in`, `/onboarding` | Minimal centered card | — |
+| `(auth)` | `/onboarding` | Minimal centered card | Signed in |
 | `(landing)` | `/book` | No nav — conversion-optimised | — |
 | `(legal)` | `/privacy`, `/terms`, `/refund-policy` | Minimal | — |
 
-The admin portal (`@rgss/admin`, `admin.theroyalglow.in`) is a standalone app: admin pages at root paths under a sidebar + RBAC layout (`receptionist+`), and staff self-service pages at `/me/*` (`staff+`).
+Sign-in has no page of its own: it starts from the header or the booking
+dialog's **Sign in to Book**.
 
 ## Page & API Map
-
-Select an area of the platform.
 
 <Tabs>
 
 <Tab title="Customer">
 
-### Public (No Auth Required)
-
-| Route | Page | Rendering | Notes |
-| --- | --- | --- | --- |
-| `/` | Homepage | SSR | Hero, services overview, reviews, booking CTA |
-| `/services` | Services | SSR | Salon/SPA toggle, category filter, service cards |
-| `/services/[slug]` | Service Detail | SSG + ISR | Individual service with booking CTA |
-| `/about` | About | SSG | Story, team gallery |
-| `/contact` | Contact | SSG | Map, phone, email, contact form |
-| `/faq` | FAQ | SSG | FAQPage JSON-LD, accordion |
-| `/gallery` | Gallery | SSR | Photo grid from Payload CMS |
-| `/offers` | Offers | SSR | Active offers and combos |
-| `/blog` | Blog | SSR + ISR | Posts from Payload CMS |
-| `/blog/[slug]` | Blog Post | SSG + ISR | Individual post with BlogPosting JSON-LD |
-| `/offline` | Offline | Static | PWA offline fallback page |
-
-### Authenticated (Customer)
+### Public (no auth required)
 
 | Route | Page | Notes |
 | --- | --- | --- |
-| `/bookings` | My Bookings | Upcoming + past, cancel/reschedule |
-| `/bookings/[id]` | Booking Detail | Status timeline, services, invoice link |
-| `/membership` | My Membership | Tier, hours remaining, session history |
-| `/gems` | Gems | Balance, transaction history, catalogue |
-| `/favorites` | Favourites | Saved favourite services |
-| `/notifications` | Notifications | Notification list, mark read |
-| `/profile` | Profile | Editable fields, notification preferences |
+| `/` | Homepage | Hero, services, offers, testimonials, FAQ, booking CTA; `?book=1` opens the dialog |
+| `/services` | Services | Salon/SPA toggle, category filter, "Only at …" labels for limited services |
+| `/services/[slug]` | Service detail | One service with a booking CTA |
+| `/about` | About | Story and team |
+| `/contact` | Contact | Branch details, map, contact form |
+| `/faq` | FAQ | FAQPage JSON-LD |
+| `/gallery` | Gallery | Photos from Payload CMS |
+| `/offers` | Offers | Active website offers from Payload |
+| `/blog` | Blog | Posts from Payload CMS |
+| `/blog/[slug]` | Blog post | BlogPosting JSON-LD |
+| `/offline` | Offline | PWA offline fallback |
 
-### Auth Pages
-
-| Route | Page | Notes |
-| --- | --- | --- |
-| `/sign-in` | Sign In | Google OAuth button |
-| `/onboarding` | Onboarding | First-time profile setup (name, phone, DOB, gender, consents) |
-
-### Landing & Legal (SSG)
+### Signed-in customer
 
 | Route | Page | Notes |
 | --- | --- | --- |
-| `/book` | Lead Capture | Meta/Instagram ad landing page — 3-field form, no nav |
+| `/bookings` | My Bookings | Upcoming and past |
+| `/bookings/[id]` | Booking detail | Status timeline, services, total, cancel and reschedule |
+| `/membership` | My SPA Membership | Total, used, booked and free time, expiry, session history |
+| `/gems` | Royal Gems | Balance, history, catalogue, online redemption |
+| `/favorites` | My Favorites | Empty-state shell; the feature is planned |
+| `/notifications` | Notifications | In-app notification list, mark read |
+| `/profile` | Profile | Editable fields, notification preferences, sign out |
+| `/onboarding` | Onboarding | First-time profile and consents |
+
+### Landing & legal
+
+| Route | Page | Notes |
+| --- | --- | --- |
+| `/book` | Lead capture | Meta/Instagram ad landing page — 3-field form, no nav |
 | `/privacy` | Privacy Policy | DPDP Act 2023 |
 | `/terms` | Terms of Service | — |
 | `/refund-policy` | Refund & Cancellation Policy | — |
@@ -77,187 +79,173 @@ Select an area of the platform.
 
 <Tab title="Admin Portal">
 
-All admin routes are served from `admin.theroyalglow.in` at **root paths** (no `/admin` prefix) and require authentication with minimum role `receptionist`. The paths below are relative to `admin.theroyalglow.in`.
+Paths are relative to `admin.theroyalglow.in`. Minimum roles come from
+`ROUTE_MIN_LEVEL` in `apps/admin/src/lib/rbac.ts`; each API also checks the role
+at the active branch.
 
-| Route | Min. Role | Page |
+| Route | Min. role | Page |
 | --- | --- | --- |
-| `/` | Receptionist | Dashboard — today's bookings, revenue, pending actions |
-| `/bookings` | Receptionist | Booking list with filters |
-| `/bookings/[id]` | Receptionist | Booking detail — approve/reject/assign/complete |
-| `/bookings/new` | Receptionist | Walk-in booking creation |
-| `/customers` | Receptionist | Customer list — search, filter, sort by LTV |
-| `/customers/[id]` | Receptionist | Customer profile — history, notes, tags |
-| `/leads` | Receptionist | Lead pipeline — kanban view |
-| `/leads/[id]` | Receptionist | Lead detail — notes, UTM, WhatsApp link |
-| `/memberships` | Receptionist | Membership list |
-| `/memberships/[id]` | Receptionist | Membership detail — session recording |
-| `/memberships/new` | Receptionist | Create new membership |
-| `/billing` | Receptionist | Invoice list and detail |
-| `/billing/[id]` | Receptionist | Invoice detail |
-| `/leave` | Receptionist | Leave request queue — approve/reject |
-| `/waitlist` | Receptionist | Waitlist management |
-| `/services` | Manager | Redirect to the Payload CMS `service` collection — the catalogue is authored in the CMS, not the admin portal |
-| `/offers` | Manager | Offer creation and management |
-| `/staff` | Manager | Staff list and profiles |
-| `/schedule` | Manager | Weekly staff availability grid |
-| `/reports` | Manager | Revenue, bookings, staff performance |
-| `/settings` | Manager | System settings |
-| `/branches` | Owner | Branch management |
-| `/users` | Owner | User management and role assignment |
-| `/settlements` | Owner, Developer | Monthly statements between branches for SPA membership sessions and gems |
-| `/integrations` | Developer | Integration health, and Catalogue sync: where the app's copy of the CMS catalogue differs from Payload, with a resync that copies the CMS record |
-| `/logs` | Developer | Audit logs |
+| `/` | Receptionist | Dashboard — today's figures, recent bookings, and the panels that need action (Stylists and Therapists are sent to `/me/schedule`) |
+| `/bookings` | Receptionist | Booking list with filters; "Needs staff" and "Held up" badges |
+| `/bookings/[id]` | Receptionist | Approve, reject, assign, start, check out, mark no-show, move, cancel |
+| `/bookings/new` | Receptionist | Walk-in booking |
+| `/waitlist` | Receptionist | Waitlist queue |
+| `/customers` | Receptionist | Customer list — search and sort |
+| `/customers/[id]` | Receptionist | Customer profile — shared identity, this branch's money, notes, tags |
+| `/leads` | Receptionist | Lead pipeline |
+| `/leads/[id]` | Receptionist | Lead detail — status, notes, move to another branch |
+| `/memberships` | Receptionist | Membership list, with agreed and usual prices |
+| `/memberships/new` | Receptionist | Sell a membership |
+| `/memberships/[id]` | Receptionist | Membership detail — record or book sessions, cancel |
+| `/memberships/[id]/retrospective` | Developer | Record a missed historical session |
+| `/memberships/tiers` | Receptionist | Tier templates |
+| `/billing` | Receptionist | Invoice list |
+| `/billing/[id]` | Receptionist | Invoice detail and PDF download |
+| `/leave` | Receptionist | Leave queue — approve/reject |
+| `/staff` | Manager | Stylists and Therapists — add, edit, remove |
+| `/schedule` | Manager | Weekly schedule grid and the branch's closures |
+| `/reports` | Manager | Revenue, bookings by status, top services, settlement figures |
+| `/offers` | Manager | Read-only offer list linking to Payload |
+| `/services` | Manager | Redirect to the Payload `service` collection |
+| `/branches` | Owner | Branch list; create and edit (Developer) |
+| `/users` | Owner | Users & Roles — Manager and Receptionist (Owner handover: Developer) |
+| `/settlements` | Owner | Statements between branches (the two Owners and the Developer) |
+| `/settings` | Developer | The active branch's hours and booking rules, live invoicing, settlement values |
+| `/settings/tax` | Developer | The active branch's tax versions |
+| `/integrations` | Developer | Integration status, invoice recovery, invoice reports, catalogue sync |
+| `/logs` | Developer | Audit log |
 
 </Tab>
 
 <Tab title="Staff Portal">
 
-Staff self-service pages live at `/me/*` within the admin app (`admin.theroyalglow.in`).
-
-| Route | Min. Role | Page |
+| Route | Min. role | Page |
 | --- | --- | --- |
-| `/me/schedule` | Staff | Own weekly schedule |
-| `/me/leave` | Staff | Submit and view own leave requests |
+| `/me` | Staff | Redirects to My Schedule |
+| `/me/schedule` | Staff | Own weekly schedule (read-only) |
+| `/me/leave` | Staff | Submit, view and withdraw own leave requests |
 
 </Tab>
 
-<Tab title="API">
+<Tab title="Customer API">
 
-Customer API routes (below) are served from `theroyalglow.in/api/*` by `@rgss/web`. Admin API routes are served from `admin.theroyalglow.in/api/*` by `@rgss/admin` — there is **no `/api/admin/` segment**.
+Served from `theroyalglow.in/api/*` by `@rgss/web`.
 
-### Public (No Auth) — `theroyalglow.in`
-
-| Endpoint | Method | Description |
-| --- | --- | --- |
-| `/api/services` | GET | Active categories + services, read directly from Neon through Drizzle (no Redis cache; 5-minute Upstash cache planned) |
-| `/api/services/[slug]` | GET | Single active service detail, read directly from Neon through Drizzle |
-| `/api/availability` | GET | Generic 30-minute grid for `date` + `branchId`, built from Neon-backed business-hours settings; booking/staff/leave/holiday conflicts are not wired yet |
-| `/api/leads` | POST | Campaign lead capture from `/book` form |
-| `/api/health` | GET | System health check |
-
-### Authenticated (Customer) — `theroyalglow.in`
-
-| Endpoint | Method | Description |
-| --- | --- | --- |
-| `/api/bookings` | GET, POST | List bookings / create booking |
-| `/api/bookings/[id]` | GET | Booking detail |
-| `/api/bookings/[id]/cancel` | POST | Cancel booking |
-| `/api/bookings/[id]/reschedule` | POST | Reschedule booking |
-| `/api/membership` | GET | Customer's active membership |
-| `/api/gems` | GET | Gems balance + catalogue |
-| `/api/gems/redeem` | POST | Redeem gems against a catalogue service |
-| `/api/offers` | GET | Active offers for the customer |
-| `/api/contact` | POST | Contact form submission |
-| `/api/notifications` | GET, PATCH | Notifications list + mark read |
-| `/api/profile/preferences` | PATCH | Update notification preferences |
-| `/api/push/subscribe` | POST | Register push subscription |
-| `/api/push/subscribe` | DELETE | Remove push subscription |
-| `/api/ably/token` | POST | Scoped Ably JWT (Token Auth) |
-| `/api/onboarding/complete` | POST | Save onboarding data |
-| `/api/revalidate` | POST | On-demand ISR revalidation |
-
-### Admin (Role-Gated) — `admin.theroyalglow.in`
-
-Served from `admin.theroyalglow.in/api/*`. There is no `/api/admin/` segment — the subdomain is the namespace. Paths below are relative to `admin.theroyalglow.in`.
-
-| Endpoint | Method | Min. Role | Description |
+| Endpoint | Method | Auth | Description |
 | --- | --- | --- | --- |
-| `/api/bookings` | GET, POST | Receptionist | List / create booking |
-| `/api/bookings/new` | POST | Receptionist | Walk-in booking creation |
-| `/api/bookings/[id]` | PATCH | Receptionist | Approve, reject, assign staff |
-| `/api/bookings/[id]/start` | POST | Receptionist | Start a confirmed booking (in progress) |
-| `/api/bookings/[id]/reschedule` | POST | Receptionist | The salon moves a pending or confirmed booking (not counted against the customer) |
-| `/api/bookings/[id]/cancel` | POST | Receptionist | The salon cancels a pending or confirmed booking with a reason |
-| `/api/bookings/[id]/complete` | POST | Receptionist | Mark completed + invoice + gems; a membership session uses its minutes |
-| `/api/bookings/[id]/noshow` | POST | Receptionist | Mark no-show |
-| `/api/customers` | GET | Receptionist | Customer list with search/filter |
-| `/api/customers/[id]` | GET | Receptionist | Customer detail |
-| `/api/customers/[id]/notes` | POST | Receptionist | Add CRM note |
-| `/api/customers/[id]/tags` | POST | Receptionist | Add tag |
-| `/api/customers/[id]/tags/[tagId]` | DELETE | Receptionist | Remove tag |
-| `/api/leads` | GET, POST | Receptionist | Lead list / create manual lead |
-| `/api/leads/[id]` | PATCH | Receptionist | Update lead status |
-| `/api/leads/[id]/notes` | POST | Receptionist | Add lead note |
-| `/api/billing` | GET | Receptionist | Invoice list |
-| `/api/billing/[id]` | GET | Receptionist | Invoice detail |
-| `/api/memberships` | GET, POST | Receptionist | List / create membership |
-| `/api/memberships/[id]` | GET | Receptionist | Membership detail |
-| `/api/memberships/[id]/sessions` | POST | Receptionist | Record session |
-| `/api/memberships/[id]/cancel` | POST | Manager | Cancel membership |
-| `/api/membership-tiers` | GET | Receptionist | SPA membership tiers |
-| `/api/leave` | GET, POST | Receptionist | Leave queue / submit leave |
-| `/api/leave/[id]` | PATCH | Receptionist | Approve / reject leave |
-| `/api/me/leave` | GET, POST | Staff | Own leave list / submit |
-| `/api/me/leave/[id]` | PATCH | Staff | Update own leave |
+| `/api/services` | GET | Public | Active categories and services with their branch availability, read directly from Neon |
+| `/api/services/[slug]` | GET | Public | One active service |
+| `/api/branches` | GET | Public | Branches for the booking dialog, with the default branch |
+| `/api/availability` | GET | Public | 30-minute request grid for a branch and date, under its settings and closures |
+| `/api/offers` | GET | Public | Active website offers |
+| `/api/leads` | POST | Public, rate-limited | Lead capture from `/book` |
+| `/api/contact` | POST | Public, rate-limited | Contact form, emailed to the branch or main inbox |
+| `/api/health` | GET | Public | Database health check |
+| `/api/bookings` | GET, POST | Customer | List own bookings / create a booking |
+| `/api/bookings/[id]` | GET | Customer | Own booking detail and its current terms |
+| `/api/bookings/[id]/cancel` | POST | Customer | Cancel own booking |
+| `/api/bookings/[id]/reschedule` | POST | Customer | Reschedule own booking |
+| `/api/membership` | GET | Customer | Own memberships |
+| `/api/gems` | GET | Customer | Balance, history and catalogue |
+| `/api/gems/redeem` | POST | Customer | Redeem gems for a free service booking |
+| `/api/notifications` | GET, PATCH | Customer | Notifications and mark read |
+| `/api/profile/preferences` | PATCH | Customer | Notification preferences |
+| `/api/push/subscribe` | POST, DELETE | Customer | Register or remove a push subscription |
+| `/api/ably/token` | POST | Customer | Scoped Ably token request |
+| `/api/onboarding/complete` | POST | Signed in | Save onboarding data |
+| `/api/revalidate` | POST | Shared secret | On-demand revalidation called by Payload |
+| `/api/auth/[...all]` | GET, POST | — | Better Auth |
+
+</Tab>
+
+<Tab title="Admin API">
+
+Served from `admin.theroyalglow.in/api/*` by `@rgss/admin`. There is no
+`/api/admin/` segment. "At branch" means the role is checked at the active
+branch.
+
+| Endpoint | Method | Min. role | Description |
+| --- | --- | --- | --- |
+| `/api/bookings` | GET | Receptionist at branch | Booking list |
+| `/api/bookings/new` | POST | Receptionist at branch | Walk-in booking |
+| `/api/bookings/[id]` | GET, PATCH | Receptionist at branch | Detail; approve, reject, assign |
+| `/api/bookings/[id]/offers` | GET | Receptionist at branch | Offers that apply at checkout |
+| `/api/bookings/[id]/start` | POST | Receptionist at branch | Start (in progress) |
+| `/api/bookings/[id]/complete` | POST | Receptionist at branch | Checkout and invoice, or complete a membership session |
+| `/api/bookings/[id]/noshow` | POST | Receptionist at branch | Mark no-show |
+| `/api/bookings/[id]/reschedule` | POST | Receptionist at branch | The salon moves a booking |
+| `/api/bookings/[id]/cancel` | POST | Receptionist at branch | The salon cancels a booking |
+| `/api/waitlist`, `/api/waitlist/[id]` | GET, PATCH | Receptionist at branch | Waitlist list and status updates |
+| `/api/customers` | GET | Receptionist at branch | Customer list |
+| `/api/customers/[id]` | GET, PATCH | Receptionist / Manager at branch | Detail; correct booking gates (Manager) |
+| `/api/customers/[id]/notes` | POST | Receptionist at branch | Add a note |
+| `/api/customers/[id]/tags`, `/api/customers/[id]/tags/[tagId]` | POST, DELETE | Receptionist | Assign and remove tags |
+| `/api/tags` | GET, POST | Receptionist / Manager | Tag list; create (Manager) |
+| `/api/leads` | GET, POST | Receptionist at branch | Lead list / manual lead |
+| `/api/leads/[id]` | GET, PATCH | Receptionist at branch | Detail / status |
+| `/api/leads/[id]/notes` | POST | Receptionist at branch | Add a note |
+| `/api/leads/[id]/move` | POST | Receptionist at branch | Move an open lead to another branch |
+| `/api/memberships` | GET, POST | Receptionist at branch | List / sell |
+| `/api/memberships/[id]` | GET | Receptionist at branch | Detail |
+| `/api/memberships/[id]/sessions` | POST | Receptionist at branch | Record now or book ahead |
+| `/api/memberships/[id]/cancel` | POST | Manager at selling branch | Cancel a membership |
+| `/api/memberships/[id]/sessions/retrospective` | POST | Developer | Historical session |
+| `/api/memberships/corrections` | POST | Developer | Session minute correction |
+| `/api/membership-tiers`, `/api/membership-tiers/[id]` | GET, POST, PATCH | Receptionist at branch | Tier templates |
+| `/api/billing`, `/api/billing/[id]` | GET | Receptionist at branch | Invoice list and detail |
+| `/api/billing/[id]/pdf` | GET | Receptionist at branch | Stream the private PDF |
+| `/api/leave` | GET | Receptionist at branch | Leave queue |
+| `/api/leave/[id]` | PATCH | Receptionist at branch | Approve or reject |
+| `/api/me/branch` | GET, PUT | Signed-in staff | Active branch choices / switch |
 | `/api/me/schedule` | GET | Staff | Own schedule |
-| `/api/schedule` | GET, PUT | Manager | The active branch's weekly staff grid / save a person's week (takes them off bookings it no longer covers) |
-| `/api/waitlist` | GET, POST | Receptionist | Waitlist list / add |
-| `/api/waitlist/[id]` | PATCH, DELETE | Receptionist | Update / remove waitlist entry |
-| `/api/tags` | GET | Receptionist | Available CRM tags |
-| `/api/notifications` | GET, PATCH | Receptionist | Notifications list + mark read |
-| `/api/offers` | GET, POST | Manager | List / create offer |
-| `/api/offers/[id]` | PATCH, DELETE | Manager | Update / delete offer |
-| `/api/services` | GET, POST | Manager | Service list / create |
-| `/api/services/all` | GET | Manager | All services (incl. inactive) |
-| `/api/services/[id]` | PATCH, DELETE | Manager | Update / delete service |
-| `/api/service-categories` | GET, POST | Manager | Category list / create |
-| `/api/service-categories/[id]` | PATCH, DELETE | Manager | Update / delete category |
-| `/api/staff` | GET, POST | Manager | Staff list / create |
-| `/api/staff/all` | GET | Manager | All staff |
-| `/api/staff/[id]` | GET, PATCH | Manager | Staff detail / update |
-| `/api/staff/[id]/services` | GET, PATCH | Manager | Staff service assignments |
-| `/api/reports` | GET | Manager | Reports data |
-| `/api/branches` | GET | Manager | Branch list |
-| `/api/branches/[id]` | PATCH | Owner | Update branch |
-| `/api/settings` | GET, PATCH | Manager | System settings |
-| `/api/users` | GET | Owner | User list / role management |
-| `/api/integrations` | GET | Developer | Integration configuration |
-| `/api/catalogue-sync` | GET, POST | Developer | The CMS ↔ app catalogue drift by record; POST resyncs up to 25 records from the CMS, each only at the CMS revision it was shown (409 `CATALOGUE_CHANGED` otherwise), and reports what still differs |
-| `/api/logs` | GET | Developer | Audit logs |
-| `/api/health` | GET | — | Admin health check |
-| `/api/ably/token` | POST | Receptionist | Scoped Ably JWT (Token Auth) |
+| `/api/me/leave`, `/api/me/leave/[id]` | GET, POST, DELETE | Staff | Own leave / submit / withdraw |
+| `/api/staff` | GET, POST | Receptionist / Manager at branch | Staff availability; add Stylist or Therapist (Manager) |
+| `/api/staff/all`, `/api/staff/candidates` | GET | Manager at branch | All staff / account search |
+| `/api/staff/[id]` | GET, PATCH | Manager at branch | Detail / edit |
+| `/api/staff/[id]/services` | PUT | Manager at branch | Services a person performs |
+| `/api/staff/[id]/remove` | POST | Manager at branch | Remove from the branch |
+| `/api/schedule` | GET, PUT | Manager at branch | Weekly grid / save a person's week |
+| `/api/closures`, `/api/closures/[id]` | GET, POST, DELETE | Manager at branch | Closures (all branches: Developer) |
+| `/api/reports` | GET | Manager at branch | Report data |
+| `/api/offers`, `/api/offers/[id]` | GET (POST, PATCH → 410) | Manager | Read-only offers |
+| `/api/services`, `/api/services/all`, `/api/services/[id]` | GET (writes → 410) | Manager | Read-only catalogue |
+| `/api/service-categories`, `/api/service-categories/[id]` | writes → 410 | — | Retired; edit in Payload |
+| `/api/users`, `/api/users/branch-roles` | GET, POST | Owner of the branch | People search and branch role changes |
+| `/api/branches` | GET, POST | Owner / Developer | Branch list; create (Developer) |
+| `/api/branches/[id]` | PATCH, DELETE | Developer | Edit, shut down, delete |
+| `/api/branches/[id]/shutdown-check` | GET | Developer | What blocks a shutdown |
+| `/api/branches/owner-candidates` | GET | Developer | People who can own a new branch |
+| `/api/settlements` | GET | Owner of a pair, Developer | Statements |
+| `/api/settlements/[id]` | GET | Owner of a pair, Developer | Statement and entries; `?format=csv` |
+| `/api/settlements/[id]/paid` | POST | Paying Owner, Developer | Record the payment |
+| `/api/settlements/entries/[id]/reverse` | POST | Developer | Reverse an entry |
+| `/api/settings` | GET, PUT | Developer at branch | Booking settings, live invoicing, settlement values |
+| `/api/tax-versions`, `/api/tax-versions/[id]` | GET, POST, PATCH | Developer at branch | Tax versions and review |
+| `/api/integrations` | GET | Developer | Integration status |
+| `/api/catalogue-sync` | GET, POST | Developer | Catalogue drift by record / resync from Payload |
+| `/api/invoice-reconciliation` | GET, POST | Developer | Compare with the invoice portal, republish records and reports |
+| `/api/logs` | GET | Developer | Audit log |
+| `/api/notifications` | GET, PATCH | Staff | Own notifications |
+| `/api/ably/token` | POST | Receptionist at branch | Subscribe-only Ably token request |
+| `/api/health` | GET | Public | Database health check |
+| `/api/auth/[...all]` | GET, POST | — | Better Auth |
 
 </Tab>
 
 <Tab title="Background Jobs">
 
-QStash signature required. Hosted in `@rgss/admin` and served from `admin.theroyalglow.in/api/jobs/*`. **19 jobs total: 14 QStash scheduled + 4 QStash triggered + 1 GitHub Actions cron.**
+QStash signature required. Hosted in `@rgss/admin` at `admin.theroyalglow.in/api/jobs/*`:
+**28 routes** — 21 on fixed schedules, 2 opt-in schedules, and 5 queued by events.
+`realtime-revocations` is both queued and swept daily. The GitHub Actions
+workflow `replicate-prod-to-pprd.yml` resets `pprd` from `prod`.
 
-#### Scheduled (14 — QStash)
-
-| Endpoint | Description |
+| Kind | Routes |
 | --- | --- |
-| `/api/jobs/appointment-reminders` | 24h + 1h push + email reminders |
-| `/api/jobs/membership-expiry` | 30d/7d/1d expiry alerts |
-| `/api/jobs/birthday-emails` | Birthday offer emails |
-| `/api/jobs/membership-usage-nudges` | Usage nudge emails |
-| `/api/jobs/lead-followups` | Stale lead alerts |
-| `/api/jobs/daily-sales-report` | Daily report |
-| `/api/jobs/weekly-report` | Weekly summary |
-| `/api/jobs/gems-expiry-reminder` | 7-day gems expiry push |
-| `/api/jobs/nightly-sales-summary` | Nightly sales rollup |
-| `/api/jobs/membership-auto-expire` | Hard-expire lapsed memberships |
-| `/api/jobs/offer-auto-expire` | Expire ended offers |
-| `/api/jobs/gems-auto-expire` | Expire unspent gems past 365 days |
-| `/api/jobs/session-cleanup` | Purge stale auth sessions |
-| `/api/jobs/monthly-gst-summary` | Monthly GST summary |
+| Scheduled | `appointment-reminders`, `membership-expiry`, `birthday-emails`, `membership-usage-nudges`, `lead-followups`, `daily-sales-report`, `weekly-report`, `gems-expiry-reminder`, `nightly-sales-summary`, `membership-auto-expire`, `offer-auto-expire`, `gems-auto-expire`, `session-cleanup`, `monthly-gst-summary`, `service-drift-reconcile`, `pending-booking-closeout`, `customer-stats-reconcile`, `missing-manager-reminder`, `realtime-revocations`, `settlement-close`, `staff-overrun-check` |
+| Opt-in scheduled | `invoice-staff-roster`, `invoice-outbox` |
+| Event-triggered | `post-service-followup`, `stale-booking-alert`, `noshow-check`, `membership-expired-notice`, `invoice-pdf` |
 
-#### Triggered (4 — QStash, event-driven with delay)
-
-| Endpoint | Trigger | Description |
-| --- | --- | --- |
-| `/api/jobs/post-service-followup` | +24h after completion | Review request |
-| `/api/jobs/stale-booking-alert` | +2h after pending | Stale pending booking alert |
-| `/api/jobs/noshow-check` | +15min after end time | No-show check |
-| `/api/jobs/membership-expired-notice` | +1h after expiry | Expired notice |
-
-#### GitHub Actions cron (1)
-
-`pprd` DB sync — resets the `pprd` Neon branch from `prod` and strips PII. Runs in GitHub Actions, not as an HTTP route.
-
-<Info>
-  An internal `/api/jobs/invoice-pdf` route also exists: it hands invoice rendering to the `@rgss/invoicing` Cloud Run PDF service. It is a support route, not one of the 19 scheduled/triggered business jobs.
-</Info>
+Schedules and behaviour: [Background jobs](/content/docs/background-jobs).
 
 </Tab>
 
@@ -265,13 +253,12 @@ QStash signature required. Hosted in `@rgss/admin` and served from `admin.theroy
 
 | Route | Description |
 | --- | --- |
-| `/api/auth/[...all]` | Better Auth catch-all (login, callback, session, sign-out) |
 | `/llms.txt` | AI agent discovery file |
-| `/llms-full.txt` | Detailed AI agent file with full service list |
-| `/sitemap.xml` | Auto-generated by Next.js |
-| `/robots.txt` | Auto-generated by Next.js |
-| `/manifest.json` | PWA manifest |
-| `/sw.js` | Service worker (PWA offline support) |
+| `/llms-full.txt` | Detailed AI agent file with the service list |
+| `/sitemap.xml` | Generated by `app/sitemap.ts` |
+| `/robots.txt` | Generated by `app/robots.ts` |
+| `/manifest.webmanifest` | PWA manifest from `app/manifest.ts` |
+| `/sw.js` | Service worker (push and offline support) |
 
 </Tab>
 
@@ -284,9 +271,9 @@ QStash signature required. Hosted in `@rgss/admin` and served from `admin.theroy
   Component architecture and design system behind these pages
 </Card>
   <Card title="API Reference" href="/content/docs/api-reference/index">
-  Full request/response contracts per endpoint
+  Request/response contracts per endpoint
 </Card>
   <Card title="Background Jobs" href="/content/docs/background-jobs">
-  Schedules and behaviour of all 19 jobs
+  Schedules and behaviour of every job
 </Card>
 </Columns>

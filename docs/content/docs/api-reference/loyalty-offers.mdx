@@ -1,11 +1,11 @@
 ---
 title: Loyalty & Offers
-description: Customer gems balance and catalogue, public active offers, and the read-only admin offer list.
+description: Customer gems balance, catalogue and redemption, public active offers, and the read-only admin offer list.
 icon: badge-percent
 ---
 
 Two related areas: the **gems** loyalty programme (a customer's own balance,
-transaction history, and the redeemable-services catalogue) and **offers**
+the redeemable-services catalogue and online redemption) and **offers**
 (a public list of live promotions plus a manager-only read-only list; offers
 are authored in Payload CMS).
 
@@ -33,80 +33,44 @@ are authored in Payload CMS).
 
 ## GET `theroyalglow.in/api/gems`
 
-Returns the signed-in customer's own loyalty summary, a paginated transaction
-history, and the redeemable-services catalogue. Strictly scoped to
-`session.user.id` — it never exposes another customer's data. A loyalty account
-is created on first call, so a brand-new customer sees zeros rather than an
-error.
+Returns the signed-in customer's balance, lifetime totals and the gems
+catalogue. Strictly scoped to `session.user.id`. A loyalty account is created on
+first call, so a brand-new customer sees zeros rather than an error.
 
 **Minimum role:** `customer` (`requireSession`)
 
 ```http
-GET /api/gems?page=1&pageSize=20
+GET /api/gems
 ```
-
-### Query parameters
-
-| Name | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `page` | `integer` | No | `1` | Query. Non-integer or values below 1 fall back to the default. |
-| `pageSize` | `integer` | No | `20` | Query. Clamped to a maximum of 100. Invalid values fall back to the default. |
 
 ### Response
 
-`data.summary` is the balance plus lifetime totals (zeros if the account was
-just created). `data.transactions` are newest-first; `invoiceNumber` is `null`
-for non-invoice transactions (e.g. `expired`/`adjusted`). `data.redeemable` is
-the active gems-redeemable services catalogue. `meta` carries `page` and
-`totalPages` — there is no separate count query, so `totalPages` is `page + 1`
-whenever a full page is returned (there may be more), otherwise `page`.
+`catalogue` lists the active services that can be redeemed with gems, in
+catalogue order, each with its gem cost, its price, the branches that offer it
+(`availableBranchIds`, `null` for every branch) and whether the balance covers it
+(`affordable`). Services without a gem cost are left out. The transaction
+history isn't part of this response.
 
 ```json
 {
   "success": true,
   "data": {
-    "summary": {
-      "balance": 240,
-      "totalEarned": 310,
-      "totalRedeemed": 70
-    },
-    "transactions": [
-      {
-        "id": "lt_9c1f2a7b3d",
-        "type": "earned",
-        "gemsAmount": 13,
-        "description": "Earned on invoice INV-1-2627-92921",
-        "expiresAt": "2027-06-01T06:30:00.000Z",
-        "createdAt": "2026-06-01T06:30:00.000Z",
-        "invoiceNumber": "INV-1-2627-92921"
-      },
-      {
-        "id": "lt_5a8d0e2c4f",
-        "type": "redeemed",
-        "gemsAmount": -70,
-        "description": "Redeemed against Classic Manicure",
-        "expiresAt": null,
-        "createdAt": "2026-05-20T11:05:00.000Z",
-        "invoiceNumber": null
-      }
-    ],
-    "redeemable": [
+    "balance": 240,
+    "totalEarned": 310,
+    "totalRedeemed": 70,
+    "catalogue": [
       {
         "id": "svc_manicure01",
         "name": "Classic Manicure",
         "gemsRequired": 70,
-        "pricePaise": 70000
+        "pricePaise": 70000,
+        "availableBranchIds": null,
+        "affordable": true
       }
     ]
-  },
-  "meta": {
-    "page": 1,
-    "totalPages": 1
   }
 }
 ```
-
-`loyalty_tx_type` is one of `earned`, `redeemed`, `expired`, `adjusted`.
 
 ### Errors
 
@@ -119,6 +83,91 @@ No active session.
 <Accordion title="INTERNAL_ERROR — 500">
 
 Unexpected/transient failure. `retryable: true`.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## POST `theroyalglow.in/api/gems/redeem`
+
+Spends gems on one catalogue service by booking it: a ₹0 booking at a chosen
+branch, date and time. The gem cost comes from the catalogue, never from the
+request, and is spent from the earliest-expiring batches first. The booking goes
+through the same checks as any customer booking: the branch open that day, the
+slot within its hours, lead time and booking window, the customer's booking
+limit there, and the service offered at the branch.
+
+If the booking is later rejected, cancelled or missed, its gems are returned.
+Gems spent at a branch other than the one that issued them are owed between the
+branches through [settlement](/content/docs/features/settlements).
+
+**Minimum role:** `customer` with a completed profile (`requireOnboardedCustomer`)
+
+### Request body
+
+Validated by `redeemGemsSchema`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `serviceId` | `string` | Yes | A redeemable service. |
+| `branchId` | `string` | Yes | An operational branch. |
+| `bookingDate` | `string` | Yes | YYYY-MM-DD. |
+| `startTime` | `string` | Yes | HH:mm. |
+| `idempotencyKey` | `string` | Yes | 8–64 characters, for example a UUID. A retry returns the first booking without spending again. |
+
+### Response
+
+`201 Created`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "bookingNumber": "BK-RS-2606-H-71830",
+    "reference": "BK-RS-2606-H-71830",
+    "gemsSpent": 70,
+    "newBalance": 170
+  }
+}
+```
+
+A replay of the same key answers `200` with
+`{ bookingNumber, reference, duplicate: true }`, even when the balance no longer
+covers the service.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+The body fails the schema; the branch doesn't exist or isn't operational; the
+service isn't offered there; or nobody there can do the service.
+
+</Accordion>
+<Accordion title="GEMS_SERVICE_NOT_REDEEMABLE — 400">
+
+The service is inactive, not redeemable, or has no gem cost.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+The service doesn't exist.
+
+</Accordion>
+<Accordion title="GEMS_INSUFFICIENT_BALANCE — 409">
+
+The balance doesn't cover the service.
+
+</Accordion>
+<Accordion title="BOOKING_SLOT_UNAVAILABLE — 409">
+
+The branch is closed that day, or the slot breaks its settings.
+
+</Accordion>
+<Accordion title="BOOKING_LIMIT_REACHED — 409">
+
+The customer already holds as many upcoming bookings at the branch as it takes.
 
 </Accordion>
 </AccordionGroup>

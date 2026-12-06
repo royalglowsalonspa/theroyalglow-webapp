@@ -30,7 +30,10 @@ card on the website (Show on website unticked) is a counter-only discount.
 An editor creates the offer in the CMS (`cms.theroyalglow.in`, Offers): the
 card, its Valid from and Valid until dates, and the checkout rule's type,
 value, services and terms. The CMS checks the rule on save: its services must
-be active salon services.
+be active salon services. The Owner, the Manager and the Developer each edit
+with their own Payload login, and every save keeps a version that records the
+editor. The save mirrors the rule into the application's `offer` table as
+`cms_offer_<id>` in the same transaction.
 </Step>
 <Step title="Display">
 While active and within its dates, an offer shown on the website appears on
@@ -92,6 +95,13 @@ linked lines only, so each line's tax follows its own share.
 <Accordion title="Who applies an offer?">
 A receptionist, at checkout — not the customer during booking. This keeps
 control of discounts with staff and prevents stacking.
+</Accordion>
+<Accordion title="Can offers be edited in the admin portal?">
+No. The admin **Offers** page (Manager and above) is a read-only list that links
+to Payload, and the admin offer write endpoints answer `410 Gone`. Offers made in
+the admin portal before the move to Payload were test data; the nightly
+`offer-auto-expire` job only deactivates those legacy offers once their end
+date passes, because a CMS offer ends by its own dates.
 </Accordion>
 <Accordion title="Do offers apply to SPA services or memberships?">
 No. Offers are **salon only**: spa bookings and membership sessions take no

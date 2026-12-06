@@ -1,13 +1,14 @@
 ---
 title: Booking System
-description: The 4-step booking dialog, its entry points, and the booking lifecycle — from a customer's first tap to a completed, invoiced appointment.
+description: The branch-first booking dialog, its entry points, and the booking lifecycle — from a customer's first tap to a completed, invoiced appointment.
 icon: calendar-check
 ---
 
-Booking is the heart of Royal Glow. A customer taps **Book Now**, picks a date
-and time, chooses their services, and submits — all in a single dialog that
-opens right over the homepage. Staff then confirm the request, assign a stylist
-or therapist, and complete the appointment on the day.
+Booking is the heart of Royal Glow. A customer taps **Book Now**, picks a
+branch, a date and a time, chooses their services, and submits — all in a
+single dialog that opens right over the homepage. The branch's front desk then
+confirms the request, assigns a stylist or therapist, and completes the
+appointment on the day.
 
 <Info>
   The booking dialog is **not** a separate page. It opens as an overlay on the
@@ -18,48 +19,52 @@ or therapist, and complete the appointment on the day.
 
 ## What it is
 
-A streamlined way for customers to request an appointment without leaving the
-homepage. Instead of a long multi-page form, everything happens in a four-step
-dialog. A booking starts life as a request (status `pending`) — the salon
-confirms it shortly after, so the customer is never left wondering whether their
-slot is locked in.
+A streamlined way for customers to request an appointment at a branch without
+leaving the homepage. Everything happens in a four-step dialog. A booking starts
+life as a request (status `pending`): the times on offer are a request grid
+across the branch's opening hours, not a promise that someone is free, so the
+salon confirms each request and assigns the person who will do it.
 
 ## How it works — the 4-step dialog
 
-The dialog walks the customer through four short steps:
-
 <Steps>
-<Step title="Date & slot">
-Branch (auto-selected as Rayasandra in Phase 1), name and email prefilled from
-the profile (not editable), a date picker for future dates only, and the
-available time slots for that day. Fully booked or closed slots are greyed out.
+<Step title="Branch, date and time">
+The customer picks a branch first. Only operational branches can be chosen; the
+others show as "Opening soon", "Temporarily closed" or "Closed". The dialog
+preselects the default branch, then shows the next days and that branch's
+30-minute start times, with its hours for the day. Times sooner than the
+branch's lead time are unavailable, and a holiday, closed weekday or a date
+beyond the branch's booking window says why it has no times.
 </Step>
-<Step title="Choose category">
+<Step title="Service type and categories">
 A Salon / SPA toggle, then multi-select category cards within the chosen type.
 **One booking is one type only** — Salon or SPA, never both — which keeps the
 two sides of the business cleanly separated for reporting.
 </Step>
-<Step title="Choose services">
-Service cards under the selected categories, with a running total at the bottom
-(e.g. "3 services · ₹3,500.00"). SPA services that come in 60-minute and
-90-minute variants appear as a single card with a duration selector. Only the
-services the chosen branch offers are listed: a category or service can be
-limited to some branches in the CMS, and the services page says "Only at …"
-for it.
+<Step title="Services">
+Service cards under the selected categories, with their durations and a running
+total. Only the services the chosen branch offers are listed: a category or a
+service can be limited to some branches in Payload CMS, and the services page
+labels it "Only at …".
 </Step>
 <Step title="Summary">
-A "Booking Submitted!" confirmation showing the booking number, the selected
-services with prices, the GST-inclusive total, a "Pay at the salon (Cash / UPI /
-Card)" note, and the customer's current gems balance.
+The branch, date, time, services, total and approximate duration, a box for
+special requests, and the note "Payment is collected at the salon". Submitting
+shows **Booking Submitted!** with the booking number and a link to My Bookings.
 </Step>
 </Steps>
 
 <Info>
-  If the customer is not signed in when they trigger the dialog, the booking
-  context (`book=1`, any UTM values, and `leadId`) is saved to `sessionStorage`,
-  they sign in with Google, and the dialog re-opens automatically afterwards —
-  so the journey is never lost.
+  A signed-out customer can fill in the whole dialog. **Sign in to Book** saves
+  the selections (and any `book`, UTM, `leadId` and `service` values) to
+  `sessionStorage`, signs them in with Google, sends a first-time customer
+  through onboarding, and reopens the dialog at the summary. A booking always
+  needs a completed profile: `POST /api/bookings` answers `403
+  ONBOARDING_REQUIRED` without one.
 </Info>
+
+If no branch is taking bookings, the dialog says online booking is paused and
+shows the salon's phone number.
 
 ### Entry points
 
@@ -69,57 +74,81 @@ There is one booking dialog, reached from several places:
 | --- | --- | --- |
 | Homepage "Book Now" button | `/` | Opens the dialog in place. |
 | Deep link | `/?book=1` | Auto-opens the dialog on load. |
-| Google My Business link | `/?book=1&utm_source=gmb` | Dialog opens; source attributed as `gmb`. |
+| Google Business Profile link | `/?book=1&utm_source=gmb` | Dialog opens; source attributed as `gmb`. |
 | In-store QR (walk-in) | `/?book=1&utm_source=walkin` | Dialog opens; source attributed as `walkin`. |
 | Post-lead redirect | `/?book=1&leadId={id}` | Dialog opens with the Meta-ad lead linked for attribution. |
 
 Customers arriving with no UTM are attributed as `organic`. First-touch
-attribution is stored once and never overwritten by later visits.
+attribution is stored once, at onboarding, and never overwritten by later
+visits.
 
 ## How it works — the booking lifecycle
 
-Every booking moves through a defined set of states:
-
 ```
-pending → confirmed → in_progress → completed
-   │           │
-   │           ├─→ cancelled   (from pending or confirmed)
-   │           ├─→ no_show      (from confirmed, +15 min after end time)
-   │           └─→ rescheduled  (from confirmed)
-   └─→ rejected  (with a reason)
+pending ──→ confirmed ──→ in_progress ──→ completed
+   │            │
+   │            ├─→ cancelled  (by the customer or the salon)
+   │            └─→ no_show    (marked by reception after the appointment ends)
+   ├─→ rejected  (with a reason)
+   ├─→ cancelled
+   └─→ no_show   (pending bookings nobody actioned, closed at 22:00 IST)
 ```
-
-The happy path moves through four states in order:
 
 <Steps>
 <Step title="pending">
-The initial state for every online booking. The customer can edit services,
-reschedule, or cancel. (Walk-ins skip this state.)
+The initial state for every online booking. The system proposes a default
+assignee, but the booking is not confirmed until reception approves it. The
+customer can reschedule or cancel. (Walk-ins skip this state.)
 </Step>
 <Step title="confirmed">
-A receptionist or manager approved the request and assigned staff. The customer
-can still reschedule or cancel.
+Reception approved the request and assigned one person to do all of its
+services. The customer can still reschedule or cancel, within the branch's
+rules.
 </Step>
 <Step title="in_progress">
-The customer is in the salon and the service is underway.
+Reception pressed **Start Service** when the customer sat down. The actual start
+time is recorded. The database refuses the start (409 `STAFF_BUSY`) while the
+assigned person is still doing another booking that clashes with it: any work
+clashes with a SPA booking, while two salon bookings don't.
 </Step>
 <Step title="completed">
-The service is done — an invoice is generated, gems are awarded, and a
-confirmation email is sent.
+Checkout: payment is recorded, the invoice is issued, gems are awarded on
+service invoices, and the customer's visit count and lifetime value update in
+the same transaction.
 </Step>
 </Steps>
 
-The off-ramps from this path are `rejected` (declined with a reason from
-`pending`), `cancelled` (from `pending` or `confirmed`), `no_show` (15 minutes
-after the end time when the customer never arrived), and `rescheduled` (moved to
-a new slot from `confirmed`).
+The off-ramps are `rejected` (declined from `pending`, with a reason the
+customer sees), `cancelled` (from `pending` or `confirmed`, by the customer or
+the salon), and `no_show`. Reception marks a confirmed booking as a no-show
+only after its scheduled end; a check job alerts the branch 15 minutes after the
+end if the booking is still confirmed. A pending booking nobody confirmed,
+rejected or cancelled is closed as `no_show` by the nightly closeout once its
+appointment has ended, without counting against the customer.
 
 <Info>
-  **Walk-ins skip `pending`.** When a receptionist creates a walk-in booking the
-  customer is already in the salon, so it is created directly as `confirmed`. A
-  walk-in no-show therefore does **not** count toward the no-show tier — there
-  was no pre-booked slot to miss. See the [No-Show Policy](/content/docs/features/no-show-policy).
+  **Rescheduling moves the booking in place.** The booking keeps its number and
+  status; only its date and time change, and the move is logged. The
+  `rescheduled` status exists in the enum but no current flow sets it.
 </Info>
+
+### What the salon can do
+
+| Action | Who | Notes |
+| --- | --- | --- |
+| Approve, reject, assign | Receptionist and above at the branch | One person for the whole booking. Approving a pending booking needs an assignee. |
+| New walk-in | Receptionist and above | Created as `confirmed` for an existing customer account. |
+| Start Service / Start Session | Receptionist and above | Records the actual start. |
+| Complete & Checkout | Receptionist and above | See [Billing & invoicing](/content/docs/features/billing-invoicing). |
+| Mark No-Show | Receptionist and above | Confirmed bookings, after their scheduled end. Gems it was booked with come back. |
+| Move booking | Receptionist and above | A new date and start time at the same branch. Doesn't use up the customer's reschedules. |
+| Cancel booking | Receptionist and above | With a reason the customer sees. Never counted as the customer's late cancellation. |
+
+When a move, a reschedule, approved leave or a schedule change means the
+assigned person can no longer take a confirmed booking, the booking keeps its
+time, loses its assignee, and appears on the dashboard under bookings that need
+staff until someone else is assigned. See
+[Scheduling & leave](/content/docs/features/scheduling-leave).
 
 ## Rules
 
@@ -131,28 +160,41 @@ a new slot from `confirmed`).
 
 <AccordionGroup>
 <Accordion title="Who chooses the staff member?">
-The customer does not. A receptionist or manager assigns staff per service when
-approving the booking. Customers can leave a staff preference in the notes, but
-the assignment decision stays with the salon.
+The salon. Reception assigns one person to all of a booking's services: a
+Therapist, the Manager or the Receptionist for SPA; a Stylist, the Manager or
+the Receptionist for salon services. Owners are never assignees. The person must
+work at the branch that day, within their hours, not be on approved leave, and
+not have a clashing booking — SPA work can't overlap anything; salon work can
+overlap other salon work. Customers can leave a preference in the notes.
 </Accordion>
 <Accordion title="How many times can a booking be rescheduled?">
-Up to 2 reschedules per booking, each at least 1 hour before the appointment. A
-3rd attempt is blocked — the customer must cancel and re-book.
+The branch's booking rules decide: by default up to 2 reschedules, each at least
+1 hour before the appointment. After that the customer cancels and books again.
+See [Booking rules](/content/docs/features/booking-rules).
 </Accordion>
 <Accordion title="What are the cancellation rules?">
-Cancellation is free more than 4 hours before the appointment. Within 4 hours it
-is tagged in CRM (no fee, ever). Cancellation is not possible once a booking is
-`in_progress`. The cut-off is configurable — see
-[Booking rules](/content/docs/features/booking-rules).
+Customers can cancel pending and confirmed bookings, and there is never a fee. A
+cancellation within the branch's cut-off (4 hours by default) is a late
+cancellation: it goes through, and it is counted on the customer's record for
+reception to follow up. A booking already in progress can't be cancelled.
+</Accordion>
+<Accordion title="Can a branch stop offering a service?">
+Yes, in Payload CMS. New bookings can't select it there; existing bookings keep
+their services, and the dashboard lists upcoming ones with a service the branch
+no longer offers so reception can keep, move or cancel each.
 </Accordion>
 <Accordion title="Why don't past bookings change when prices change?">
 Pricing is snapshotted. Each `booking_service` row freezes the service name and
 price at the time of booking, so later catalogue changes never alter a past
 booking.
 </Accordion>
+<Accordion title="What happens if the customer taps Submit twice?">
+The dialog sends an idempotency key. A retried request with the same key
+returns the booking already created instead of making a second one.
+</Accordion>
 <Accordion title="When are gems awarded?">
-On completion. Service bookings earn 1 gem per ₹100 invoiced when the booking is
-completed. See [Loyalty — Gems](/content/docs/features/loyalty-gems).
+At checkout, on service invoices: 1 gem per ₹100 invoiced. See
+[Loyalty — Gems](/content/docs/features/loyalty-gems).
 </Accordion>
 </AccordionGroup>
 
@@ -176,16 +218,16 @@ branch.
 
 <Columns cols={2}>
   <Card title="Bookings API" href="/content/docs/api-reference/bookings">
-  Create, list, view, and cancel a booking (customer endpoints).
+  Create, list, view, reschedule and cancel a booking (customer endpoints).
 </Card>
   <Card title="Admin — Bookings API" href="/content/docs/api-reference/admin-bookings">
-  Approve, reject, assign, complete, and mark no-show.
-</Card>
-  <Card title="No-Show Policy" href="/content/docs/features/no-show-policy">
-  How no-shows are tracked and escalated.
+  Approve, reject, assign, start, complete, move, cancel and mark no-show.
 </Card>
   <Card title="Booking Rules" href="/content/docs/features/booking-rules">
-  Lead time, advance window, cancellation cut-off, and the per-customer cap.
+  Each branch's hours, lead time, booking window, cut-offs and caps.
+</Card>
+  <Card title="Branches & Roles" href="/content/docs/features/branches">
+  How branches, closures and branch roles shape what can be booked.
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
   The booking, booking_service, and booking_status_log tables.

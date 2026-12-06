@@ -1,46 +1,48 @@
 ---
 title: Loyalty — Gems
-description: How customers earn gems on what they spend and redeem them for specific catalogue services — the rules behind earning, expiry, and redemption.
+description: How customers earn gems on what they spend and redeem them for specific catalogue services at any branch — earning, batches, expiry, redemption and settlement.
 icon: gem
 ---
 
 Gems are Royal Glow's loyalty currency. Customers earn them automatically when
 they pay for services, and spend them on specific services from a redeemable
-catalogue. It is a simple "spend a little, get a little back" programme that
-rewards repeat visits.
+catalogue, at any branch. It is a simple "spend a little, get a little back"
+programme that rewards repeat visits.
 
 <Info>
   Gems are **not** a rupee discount. A customer redeems gems **against a specific
   service** (e.g. "70 gems for a Classic Manicure"), not as money off a bill.
 </Info>
 
-## What it is
-
-A way to turn regular spending into free services over time. Every paid service
-visit quietly adds gems to the customer's balance. Once they have enough, they
-can claim a service from the gems catalogue without paying for it.
-
 ## How it works
 
 <Steps>
 <Step title="Earn">
 When a service booking is completed and invoiced, the customer earns **1 gem for
-every ₹100 invoiced**, rounded down (floor). A ₹1,300 service invoice earns 13
-gems.
+every ₹100 invoiced**, rounded down. A ₹1,300 service invoice earns 13 gems.
+Each earning is a **batch** tied to the branch that issued the invoice, and it
+expires 365 days later.
 </Step>
 <Step title="See the balance">
-The customer's gems balance, lifetime totals, and transaction history appear on
-their `/gems` page, alongside the catalogue of services they can redeem.
+The `/gems` page shows the balance, lifetime totals, transaction history and the
+catalogue of services the customer can redeem.
 </Step>
-<Step title="Redeem">
-The customer chooses the branch to redeem at ("Redeem at", the default branch
-preselected) and picks a catalogue service their balance covers. Only the
-rewards that branch offers are listed; the gems are deducted and the service is
-booked there.
+<Step title="Redeem online">
+The customer chooses the branch to redeem at (the default branch preselected), a
+catalogue service that branch offers and their balance covers, and a date and
+time under the branch's booking rules. The gems are taken straight away, from
+the batches that expire first, and a ₹0 pending booking is created for reception
+to confirm.
+</Step>
+<Step title="Or redeem at the counter">
+At checkout, reception can cover **one** redeemable service in the booking with
+gems instead of an offer. That service is excluded from the money total, and the
+server works out the gems itself from the catalogue and the balance.
 </Step>
 <Step title="Expire">
-Gems expire 365 days after they are earned. A background job sweeps expired gems
-automatically.
+The nightly `gems-auto-expire` job expires each lapsed batch's **unspent** gems
+only, never gems already spent. A push reminder goes out seven days before gems
+expire (daily at 09:30 IST), counting only unspent gems.
 </Step>
 </Steps>
 
@@ -63,27 +65,40 @@ Earning always rounds down: a ₹1,099 invoice earns 10 gems, not 10.99.
 </Warning>
 
 <AccordionGroup>
-<Accordion title="What is the earn rate?">
-1 gem per ₹100 invoiced, floored. Earning always rounds down — a ₹1,099 invoice
-earns 10 gems, not 10.99.
-</Accordion>
 <Accordion title="Which invoices earn gems?">
-Service invoices only. Gems are earned on `service` invoices. **No gems** are
+Service invoices only, for both salon and non-member SPA visits. **No gems** are
 earned on membership purchases or membership sessions. See
 [SPA Memberships](/content/docs/features/memberships).
 </Accordion>
-<Accordion title="When do gems expire?">
-365 days after they are earned, handled by a scheduled background job.
+<Accordion title="What makes a service redeemable?">
+Payload CMS marks a service **Redeemable with Gems** with its gems cost and its
+order in the gems catalogue. Only active, redeemable services the chosen branch
+offers are listed.
 </Accordion>
-<Accordion title="Are gems a rupee discount?">
-No. Redemption claims a specific catalogue service (e.g. "70 gems for a Classic
-Manicure"), not a discount on the bill total.
+<Accordion title="What if the free service doesn't happen?">
+When a redemption is rejected, cancelled or marked as a no-show, its gems are
+returned to the batches they came from. Gems from a batch that expired in the
+meantime expire straight away. The nightly expiry job also returns any it
+finds.
+</Accordion>
+<Accordion title="What happens when gems are spent at another branch?">
+When the free service is completed, the branch that issued the gems owes the
+branch that delivered it the gems' value: ₹1.00 per gem by default, a Developer
+setting. See [Settlements](/content/docs/features/settlements). The earning
+branch keeps the value of gems that expire.
+</Accordion>
+<Accordion title="Can gems be double-spent?">
+No. Every write locks the customer's loyalty account before reading batches, and
+the database refuses any spend or expiry beyond what a batch earned (migration
+`0022`). A retried redemption with the same key returns the booking the first
+attempt created.
 </Accordion>
 </AccordionGroup>
 
 <Info>
-  Loyalty transactions are typed `earned`, `redeemed`, `expired`, or `adjusted`.
-  A brand-new customer's loyalty account is created on first read, so they see a
+  Loyalty transactions are typed `earned`, `redeemed`, `expired`, `adjusted` or
+  `returned`. `loyalty_allocation` records which batches each redemption spent. A
+  brand-new customer's loyalty account is created on first read, so they see a
   zero balance rather than an error.
 </Info>
 
@@ -91,7 +106,7 @@ Manicure"), not a discount on the bill total.
 
 <Columns cols={2}>
   <Card title="Loyalty & Offers API" href="/content/docs/api-reference/loyalty-offers">
-  The gems balance, transaction history, and redeemable catalogue endpoints.
+  The gems balance, history, catalogue and redemption endpoints.
 </Card>
   <Card title="Offers & Combos" href="/content/docs/features/offers">
   Why gems and offers cannot be combined on one booking.
@@ -100,6 +115,6 @@ Manicure"), not a discount on the bill total.
   Service invoices are what earn gems.
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
-  The loyalty_account and loyalty_transaction tables.
+  The loyalty_account, loyalty_transaction and loyalty_allocation tables.
 </Card>
 </Columns>

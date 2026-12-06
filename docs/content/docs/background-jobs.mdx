@@ -1,187 +1,242 @@
 ---
 title: Background Jobs
-description: The 19 scheduled and event-driven jobs that keep Royal Glow running — 14 QStash scheduled, 4 QStash triggered, 1 GitHub Actions cron.
+description: The scheduled and event-driven jobs that keep Royal Glow running — 28 signed QStash routes in the admin app plus one GitHub Actions workflow.
 icon: timer
 ---
 
 <Info>
-  **19 jobs total — 14 QStash scheduled + 4 QStash triggered + 1 GitHub Actions cron.**
-  All scheduled and event-driven jobs run on QStash (HTTP → Next.js API routes
-  hosted in `apps/admin`, served from `admin.theroyalglow.in/api/jobs/*`). The
-  single exception is the `pprd` branch reset (Job 5), a Neon control-plane op on
-  GitHub Actions cron. Every job pings a BetterStack heartbeat on success.
+  **28 job routes** in `apps/admin`, served from `admin.theroyalglow.in/api/jobs/*`:
+  **21** run on fixed QStash schedules, **2** more are opt-in schedules for the
+  invoice portal, and **5** are queued by application events.
+  `realtime-revocations` is both queued and swept daily. The `pprd` branch reset
+  runs as a **GitHub Actions** workflow. The schedules live in one array,
+  `JOB_SCHEDULES` in `apps/admin/src/lib/jobs/schedules.ts`.
 </Info>
 
-Royal Glow runs **19 background jobs**. **All scheduled and event-driven jobs run
-on QStash** (HTTP → Next.js API routes) — including the pure-SQL maintenance jobs,
-which execute their idempotent SQL via `@rgss/db` query functions. The single
-exception is the `pprd` branch reset (Job 5), which is a Neon control-plane op and
-runs on GitHub Actions cron.
-
 <Warning>
-  **pg_cron is not used.** The 6 DB-maintenance jobs were originally planned on
-  pg_cron, but the free-tier prod Neon compute scales to zero after ~5 min idle
-  and pg_cron only fires while the compute is awake — the late-night windows
-  (11:30 PM–2:30 AM IST) would silently never run. QStash POSTs an endpoint that
-  *wakes* the compute, so the jobs run reliably at ₹0. The job SQL was ported
-  verbatim into `packages/db/src/queries/jobs.ts`.
+  **pg_cron is not used.** The free-tier Neon compute scales to zero when idle,
+  and pg_cron only fires while the compute is awake, so late-night jobs would
+  silently never run. QStash POSTs an endpoint that *wakes* the compute. The job
+  SQL lives in typed query functions in `packages/db/src/queries/`.
 </Warning>
 
-## Where jobs run
+## How jobs run
 
 <Tabs>
 <Tab title="QStash">
 
-Upstash HTTP queue → Next.js API routes in `apps/admin`. Use for **ALL** scheduled
-and triggered jobs (DB maintenance + external services).
+QStash calls `POST /api/jobs/<name>` on the admin origin. Every route:
 
-Every QStash job calls a `POST /api/jobs/...` route and is auto-retried (3x,
-exponential backoff) on a non-2xx response. Every job pings a BetterStack
-heartbeat on success so silent failures get detected. The `/api/jobs/*` routes are
-served from `admin.theroyalglow.in/api/jobs/*`; QStash schedules are registered
-from the admin deploy.
+1. reads the raw body once and verifies the `Upstash-Signature` header
+   (`verifyQStashSignature`), answering 401 without doing any work on failure;
+2. does its work idempotently, because QStash delivers at least once and retries
+   a non-2xx answer with backoff;
+3. pings its Better Stack heartbeat on success, when the URL is configured.
+
+Jobs read the branch from the database row, never from their payload, and send
+alerts only to that branch's people.
 
 </Tab>
-<Tab title="GitHub Actions cron">
+<Tab title="Registering schedules">
 
-GitHub CI. Control-plane **only** — Neon `pprd` branch reset + PII strip (Job 5).
-A Neon Branch Reset API call cannot run inside a normal request, so it lives in CI.
+`.github/workflows/register-schedules.yml` (or `bun run register-schedules` from
+`apps/admin`) reads `JOB_SCHEDULES` and the admin origin:
+
+- `--dry` reads the remote schedules and prints the plan without writing;
+- a full registration creates missing schedules and updates mismatches by their
+  QStash ID, but **skips opt-in schedules**;
+- `--jobs a,b` registers only the named jobs, and is the only way to register an
+  opt-in schedule; a mismatch in a scoped run fails before writing;
+- paused or duplicate schedules need explicit resolution, and removed
+  definitions are never deleted automatically.
+
+The workflow defaults to a dry run. Cron expressions are UTC; IST = UTC + 5:30.
+
+</Tab>
+<Tab title="GitHub Actions">
+
+`replicate-prod-to-pprd.yml` runs daily at 01:00 UTC (06:30 IST): it resets the
+`pprd` Neon branch from `prod` and anonymises customer data. A Neon branch reset
+is a control-plane operation, so it doesn't run as an HTTP job. When its Neon
+secrets or variables are missing, the run skips and names them in its summary.
+That is the case today: on 30 November 2026 it skipped for want of
+`DATABASE_URL_PPRD`, `NEON_PROD_BRANCH_ID` and `NEON_PPRD_BRANCH_ID`, so `pprd`
+isn't being refreshed (see [Git Workflow](/content/docs/git-workflow#pprd-replication)).
+
+</Tab>
+</Tabs>
+
+## Job inventory
+
+<Tabs>
+<Tab title="Customer messages">
+
+<AccordionGroup>
+<Accordion title="appointment-reminders · every 15 min (*/15 * * * *)">
+Finds confirmed bookings entering the 24-hour or 1-hour window and sends push and
+email with the branch's details, for customers with reminders on. Each reminder
+is logged in `notification` before dispatch, so overlapping runs skip it.
+</Accordion>
+<Accordion title="membership-expiry · daily 09:00 IST (30 3 * * *)">
+Alerts members whose membership expires in exactly 30, 7 or 1 days, when their
+membership alerts are on.
+</Accordion>
+<Accordion title="membership-usage-nudges · daily 10:00 IST (30 4 * * *)">
+Nudges a random subset of active members with unused time, skipping anyone nudged
+recently.
+</Accordion>
+<Accordion title="gems-expiry-reminder · daily 09:30 IST (0 4 * * *)">
+Push-only reminder for gems batches expiring in exactly 7 days, counting only
+unspent gems and combining a customer's batches.
+</Accordion>
+<Accordion title="birthday-emails · daily 08:00 IST (30 2 * * *)">
+Birthday offer by email and in-app notification for customers with marketing
+consent; one per customer per year.
+</Accordion>
+</AccordionGroup>
+
+</Tab>
+<Tab title="Team alerts & reports">
+
+<AccordionGroup>
+<Accordion title="lead-followups · daily 11:00 IST (30 5 * * *)">
+`follow_up` leads not contacted for 48 hours or more: one push per person, to the
+lead's assignee while they still work at its branch, otherwise to the branch's
+front desk. Leads without a branch are skipped and counted.
+</Accordion>
+<Accordion title="missing-manager-reminder · daily 10:00 IST (30 4 * * *)">
+Emails each Owner, once per IST day, the operational branches they own that have
+no Manager.
+</Accordion>
+<Accordion title="staff-overrun-check · every 15 min, 07:30–22:15 IST (*/15 2-16 * * *)">
+Flags confirmed bookings due within 15 minutes whose person is still with another
+customer and expected more than 10 minutes late, and tells the branch front desk
+who is free for the slot. Alert only.
+</Accordion>
+<Accordion title="daily-sales-report · daily 22:30 IST (0 17 * * *)">
+One report per branch, broken down by issuer GSTIN, emailed to that branch's Owner
+and Manager; the Developer gets an all-branch summary by email and Slack.
+</Accordion>
+<Accordion title="weekly-report · Monday 08:00 IST (30 2 * * 1)">
+The same over the last 7 IST days, with week-over-week comparisons.
+</Accordion>
+</AccordionGroup>
+
+</Tab>
+<Tab title="Data maintenance">
+
+<AccordionGroup>
+<Accordion title="pending-booking-closeout · daily 22:00 IST (30 16 * * *)">
+Closes every booking still `pending` after its appointment ended as `no_show`,
+before the sales report and summary run. Doesn't count against the customer.
+</Accordion>
+<Accordion title="nightly-sales-summary · daily 23:30 IST (0 18 * * *)">
+Upserts one `daily_sales_summary` row per branch for the IST day.
+</Accordion>
+<Accordion title="membership-auto-expire · daily 00:00 IST (30 18 * * *)">
+Cancels the unstarted sessions of lapsed memberships (releasing their minutes),
+then marks the memberships `expired`.
+</Accordion>
+<Accordion title="offer-auto-expire · daily 00:05 IST (35 18 * * *)">
+Deactivates legacy admin-made offers whose end date has passed; CMS offers end by
+their own dates.
+</Accordion>
+<Accordion title="gems-auto-expire · daily 00:10 IST (40 18 * * *)">
+Returns the gems of redemptions that didn't happen, then expires only each
+lapsed batch's unspent gems.
+</Accordion>
+<Accordion title="service-drift-reconcile · daily 00:15 IST (45 18 * * *)">
+Compares Payload's services, categories and offer rules with the application
+tables. Read-only; the heartbeat is pinged only on a clean run, so drift alerts.
+</Accordion>
+<Accordion title="customer-stats-reconcile · daily 00:20 IST (50 18 * * *)">
+Recomputes visits, lifetime value and first/last visit for every customer,
+writing only changed rows.
+</Accordion>
+<Accordion title="realtime-revocations · daily 00:25 IST (55 18 * * *), also queued">
+Confirms pending Ably token revocations after a role change, retries failures, and
+closes old rows as expired. Role changes queue it straight away.
+</Accordion>
+<Accordion title="settlement-close · daily 00:30 IST (0 19 * * *)">
+Closes every ended IST month into settlement statements per pair of branches and
+net positions per branch. A month is never closed twice.
+</Accordion>
+<Accordion title="monthly-gst-summary · 01:00 IST on the 2nd (30 19 1 * *)">
+Rebuilds the previous IST month's `monthly_gst_summary` per branch, issuer GSTIN
+and SAC code from the tax each invoice stored.
+</Accordion>
+<Accordion title="session-cleanup · Sunday 02:30 IST (0 21 * * 0)">
+Deletes expired Better Auth `session` rows.
+</Accordion>
+</AccordionGroup>
+
+</Tab>
+<Tab title="Invoice portal (opt-in)">
+
+Both run every 15 minutes (`*/15 * * * *`) once registered with `--jobs`, and do
+nothing until their configuration is set.
+
+<AccordionGroup>
+<Accordion title="invoice-outbox">
+Leases pending `invoice_issue_outbox` rows and publishes each issued invoice's
+signed snapshot to the Worker (`INVOICE_EVENTS_*`). The request body is kept
+byte-stable so a retry is an exact replay. The publisher omits email delivery
+while the portal is in shadow mode.
+</Accordion>
+<Accordion title="invoice-staff-roster">
+Publishes a signed snapshot of verified branch Owner and Manager assignments to
+the Worker's `/internal/v1/staff-roster` (`INVOICE_ROSTER_*`), adding 96 requests
+a day.
+</Accordion>
+</AccordionGroup>
+
+</Tab>
+<Tab title="Event-triggered">
+
+Queued by an API route with a delay, not on a schedule.
+
+<AccordionGroup>
+<Accordion title="stale-booking-alert · +2 h after a booking is created">
+Pushes the branch front desk if the booking is still pending; each person is told
+once.
+</Accordion>
+<Accordion title="noshow-check · +15 min after the scheduled end">
+Queued at booking creation and on every reschedule. Alerts the branch front desk
+if the booking is still confirmed past its current end. Never marks a no-show.
+</Accordion>
+<Accordion title="post-service-followup · +24 h after completion">
+Review-request email with the branch's Google Maps link, for customers with
+marketing consent.
+</Accordion>
+<Accordion title="membership-expired-notice · +1 h after expiry">
+Final "membership expired" email, queued when the membership is sold.
+</Accordion>
+<Accordion title="invoice-pdf · straight after a service invoice is issued">
+Renders the PDF through the signed renderer, stores it privately, and emails the
+customer unless the invoice portal owns that delivery.
+</Accordion>
+</AccordionGroup>
 
 </Tab>
 </Tabs>
 
 <Info>
-  All schedules are in UTC; the salon operates IST (UTC+5:30).
+  **Not jobs:** the invoice itself, gems, payments and KPIs are written
+  synchronously in the checkout transaction. Only the PDF and email are deferred
+  to `invoice-pdf`. Production heartbeat URLs are SST secrets in the admin stage;
+  see [Environment variables](/content/docs/environment-variables).
 </Info>
-
-## Not jobs (synchronous / external)
-
-Three time-critical actions deliberately run **in-request**, not as jobs:
-
-- **Invoice email + PDF** — fired immediately when the receptionist marks payment received.
-- **Gems-earned push** — fired in the same request as invoice completion.
-- **Re-engagement email** — handled inside Brevo automations (marketing), not counted here.
-
-## Job inventory
-
-<Tabs>
-<Tab title="Scheduled — DB maintenance (7)">
-
-These run in the early IST hours when traffic is zero. **Jobs 1–4, 6 and 7 run on
-QStash** (each POSTs its `/api/jobs/...` route, which runs the idempotent SQL via
-a `@rgss/db` query function) — *not* pg_cron. Job 5 runs via GitHub Actions cron
-(Neon branch reset) plus SQL anonymisation.
-
-<AccordionGroup>
-<Accordion title="Job 1 — Nightly sales summary · 0 18 * * * UTC · 11:30 PM IST">
-Aggregate the day's invoices into `daily_sales_summary`. Runs on QStash.
-</Accordion>
-<Accordion title="Job 2 — Membership auto-expire · 30 18 * * * UTC · 12:00 AM IST">
-Flip `spa_membership` from `active` to `expired` past `expires_at`. Runs on QStash.
-</Accordion>
-<Accordion title="Job 3 — Offer auto-expire · 35 18 * * * UTC · 12:05 AM IST">
-Deactivate offers whose `end_date` has passed. Runs on QStash.
-</Accordion>
-<Accordion title="Job 7 — Gems auto-expire · 40 18 * * * UTC · 12:10 AM IST">
-Deduct gems 365 days after they were earned. Runs on QStash.
-</Accordion>
-<Accordion title="Job 6 — Monthly GST summary · 30 19 1 * * UTC · 1:00 AM IST (1st)">
-Aggregate the prior month into `monthly_gst_summary` (SAC 999721). Runs on QStash.
-</Accordion>
-<Accordion title="Job 5 — pprd DB sync · 30 19 * * * UTC · 1:00 AM IST">
-GitHub Actions resets `pprd` from `prod`, then strips PII. Control-plane op.
-</Accordion>
-<Accordion title="Job 4 — Session cleanup · 0 21 * * 0 UTC · 2:30 AM IST Sunday">
-Delete expired Better Auth `session` rows. Runs on QStash.
-</Accordion>
-</AccordionGroup>
-
-</Tab>
-<Tab title="Scheduled — application (8)">
-
-HTTP-triggered application jobs on a fixed cadence (the 6 DB-maintenance jobs are
-also QStash-scheduled, for 14 QStash-scheduled jobs in total).
-
-<AccordionGroup>
-<Accordion title="Job 8 — Appointment reminders · every 15 min (8 AM–10 PM IST)">
-Endpoint `/api/jobs/appointment-reminders`. External calls: web-push + Resend.
-</Accordion>
-<Accordion title="Job 9 — Membership expiry alerts · daily 12:30 AM IST">
-Endpoint `/api/jobs/membership-expiry`. External calls: web-push + Resend.
-</Accordion>
-<Accordion title="Job 10 — Birthday emails · daily 9:30 AM IST">
-Endpoint `/api/jobs/birthday-emails`. External calls: Brevo + web-push.
-</Accordion>
-<Accordion title="Job 11 — Membership usage nudges · daily randomized batch">
-Endpoint `/api/jobs/membership-usage-nudges`. External calls: web-push + Resend.
-</Accordion>
-<Accordion title="Job 12 — Lead follow-up reminders · daily 10:30 AM IST">
-Endpoint `/api/jobs/lead-followups`. External calls: web-push.
-</Accordion>
-<Accordion title="Job 13 — Daily sales report · daily 10:30 PM IST">
-Endpoint `/api/jobs/daily-sales-report`. External calls: Slack + Resend.
-</Accordion>
-<Accordion title="Job 14 — Weekly summary report · Mon 9:00 AM IST">
-Endpoint `/api/jobs/weekly-report`. External calls: Slack + Resend.
-</Accordion>
-<Accordion title="Job 15 — Gems expiry reminder · daily 10:30 AM IST">
-Endpoint `/api/jobs/gems-expiry-reminder`. External calls: web-push only.
-</Accordion>
-<Accordion title="Job 21 — Pending-booking closeout · daily 10:00 PM IST">
-Endpoint `/api/jobs/pending-booking-closeout`. Closes every booking still `pending`
-after its appointment has ended as `no_show`, before the 10:30 PM sales report. Does
-not change the customer's no-show count.
-</Accordion>
-<Accordion title="Job 22 — Customer KPI reconcile · daily 12:20 AM IST">
-Endpoint `/api/jobs/customer-stats-reconcile`. Recomputes CRM visits, LTV, and
-first/last visit from completed bookings and paid invoices (backfill + safety net;
-completion and membership writes already refresh them in-transaction).
-</Accordion>
-</AccordionGroup>
-
-Reminders fire only when the customer has the relevant preference enabled
-(`appointment_reminders_enabled`, `membership_alerts_enabled`) or
-`marketing_consent` for birthday/marketing sends. Each job writes a
-`notification` row for idempotency so the same alert is never sent twice.
-
-</Tab>
-<Tab title="Triggered (4)">
-
-Event-driven — enqueued with a delay by an API route when a business event
-occurs, not on a fixed schedule.
-
-<AccordionGroup>
-<Accordion title="Job 16 — Post-service follow-up · trigger booking.status → completed · +24h">
-Endpoint `/api/jobs/post-service-followup`. External calls: Brevo.
-</Accordion>
-<Accordion title="Job 17 — Stale pending booking alert · trigger booking created pending · +2h">
-Endpoint `/api/jobs/stale-booking-alert`. External calls: web-push. Alert only: a
-booking nobody actions is closed by the nightly pending-booking closeout (pending →
-`no_show` once its appointment has ended).
-</Accordion>
-<Accordion title="Job 18 — No-show check · trigger booking end_time reached · +15min">
-Endpoint `/api/jobs/noshow-check`. External calls: web-push. Never auto-marks a
-no-show — a receptionist may have extended the session without updating the system,
-so it always alerts a human to confirm.
-</Accordion>
-<Accordion title="Job 19 — Membership expired notice · trigger spa_membership.expires_at passes · +1h">
-Endpoint `/api/jobs/membership-expired-notice`. External calls: Resend.
-</Accordion>
-</AccordionGroup>
-
-</Tab>
-</Tabs>
 
 ## Related pages
 
 <Columns cols={2}>
   <Card title="Jobs API" href="/content/docs/api-reference/jobs">
-  The QStash-triggered /api/jobs/* route contracts
+  Route contracts, payloads, heartbeats and response shapes
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
   The tables these jobs scan and update
 </Card>
-  <Card title="Deployment" href="/content/docs/deployment">
-  How jobs are monitored via BetterStack heartbeats
+  <Card title="Operations" href="/content/docs/operations">
+  Registering schedules and checking deliveries
 </Card>
 </Columns>

@@ -1,134 +1,184 @@
 ---
 title: Deployment
-description: Branch strategy, hosting, CI/CD workflows, feature-flag releases, rollback tiers, and backups for Royal Glow.
+description: Where each app runs, how a commit moves from dev to production, what Deploy AWS does, and how to roll back.
 icon: cloud-upload
 ---
 
-Royal Glow ships through a four-stage Git pipeline with progressively stricter
-gates, deploys `apps/web` and `apps/admin` to AWS Lambda + CloudFront through
-SST, and decouples **deploy** from **release** using PostHog feature flags.
-
 <Info>
-  **Deploy ≠ release.** Code reaches production on Lambda + CloudFront after a
-  successful `prod` deployment; a feature only becomes visible when its PostHog
-  flag is turned on. A bug may be contained by flipping a flag off without a
-  deployment rollback.
+  **In one line:** web and admin deploy to AWS through SST, the CMS deploys on
+  Render from `prod`, and the invoice portal is deployed to Cloudflare by hand.
+  Promoting a commit, deploying it, migrating the databases and registering job
+  schedules are four separate steps; doing one doesn't do the others.
 </Info>
 
-## Branch strategy
+## Where each app runs
 
-Four persistent branches, each mapped to an environment and a Neon DB branch.
-Work flows in one direction: `dev → test → pprd → prod`. There are **no direct
-pushes to `prod`**.
+| App | Runs on | Deployed by |
+| --- | --- | --- |
+| `apps/web` (`theroyalglow.in`, `www` redirects to it) | AWS Lambda + CloudFront, `ap-southeast-1` | **Deploy AWS** (`deploy-aws.yml`) |
+| `apps/admin` (`admin.theroyalglow.in`) | AWS Lambda + CloudFront, `ap-southeast-1` | The same Deploy AWS run |
+| `apps/cms` (`cms.theroyalglow.in`) | Render service `rgss-cms`, Singapore | Render, from the `prod` branch (`infra/render/render.yaml`) |
+| Invoice portal (`invoice.theroyalglow.in`) | Cloudflare Worker with D1, R2, Durable Objects and Cloudflare Access | By hand with Wrangler; see `apps/invoice/README.md` |
+| Invoice Node renderer | A container (`apps/invoice/Dockerfile`), with a Cloud Run path (`rgss-invoicing`) | Not deployed in production today |
+| Documentation (`docs.theroyalglow.in`) | Mintlify | Mintlify builds the `prod` branch |
+| Databases | Neon: branches `dev`, `test`, `pprd`, `prod` | `migrate.yml` and `cms-migrate.yml` |
+| Scheduled jobs | QStash, calling admin's `/api/jobs/*` | `register-schedules.yml` |
 
-| Branch | Environment | Neon branch | Protection / gates |
-| --- | --- | --- | --- |
-| `dev` | Development | `dev` | Lint + type check + unit tests |
-| `test` | QA / CI | `test` | + integration + Playwright E2E + Lighthouse CI |
-| `pprd` | Pre-production | `pprd` | + k6 load test + smoke suite + dependency audit |
-| `prod` | Production | `prod` | + manual approval → deploy + health check |
+Cloudflare is the authoritative DNS and hosts R2 storage and the invoice portal.
+Web and admin compute doesn't run on Cloudflare.
 
-The `pprd` branch is **reset from `prod` every 24h** via the Neon Branch Reset
-API (a near-instant copy-on-write operation), then a PII-anonymisation script
-scrubs names, phones, and emails so UAT has realistic data without real customer
-PII. QStash scheduled jobs target `prod` only.
+### What SST creates
 
-## Hosting topology
+`sst.config.ts` declares both Next.js apps with `sst.aws.Nextjs`, which uses
+OpenNext. For each app SST creates:
 
-- **Web + admin:** `apps/web` and `apps/admin` run on AWS Lambda (ARM64) behind separate CloudFront distributions in `ap-southeast-1`. SST declares both with `sst.aws.Nextjs`; AWS packaging uses OpenNext.
-- **DNS:** Cloudflare remains authoritative DNS only. SST uses the Cloudflare provider for ACM validation and the web/admin aliases; application compute is on AWS.
-- **CMS:** Render (Singapore) continues to host Payload CMS (`rgss-cms`, `cms.theroyalglow.in`).
-- **PDF render:** Cloud Run continues to host the invoice PDF service (`@rgss/invoicing`).
-- **Database:** one Neon PostgreSQL 16 project with four branches.
-- **Media:** Cloudflare R2 remains the S3-compatible object store. **Rate limiting + queue:** Upstash Redis + QStash. **Realtime:** Ably.
+- an S3 bucket for static assets and a CloudFront distribution;
+- an ARM64 server Lambda with 1024 MB of memory and a 20-second (web) or
+  30-second (admin) timeout;
+- a CloudFront routing function, a DynamoDB tag cache and an SQS queue for ISR
+  revalidation.
 
-## GitHub Actions workflows
+The production stage keeps its resources if the stack is removed. DNS stays in
+the Cloudflare zone: SST manages only the ACM validation records, CAA records and
+the DNS-only aliases for the two hostnames, using a token limited to Zone:Read
+and DNS:Edit. Stages named `rehearsal-*` deploy to their own hostnames and
+certificates and skip Cloudflare.
 
-These workflows enforce the gates above and handle production deploys.
-
-| Workflow | File | Triggers on | Does |
-| --- | --- | --- | --- |
-| CI | `ci.yml` | PRs to all branches + push to `dev` | Lint + typecheck, unit tests, build, Trivy + Socket.dev audit |
-| Integration & E2E | `integration.yml` | PRs to `test`/`pprd`/`prod` | Integration tests, Playwright E2E, Lighthouse CI |
-| Load & Security | `load-test.yml` | PRs to `pprd`/`prod` | k6 load test, Trivy fs scan, OWASP ZAP baseline |
-| Deploy AWS | `deploy-aws.yml` | Push to `prod` (web/admin/packages paths) + manual dispatch | GitHub OIDC → `bunx sst deploy --stage production` for web/admin. If `AWS_DOMAINS_LIVE=true`, retry both `/api/health` endpoints up to 6 times with 15-second waits. Manual dispatch accepts a known-good `git_ref` for operator-driven recovery after stack inspection. |
-| Migrations | `migrate.yml` | Manual dispatch (per branch) | Applies committed Drizzle migrations over the unpooled connection |
-
-`apps/web` and `apps/admin` are live on AWS through `deploy-aws.yml`. Payload CMS remains on Render and the invoicing service remains on Cloud Run. Cloudflare hosts authoritative DNS and R2 storage only; earlier Worker deployment workflows and adapters are retired.
-
-Lighthouse gates require performance ≥ 95 and accessibility, best-practices, and
-SEO = 100.
-
-## Feature-flag release strategy
-
-Every feature ships to prod behind a PostHog flag and is exposed gradually.
+## From a pull request to production
 
 <Steps>
-<Step title="Deploy with the flag OFF">
-A successful `prod` deployment places code on Lambda + CloudFront, invisible to everyone.
+<Step title="Merge into dev">
+  Open a pull request into `dev`, usually squash-merged. CI, CodeQL,
+  Integration & E2E and Load & Security run on it; see
+  [Testing](/content/docs/testing#what-enforces-the-checks) for what blocks.
 </Step>
-<Step title="Flag ON for role = developer">
-Self-test directly in production.
+<Step title="Promote the commit">
+  Run **Promote validated commit** (`promote.yml`) from the `dev` branch and
+  choose a target: `test`, `pprd` or `prod`. The workflow reruns CI and CodeQL,
+  then Integration & E2E, and fast-forwards `test`. For `pprd` or `prod` it then
+  runs Load & Security and fast-forwards `pprd`. For `prod` it fast-forwards
+  `prod` last. Every branch receives the same commit; there are no promotion
+  pull requests or merge commits.
 </Step>
-<Step title="Flag ON for role = owner | manager">
-Stakeholder preview.
+<Step title="Approve production">
+  A `prod` promotion needs `approve_production` ticked, and only `katbose` may
+  start it. No GitHub environment reviewer is configured.
 </Step>
-<Step title="Flag ON for 10% of customers">
-Watch Sentry for new errors.
+<Step title="Deploy">
+  After moving `prod`, the workflow dispatches Deploy AWS for the promoted
+  commit and dispatches Release Please. Tick `defer_production_deploy` to move
+  the branches without either, for example when migrations must run first.
 </Step>
-<Step title="Flag ON for 100%">
-Full release to all customers.
+<Step title="Migrate the databases">
+  Dispatch `migrate.yml` for each environment in order (`dev`, `test`, `pprd`,
+  `prod`), and `cms-migrate.yml` when Payload's schema changed. Take a
+  `pre-migration-backup.yml` snapshot first for risky DDL.
 </Step>
-<Step title="Remove flag + dead code">
-After 2 weeks stable, clean up the flag and dead code.
+<Step title="Register schedules">
+  When job routes or schedules changed, run `register-schedules.yml` from `prod`.
+  See [Operations](/content/docs/operations#qstash-schedules).
+</Step>
+<Step title="Verify">
+  Check both `/api/health` endpoints and the affected journeys. A green
+  promotion run proves the commit passed its checks, not that it is deployed.
 </Step>
 </Steps>
 
-## Rollback tiers
+<Warning>
+  A push to `prod` made by the promotion workflow doesn't start the push trigger
+  of Deploy AWS, because it uses `GITHUB_TOKEN`; only the explicit dispatch
+  deploys. The 29 November 2026 promotion to `prod` was run with
+  `defer_production_deploy`, and no deploy has followed it, so on 1 December
+  production AWS still served the 27 November build (`3a829dd`). To see what is
+  deployed, compare the `headSha` of the latest Deploy AWS run with `prod`.
+</Warning>
 
-When something goes wrong, escalate from the cheapest, fastest lever upward.
+To undo a promotion, land a revert on `dev` and promote it. Never force-push an
+environment branch.
+
+## The Deploy AWS workflow
+
+| Aspect | Behaviour |
+| --- | --- |
+| Triggers | Push to `prod` touching `apps/web`, `apps/admin`, `packages`, `sst.config.ts`, `bun.lock` or the workflow; manual dispatch with an optional `git_ref` |
+| Kill switch | Runs only when the repository variable `AWS_DEPLOY_ENABLED` is `true` |
+| Environment | GitHub environment `production-aws`; concurrency group `deploy-aws-production`, never cancelled |
+| Credentials | GitHub OIDC assumes `AWS_DEPLOY_ROLE_ARN`; no AWS keys are stored |
+| Guards | Fails when `NEXT_PUBLIC_ABLY_KEY` is anything but empty or `enabled`. `sst.config.ts` refuses mismatched invoice portal settings |
+| Build values | `NEXT_PUBLIC_*` and the other non-secret settings come from GitHub variables; server secrets from SST Secrets. See [Environment Variables](/content/docs/environment-variables#production-wiring-for-web-and-admin) |
+| Deploy | `bunx sst deploy --stage production` |
+| Health gate | When `AWS_DOMAINS_LIVE` is `true`, both `/api/health` endpoints must answer 200 within six tries, 15 seconds apart |
+| On failure | Posts to the Better Stack incident webhook when one is configured |
+
+Database migrations never run in this workflow.
+
+## Health endpoints
+
+| Endpoint | Checks | Answers |
+| --- | --- | --- |
+| `https://theroyalglow.in/api/health` | Database, Upstash Redis and R2, in parallel | `healthy`, or `degraded` when Redis or R2 fails, with 200; `unhealthy` with 503 when the database fails. Always `Cache-Control: no-store` |
+| `https://admin.theroyalglow.in/api/health` | Database | `healthy` with 200, or `unhealthy` with 503 |
+
+The web response also carries `version` from `COMMIT_SHA` and the uptime. The
+deploy doesn't set `COMMIT_SHA`, so production reports `"version": "unknown"`.
+The responses contain no credentials or customer data.
+
+## Rolling back
+
+There is no one-command rollback. An SST update isn't atomic: a failed run can
+leave CloudFront, Lambda, S3 or DNS partly updated.
 
 <AccordionGroup>
-<Accordion title="Flag — UI bug after deploy · < 10 sec">
-Turn the PostHog flag OFF. No deploy, no rollback — the feature simply disappears.
+<Accordion title="Web and admin">
+  Inspect the Deploy AWS log and the stack state, then run **Deploy AWS** by
+  hand with `git_ref` set to the last known-good tag or SHA. It takes a few
+  minutes. Check both health endpoints afterwards.
 </Accordion>
-<Accordion title="Tier 1 — Successful but bad app release · 3–5 min">
-Run the **Deploy AWS** workflow with `git_ref` set to the last known-good tag or SHA. SST redeploys both `sst.aws.Nextjs` applications to Lambda + CloudFront. If an SST/Pulumi update fails, inspect the deployment logs and stack state, verify both health endpoints, and redeploy the known-good ref when resources are unhealthy or partially updated.
+<Accordion title="Older code against a newer schema">
+  A rollback redeploys code; it doesn't undo migrations. Code older than the
+  latest migration can fail against triggers added since. A build from before
+  24 November 2026, for example, can't issue invoices (0018), write gems (0023),
+  record membership sessions (0026) or move bookings onto a person's leave day
+  (0032). Check that the older code works with the current schema before
+  choosing it, and otherwise repair forward.
 </Accordion>
-<Accordion title="Tier 2 — Bad migration, data corrupted · < 5 min">
-Neon PITR to a pre-migration point-in-time branch.
+<Accordion title="CMS">
+  Roll back the deploy in the Render dashboard. Payload migrations that already
+  ran are not reversed. Turning `SERVICE_SYNC_ENABLED` off is not a rollback:
+  the two catalogues drift until they are reconciled.
 </Accordion>
-<Accordion title="Tier 3 — Neon outage · < 30 min">
-Emergency DB restored from the weekly R2 backup.
+<Accordion title="Database">
+  Fix schema mistakes with a new forward migration. For data damage, restore a
+  Neon point-in-time branch or a verified backup; see
+  [Operations](/content/docs/operations#backups-and-restores).
 </Accordion>
 </AccordionGroup>
 
-## Health check
+<Note>
+  A PostHog flag helper exists (`apps/web/src/lib/flags.ts`, with flags such as
+  `booking-enabled` and `offers-enabled`), but no code calls it. No feature can
+  be switched off with a flag today, so flags are not a rollback option.
+</Note>
 
-`GET /api/health` probes the database, Redis, and R2 in parallel and returns a
-`HealthStatus` contract: `healthy` / `degraded` / `unhealthy`. It responds `200`
-for healthy or degraded and `503` for unhealthy, always with
-`Cache-Control: no-store`. BetterStack polls it every ~3 minutes and opens an
-incident on `status.theroyalglow.in` if it fails.
+## Releases
 
-## Backups
-
-| Type | Frequency | Retention | Storage | RPO |
-| --- | --- | --- | --- | --- |
-| Neon PITR (automatic) | Continuous WAL | 7 days | Neon infrastructure | ~0 sec |
-| Weekly `pg_dump` | Sun 7:30 AM IST | 8 weeks | Cloudflare R2 | ≤ 7 days |
-| Monthly restore test | 1st of month | — | Temporary Neon branch | Validates integrity |
+Release Please opens version and changelog pull requests against `dev`. After a
+`prod` promotion it publishes the GitHub release for the promoted commit. See
+[Release Please](/releases/release-please) and [Versioning](/releases/versioning).
 
 ## Related pages
 
 <Columns cols={2}>
-  <Card title="Architecture" href="/content/docs/architecture">
-  Hosting topology and observability layers
+  <Card title="Operations" href="/content/docs/operations">
+  Runbook: migrations, schedules, backups and incidents
 </Card>
-  <Card title="Background Jobs" href="/content/docs/background-jobs">
-  Scheduled work and heartbeat monitoring
+  <Card title="Testing" href="/content/docs/testing">
+  The checks each promotion reruns
 </Card>
-  <Card title="Data Model" href="/content/docs/data-model">
-  What the migrations and backups protect
+  <Card title="Environment Variables" href="/content/docs/environment-variables">
+  What production supplies, and from where
+</Card>
+  <Card title="Git Workflow" href="/content/docs/git-workflow">
+  Branches, commits and hooks
 </Card>
 </Columns>

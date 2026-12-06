@@ -1,42 +1,59 @@
 ---
 title: Engineering Workflow
-description: How changes move safely from development to production.
+description: How a change moves from a branch to production, and which system owns each part.
 icon: workflow
 ---
 
-Royal Glow uses one platform release train across the complete monorepo. Work starts
-on a short-lived branch from `dev` and moves through `dev -> test -> pprd -> prod`
-using pull requests.
+Royal Glow ships the whole monorepo as one platform with one version. A change
+starts on a short-lived branch from `dev`, merges into `dev` through a reviewed
+pull request, and reaches `test`, `pprd` and `prod` as the same commit through
+the **Promote validated commit** workflow.
 
 ## Change lifecycle
 
-1. Branch from the latest `dev` and use Conventional Commits.
-2. Open a pull request into `dev` and resolve review and automated checks.
-3. Merge once the pull request is approved and the required checks report success.
-4. Promote `dev -> test`, `test -> pprd`, and `pprd -> prod` with dedicated PRs.
-5. Release Please records changes already on `prod` in one platform release.
-6. Merge a reviewed `prod -> dev` release-sync PR before the next promotion cycle.
+1. Branch from the latest `dev` (`feat/`, `fix/`, `chore/` or `docs/`) and write
+   Conventional Commits.
+2. Open a pull request into `dev`. CI, CodeQL, Integration & E2E, Load & Security,
+   Socket and Codecov report on it.
+3. After one approving review, squash-merge. A pull request whose commits must be
+   kept is merged once with a structural `chore(merge): merge PR #<number>`
+   subject.
+4. Run **Promote validated commit** from `dev` with target `test`, `pprd` or
+   `prod`. It reruns the checks on that commit and fast-forwards each branch in
+   turn; `prod` needs the maintainer's explicit approval at dispatch.
+5. The `prod` step dispatches **Deploy AWS** and **Release Please** for the
+   promoted commit, unless the deploy is deferred.
+6. Migrations, QStash schedules, the CMS and the invoice portal are deployed by
+   their own workflows or by hand; see [Deployment](/content/docs/deployment).
 
-Feature and Release Please PRs use squash merges. Promotions and release sync
-use merge commits to retain shared ancestry and the original feature history.
+There are no promotion pull requests, no merge commits between environment
+branches and no `prod → dev` sync: Release Please opens its version pull request
+against `dev`, and the release commit travels with everything else.
 
-GitHub Rulesets are the only merge gate and supply the non-bypassable baseline.
-There is no third-party merge orchestrator: merges are performed directly once a
-pull request is approved and its required checks succeed. Queue ordering,
-priorities, and merge freezes are not configured; if serialized merges become
-necessary, enable GitHub's native merge queue rather than reintroducing an
-external service.
+<Warning>
+  The required reviews and checks in `.github/rulesets/` are not imported yet.
+  On 1 December 2026 the only active ruleset blocks deletion and force pushes on
+  the four branches. Until the others are imported, review and green checks on
+  `dev` are a convention, and the promotion workflow is the only automated gate.
+  See [GitHub Rulesets](../github/rulesets).
+</Warning>
+
+No merge queue or merge bot is configured; Mergify was removed in September 2026.
+If serialised merges become necessary, use GitHub's native merge queue.
 
 ## Ownership map
 
-| Concern                            | System of record  |
-| ---------------------------------- | ----------------- |
-| Build, tests, scans                | GitHub Actions    |
-| Required checks and reviews        | GitHub Rulesets   |
-| Version, changelog, tags, releases | Release Please    |
-| Supply-chain findings              | Socket GitHub App |
-| Code scanning                      | GitHub CodeQL     |
-| Coverage status                    | Codecov           |
+| Concern | System of record |
+| --- | --- |
+| Builds, tests and scans | GitHub Actions |
+| Promotion between environments | `promote.yml` |
+| Required checks and reviews | GitHub Rulesets (committed, not yet imported) |
+| Version, changelog, tags and releases | Release Please |
+| Supply-chain findings | Socket GitHub App |
+| Code scanning | GitHub CodeQL |
+| Coverage status | Codecov |
+| Dependency updates | Renovate |
 
-See [CI/CD](./ci-cd), [GitHub Rulesets](../github/rulesets), and
+See [CI/CD](./ci-cd), [GitHub Rulesets](../github/rulesets),
+[Security and coverage](../github/security) and
 [Release Process](../releases/release-please).

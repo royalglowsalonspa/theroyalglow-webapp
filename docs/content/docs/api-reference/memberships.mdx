@@ -117,11 +117,13 @@ Unexpected/transient failure. `retryable: true`.
 
 ## GET `admin.theroyalglow.in/api/membership-tiers`
 
-Lists active membership tiers, ordered by `displayOrder` — used to populate the
-create-membership form / tier picker. Hours and validity prefill the create
-form but remain overridable.
+Lists every membership tier, active and inactive, ordered by `displayOrder` then
+name. A tier is a starting template for a sale: its usual hours, price and
+validity prefill the form, and the counter can change them. A usual value of `0`
+means "agree it at the counter". `canEditTax` says whether the caller may change
+a tier's SAC code (only the Developer).
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch
 
 ```http
 GET /api/membership-tiers
@@ -132,64 +134,61 @@ GET /api/membership-tiers
 ```json
 {
   "success": true,
-  "data": [
-    {
-      "id": "tier_silver",
-      "name": "Silver",
-      "slug": "silver",
-      "description": "8 hours of SPA services, valid 90 days.",
-      "defaultHoursMinutes": 480,
-      "defaultPricePaise": 1000000,
-      "defaultValidityDays": 90,
-      "isActive": true,
-      "displayOrder": 0,
-      "createdAt": "2026-05-01T00:00:00.000Z",
-      "updatedAt": "2026-05-01T00:00:00.000Z"
-    },
-    {
-      "id": "tier_gold",
-      "name": "Gold",
-      "slug": "gold",
-      "description": "15 hours of SPA services, valid 90 days.",
-      "defaultHoursMinutes": 900,
-      "defaultPricePaise": 1500000,
-      "defaultValidityDays": 90,
-      "isActive": true,
-      "displayOrder": 1
-    }
-  ]
+  "data": {
+    "tiers": [
+      {
+        "id": "tier_silver",
+        "name": "Silver",
+        "slug": "silver",
+        "description": "8 hours of SPA services, valid 90 days.",
+        "defaultHoursMinutes": 480,
+        "defaultPricePaise": 1000000,
+        "defaultValidityDays": 90,
+        "sacCode": "999723",
+        "isActive": true,
+        "displayOrder": 0,
+        "createdAt": "2026-05-01T00:00:00.000Z",
+        "updatedAt": "2026-05-01T00:00:00.000Z"
+      }
+    ],
+    "canEditTax": false
+  }
 }
 ```
 
-### Errors
+---
 
-<AccordionGroup>
-<Accordion title="UNAUTHENTICATED — 401">
+## POST and PATCH `admin.theroyalglow.in/api/membership-tiers`
 
-No active session.
+`POST /api/membership-tiers` creates a tier; `PATCH /api/membership-tiers/[id]`
+changes one. Both are audited. Tiers are shared by every branch.
 
-</Accordion>
-<Accordion title="FORBIDDEN — 403">
+**Minimum role:** `receptionist` at the active branch
 
-Session role is below `receptionist`.
+| Name | Type | POST | PATCH | Description |
+| --- | --- | --- | --- | --- |
+| `name` | `string` | Required | Optional | 1–60 characters. |
+| `usualHours` | `integer` | Required | Optional | Whole hours, 0–500. Stored as minutes. |
+| `usualPricePaise` | `integer` | Required | Optional | 0 to ₹10,00,000 in paise. |
+| `usualValidityDays` | `integer` | Required | Optional | 1–1,095. |
+| `isActive` | `boolean` | Optional | Optional | An inactive tier can't be sold. |
+| `displayOrder` | `integer` | Optional | Optional | 0–999. |
+| `sacCode` | `string` | Optional | Optional | One of 999721, 999722, 999723, 999729. Only the Developer may set or change it; others may only resend the current value. |
 
-</Accordion>
-<Accordion title="INTERNAL_ERROR — 500">
-
-Unexpected/transient failure. `retryable: true`.
-
-</Accordion>
-</AccordionGroup>
+A PATCH needs at least one field ("Nothing to change."). Responses are
+`{ "tier": { … } }`, with `201` for a new tier.
 
 ---
 
 ## GET `admin.theroyalglow.in/api/memberships`
 
 Lists memberships, newest first, each flattened with the customer name and tier
-name. Optional query filters narrow by tier id and/or status. The payload is the
-array itself (no wrapping object).
+name. Optional query filters narrow by tier id and/or status. Memberships are
+shared by every branch, but the sale details (`pricePaidPaise`, the tier's usual
+hours and price at the time, `invoiceId`) are shown only to people with a role
+at the selling branch: for everyone else `sale` is `null`.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch
 
 ```http
 GET /api/memberships?status=active&tier=tier_gold
@@ -207,30 +206,43 @@ GET /api/memberships?status=active&tier=tier_gold
 ```json
 {
   "success": true,
-  "data": [
-    {
-      "id": "mem_9aZ2bYc31",
-      "membershipNumber": "RG-MEM-26-1-90872",
-      "customerId": "usr_abc123",
-      "tierId": "tier_gold",
-      "tierNameSnapshot": "Gold",
-      "totalHoursMinutes": 900,
-      "usedHoursMinutes": 120,
-      "pricePaidPaise": 1500000,
-      "startsAt": "2026-06-01T00:00:00.000Z",
-      "expiresAt": "2026-08-30T18:29:59.999Z",
-      "status": "active",
-      "createdBy": "usr_reception01",
-      "invoiceId": "inv_3kP9qWx20",
-      "notes": null,
-      "createdAt": "2026-06-01T05:30:00.000Z",
-      "updatedAt": "2026-06-10T07:00:00.000Z",
-      "customerName": "Priya Sharma",
-      "tierName": "Gold"
-    }
-  ]
+  "data": {
+    "branchId": "br_rayasandra01",
+    "memberships": [
+      {
+        "id": "mem_9aZ2bYc31",
+        "membershipNumber": "RG-MEM-26-1-90872",
+        "customerId": "usr_abc123",
+        "tierId": "tier_gold",
+        "tierNameSnapshot": "Gold",
+        "sellingBranchId": "br_rayasandra01",
+        "sellingBranch": { "id": "br_rayasandra01", "name": "Rayasandra" },
+        "totalHoursMinutes": 900,
+        "usedHoursMinutes": 120,
+        "reservedMinutes": 60,
+        "startsAt": "2026-06-01T00:00:00.000Z",
+        "expiresAt": "2026-08-30T18:29:59.999Z",
+        "status": "active",
+        "createdBy": "usr_reception01",
+        "notes": null,
+        "createdAt": "2026-06-01T05:30:00.000Z",
+        "updatedAt": "2026-06-10T07:00:00.000Z",
+        "customerName": "Priya Sharma",
+        "tierName": "Gold",
+        "sale": {
+          "pricePaidPaise": 1500000,
+          "tierUsualHoursMinutes": 900,
+          "tierUsualPricePaise": 1500000,
+          "invoiceId": "inv_3kP9qWx20"
+        }
+      }
+    ]
+  }
 }
 ```
+
+`reservedMinutes` are held by sessions booked or in progress. Free minutes are
+`totalHoursMinutes − usedHoursMinutes − reservedMinutes`.
 
 ### Errors
 
@@ -256,14 +268,16 @@ Unexpected/transient failure. `retryable: true`.
 
 ## POST `admin.theroyalglow.in/api/memberships`
 
-Creates a SPA membership and its `membership_purchase` invoice atomically. The
-handler enforces one active membership per customer (a friendly 409 ahead of the
-DB partial-unique index), resolves the tier for its name snapshot, computes the
-expiry from `startDate` + `validityDays`, and splits the GST-inclusive price into
-base + GST on the invoice. No gems are earned on purchase. A best-effort expiry
-notice job is scheduled but never affects the response.
+Sells a SPA membership at the active branch, which becomes its selling branch,
+and issues its `membership_purchase` invoice in the same transaction. The tier is
+a starting template: the hours, price and dates are what was agreed at the
+counter. The handler enforces one active membership per customer (a friendly
+409 ahead of the database's partial unique index), taxes the price at the
+branch's rate in force for the tier's SAC code, and earns no gems. It queues the
+"membership expired" notice for one hour after expiry; queueing never affects
+the response.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 POST /api/memberships
@@ -276,23 +290,25 @@ Validated by `createMembershipSchema` (`@rgss/types`).
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
-| `customerId` | `string` | Yes | Non-empty user id of the customer. |
-| `tierId` | `string` | Yes | Non-empty tier id; must resolve to an active tier. |
-| `hoursMinutes` | `integer` | Yes | Positive. Total membership hours in minutes (Silver 480, Gold 900). |
-| `pricePaise` | `integer` | Yes | Non-negative. GST-inclusive price in paise. |
-| `startDate` | `string` | Yes | YYYY-MM-DD. |
-| `validityDays` | `integer` | Yes | Positive. Days from startDate until expiry. |
-| `paymentMethod` | `enum` | Yes | cash, upi, or card. |
+| `branchId` | `string` | Yes | The branch the form was rendered for. |
+| `customerId` | `string` | Yes | The customer's user id. |
+| `tierId` | `string` | Yes | An active tier. |
+| `hours` | `integer` | Yes | Whole hours, 1–500. Stored as minutes. |
+| `pricePaise` | `integer` | Yes | GST-inclusive price, more than 0 and at most ₹10,00,000. |
+| `startDate` | `string` | No | YYYY-MM-DD in IST; today by default. Not in the past and at most 60 days ahead. |
+| `expiresOn` | `string` | Yes | YYYY-MM-DD in IST; after `startDate` and at most 1,095 days after it. |
+| `paymentMethod` | `enum` | Yes | `cash`, `upi` or `card`. A sale takes one method. |
 | `notes` | `string` | No | Max 500 characters. |
 
 ```json
 {
+  "branchId": "br_rayasandra01",
   "customerId": "usr_abc123",
   "tierId": "tier_gold",
-  "hoursMinutes": 900,
+  "hours": 15,
   "pricePaise": 1500000,
   "startDate": "2026-06-01",
-  "validityDays": 90,
+  "expiresOn": "2026-08-30",
   "paymentMethod": "upi",
   "notes": "Anniversary gift package."
 }
@@ -326,13 +342,13 @@ Returns `201 Created` with the created membership and its purchase invoice.
     },
     "invoice": {
       "id": "inv_3kP9qWx20",
-      "invoiceNumber": "INV-1-2627-92921",
-      "branchId": "branch_rayasandra",
+      "invoiceNumber": "RS/2627/000124",
+      "branchId": "br_rayasandra01",
       "bookingId": null,
       "customerId": "usr_abc123",
-      "subtotalPaise": 1271186,
-      "taxableValuePaise": 1271186,
-      "gstAmountPaise": 228814,
+      "subtotalPaise": 1500000,
+      "taxableValuePaise": 1428571,
+      "gstAmountPaise": 71429,
       "totalAmountPaise": 1500000,
       "invoiceType": "membership_purchase",
       "paymentMethod": "upi",
@@ -359,8 +375,10 @@ Session role is below `receptionist`.
 </Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
-Body fails `createMembershipSchema`, or the selected tier does not exist / is
-inactive.
+Body fails `createMembershipSchema`; the start is in the past or more than 60
+days ahead; the expiry isn't after the start or is more than 1,095 days after
+it; the tier doesn't exist or is inactive; or the branch isn't operational
+("… is not selling memberships right now.").
 
 </Accordion>
 <Accordion title="MEMBERSHIP_ALREADY_ACTIVE — 409">
@@ -368,9 +386,19 @@ inactive.
 The customer already has an active membership.
 
 </Accordion>
+<Accordion title="TAX_CONFIGURATION_INCOMPLETE — 409">
+
+The branch has no rate in force for the tier's SAC code.
+
+</Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the form was rendered.
+
+</Accordion>
 <Accordion title="NOT_FOUND — 404">
 
-The primary branch could not be resolved.
+The active branch could not be read.
 
 </Accordion>
 <Accordion title="INTERNAL_ERROR — 500">
@@ -384,11 +412,21 @@ Unexpected/transient failure. `retryable: true`.
 
 ## GET `admin.theroyalglow.in/api/memberships/[id]`
 
-Returns a single membership enriched with `customerName`, `customerEmail`, the
-full `tier` object, and its completed-session history (`sessions`, each with its
-`booking_service` snapshot rows).
+Returns one membership as the active branch sees it: the membership with
+`customerName`, `customerEmail` and the `tier`, its sale details (`sale`,
+`null` unless you have a role at the selling branch, as in the list), its
+sessions, and the corrections recorded at this branch.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+- A session at the active branch (`scope: "this_branch"`) carries its id,
+  booking number, invoice id, services and who did them. A session at another
+  branch (`scope: "other_branch"`) carries only its branch, date, times, length,
+  status and service names.
+- `canCancel` and `cancelRefusal` say whether the caller may cancel it, and why
+  not: only the selling branch's Manager or Owner, or the Developer, can.
+- `canRecordHistorical` is `true` for the Developer on a membership that isn't
+  cancelled.
+
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 GET /api/memberships/mem_9aZ2bYc31
@@ -406,6 +444,8 @@ GET /api/memberships/mem_9aZ2bYc31
 {
   "success": true,
   "data": {
+    "branchId": "br_rayasandra01",
+    "canRecordHistorical": false,
     "id": "mem_9aZ2bYc31",
     "membershipNumber": "RG-MEM-26-1-90872",
     "customerId": "usr_abc123",
@@ -413,57 +453,51 @@ GET /api/memberships/mem_9aZ2bYc31
     "tierNameSnapshot": "Gold",
     "totalHoursMinutes": 900,
     "usedHoursMinutes": 120,
-    "pricePaidPaise": 1500000,
+    "reservedMinutes": 0,
     "startsAt": "2026-06-01T00:00:00.000Z",
     "expiresAt": "2026-08-30T18:29:59.999Z",
     "status": "active",
-    "createdBy": "usr_reception01",
-    "invoiceId": "inv_3kP9qWx20",
-    "notes": null,
-    "createdAt": "2026-06-01T05:30:00.000Z",
-    "updatedAt": "2026-06-10T07:00:00.000Z",
     "customerName": "Priya Sharma",
     "customerEmail": "priya@example.com",
-    "tier": {
-      "id": "tier_gold",
-      "name": "Gold",
-      "slug": "gold",
-      "description": "15 hours of SPA services, valid 90 days.",
-      "defaultHoursMinutes": 900,
-      "defaultPricePaise": 1500000,
-      "defaultValidityDays": 90,
-      "isActive": true,
-      "displayOrder": 1
+    "sellingBranch": { "id": "br_rayasandra01", "name": "Rayasandra" },
+    "sale": {
+      "pricePaidPaise": 1500000,
+      "tierUsualHoursMinutes": 900,
+      "tierUsualPricePaise": 1500000,
+      "invoiceId": "inv_3kP9qWx20"
     },
+    "canCancel": false,
+    "cancelRefusal": "Only a Manager or Owner at Rayasandra can cancel this membership.",
     "sessions": [
       {
+        "scope": "this_branch",
         "id": "bk_77aa11bb22",
         "bookingNumber": "BK-RS-2606-S-44120-M",
-        "status": "completed",
-        "serviceType": "spa",
+        "invoiceId": "inv_55se",
+        "branchName": "Rayasandra",
         "bookingDate": "2026-06-10",
         "startTime": "15:30:00",
         "endTime": "17:30:00",
-        "totalAmountPaise": 0,
         "totalDurationMinutes": 120,
-        "isMembershipSession": true,
-        "spaMembershipId": "mem_9aZ2bYc31",
+        "status": "completed",
         "services": [
           {
-            "bookingId": "bk_77aa11bb22",
-            "serviceId": "svc_aromamassage",
             "serviceNameSnapshot": "Aromatherapy Massage",
             "durationMinutes": 120,
             "staffId": "stf_therapist01",
-            "staffName": "Anita R.",
-            "displayOrder": 0
+            "staffName": "Anita R."
           }
         ]
       }
-    ]
+    ],
+    "corrections": []
   }
 }
 ```
+
+Other refusals: "This membership was sold at Rayasandra. Switch to Rayasandra to
+cancel it." for a Manager there viewing from another branch, and "This
+membership has no selling branch on record. Ask the Developer."
 
 ### Errors
 
@@ -690,6 +724,131 @@ just changed. Choose the services again."). Nothing was written.
 <Accordion title="INTERNAL_ERROR — 500">
 
 Unexpected/transient failure. `retryable: true`.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## POST `admin.theroyalglow.in/api/memberships/[id]/sessions/retrospective`
+
+Records a SPA session that happened but wasn't entered at the time, for example
+during an outage. The Developer gives the actual start and end, who did it, the
+services and why it is being added late, with evidence. The session is written
+as completed, its minutes are consumed, and a ₹0 `membership_session` invoice is
+issued now from the active branch. When another branch sold the membership, a
+settlement entry is recorded in the same transaction.
+
+**Minimum role:** `developer` (`requireBranchRole('developer')`)
+
+### Request body
+
+Validated by `historicalMembershipSessionSchema`; unknown fields are refused.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the page was rendered for, which delivered the session. |
+| `staffId` | `string` | Yes | The person who did the session. Their profile must still exist. |
+| `actualStart`, `actualEnd` | `string` | Yes | ISO times with an offset, whole seconds. In the past, within the last 30 days, and exactly as long as the services' minutes. |
+| `services` | `array` | Yes | 1–16 `{ serviceId, durationMinutes }` SPA services. At most 480 minutes in total. |
+| `reason` | `string` | Yes | 10–500 characters. |
+| `evidenceReference` | `string` | Yes | 5–300 characters, for example a ticket or a register page. |
+| `idempotencyKey` | `string` (UUID) | Yes | A retry with the same key and body returns the first result with `duplicate: true`. |
+
+The session must have started while the membership was valid, the branch must
+be operational and the membership not cancelled.
+
+### Response
+
+`201 Created` with `{ booking, invoice, remainingMinutes, duplicate: false }`;
+`200` with `duplicate: true` for a replay.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+Times outside the window or not matching the minutes, a session outside the
+membership's validity, a staff profile that no longer exists, or services that
+aren't SPA services.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+The membership or the branch doesn't exist.
+
+</Accordion>
+<Accordion title="BRANCH_INACTIVE — 409">
+
+The delivering branch isn't operational.
+
+</Accordion>
+<Accordion title="STAFF_BUSY — 409">
+
+The time clashes with that person's recorded work.
+
+</Accordion>
+<Accordion title="CONFLICT — 409">
+
+The membership is cancelled ("A cancelled membership requires a financial
+review."), the session overlaps another, or the key was used for a different
+session.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## POST `admin.theroyalglow.in/api/memberships/corrections`
+
+Adds minutes back to, or takes minutes from, a membership because a completed
+session at the active branch was recorded wrongly. The correction names the
+session's booking and its `membership_session` invoice, never changes that
+invoice, and is listed on the membership as `corrections`. When the session was
+delivered for another branch's membership, the matching settlement correction is
+posted too.
+
+**Minimum role:** `developer` (`requireBranchRole('developer')`)
+
+### Request body
+
+Validated by `membershipCorrectionSchema`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The active branch, where the session was delivered. |
+| `membershipId` | `string` | Yes | The membership. |
+| `bookingId` | `string` | Yes | The session's booking. |
+| `originalInvoiceId` | `string` | Yes | The session's `membership_session` invoice. |
+| `availableMinutesDelta` | `integer` | Yes | −480 to 480, not 0. Positive gives minutes back. |
+| `reason` | `string` | Yes | 10–500 characters. |
+| `evidenceReference` | `string` | No | Up to 500 characters. |
+| `idempotencyKey` | `string` (UUID) | Yes | A retry with the same key returns the first correction. |
+
+### Response
+
+`201 Created` with `{ correction, remainingMinutes, duplicate: false }`, or `200`
+with `duplicate: true` for a replay. A correction carries its invoice number,
+the delta, the reason, the evidence and who recorded it when.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="FORBIDDEN — 403">
+
+The caller isn't the Developer.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+No eligible membership session invoice at this branch matches the ids.
+
+</Accordion>
+<Accordion title="CONFLICT — 409">
+
+The adjustment exceeds the free balance or the session's minutes; the original
+cross-branch settlement isn't available to correct; or the key was used for a
+different correction.
 
 </Accordion>
 </AccordionGroup>

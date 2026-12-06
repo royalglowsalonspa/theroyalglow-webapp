@@ -7,46 +7,54 @@ icon: layers
 This section contains the formal system design documentation for the Royal Glow Salon & Spa platform — written to staff-engineer review standard.
 
 <Info>
-  Royal Glow is a **monolithic modular** monorepo targeting 20k–50k registered users at **₹0/month** infrastructure cost. Read the High-Level Design for architecture and decisions; the Low-Level Design for state machines, sequences, and schema detail.
+  Royal Glow is a **monolithic modular** monorepo for a multi-branch salon
+  business, built to run on free tiers at launch. Read the High-Level Design for
+  architecture and decisions; the Low-Level Design for state machines,
+  sequences, and the rules the database enforces.
 </Info>
 
 ## Documents
 
 <Columns cols={2}>
   <Card title="High-Level Design" icon="network" href="/content/docs/system-design/high-level-design">
-    Architecture overview, technology decisions, data model, auth design, and API
+    Architecture overview, technology decisions, data model, authorization, and API
     patterns.
   </Card>
 
   <Card title="Low-Level Design" icon="component" href="/content/docs/system-design/low-level-design">
-    Database schema details, state machines, sequence diagrams, and implementation
-    specifics.
+    Lifecycles, sequence diagrams, invariants, and implementation specifics.
   </Card>
 </Columns>
 
 ## At a Glance
 
-| Name | Type | Description |
+Counts from the `dev` branch on 1 December 2026.
+
+| Name | Value | Description |
 | --- | --- | --- |
-| `Application routes` | `~104 pages` | Customer (web), admin (incl. staff self-service), and API layers |
-| `Database tables` | `38` | Across 15 Drizzle schema files |
-| `API endpoints` | `~90 route handlers` | Thin orchestrators across web + admin + jobs |
-| `Background jobs` | `19` | 14 scheduled + 4 triggered + 1 GitHub Actions |
-| `Registered users (target)` | `20,000–50,000` | Future-proof scale target |
-| `Concurrent users (peak)` | `50` | Load-test target on pprd |
-| `Monthly infrastructure cost` | `₹0` | All free tiers at launch |
+| `Pages` | `55` | 23 customer pages (web) and 32 admin pages, including staff self-service |
+| `Route handlers` | `126` | 22 in web, 104 in admin (28 of them signed job routes) |
+| `Database tables` | `59` | 21 Drizzle schema files plus 27 native enums |
+| `Migrations` | `46` | `0000`–`0045`, forward-only |
+| `Background jobs` | `28 routes` | 23 QStash schedules (2 opt-in), 5 event-triggered routes, plus the GitHub Actions pprd sync |
+| `Concurrent users (peak)` | `50` | Load-test target |
 
 ## Architecture Style
 
 **Monolithic modular architecture** — not microservices.
 
-The codebase uses strict layer separation within a monorepo to achieve the modularity benefits of microservices without the operational burden. Each layer has explicit import boundaries enforced by the package structure.
+The codebase uses strict layer separation within a monorepo to achieve the
+modularity benefits of microservices without the operational burden. Each layer
+has explicit import boundaries enforced by the package structure.
 
 ```text
 Presentation → API (thin) → Business Logic → Data Access → Database
 ```
 
-No database queries in API routes. No framework dependencies in business logic. No I/O in pure functions.
+No SQL in API routes. No framework dependencies in business logic. No I/O in
+pure functions. Rules that must survive concurrency and direct writes —
+branch roles, double-booking, minute holds, tax snapshots, the settlement
+ledger — are enforced in PostgreSQL itself.
 
 ## Key Design Decisions
 
@@ -56,24 +64,36 @@ No database queries in API routes. No framework dependencies in business logic. 
 Solo developer — there are no team boundaries to split a microservice topology along. Strict layers give the modularity without the ops cost.
 </Accordion>
 
+<Accordion title="Multi-branch → one database, branch-scoped everything">
+Branches share customers, gems and memberships; bookings, invoices, leads and reports are branch-owned. Every admin request re-derives the person's branch roles from the database, and every branch-owned query is constrained by the active branch.
+</Accordion>
+
 <Accordion title="Database → Neon PostgreSQL">
 Git-like branching, serverless scale-to-zero, and a generous free tier.
 </Accordion>
 
 <Accordion title="ORM → Drizzle">
-Pure TypeScript with no runtime binary, keeping the data layer portable and straightforward to package for Lambda.
+Pure TypeScript with no runtime binary, keeping the data layer portable and straightforward to package for Lambda. Multi-statement writes run as one `db.batch()` transaction.
 </Accordion>
 
 <Accordion title="Auth → Better Auth">
-Self-hosted, Google OAuth with your own domain on the consent screen, and built-in RBAC.
+Self-hosted Google OAuth with your own domain on the consent screen, sessions in your own database, and a shared `.theroyalglow.in` cookie.
 </Accordion>
 
 <Accordion title="Compute → AWS Lambda + CloudFront through SST">
-`apps/web` and `apps/admin` each deploy as `sst.aws.Nextjs`: OpenNext packages the Next.js output, AWS Lambda runs SSR/API compute, and CloudFront delivers each app. Payload CMS remains on Render; invoicing remains on Cloud Run.
+`apps/web` and `apps/admin` each deploy as `sst.aws.Nextjs`: OpenNext packages the Next.js output, AWS Lambda runs SSR/API compute, and CloudFront delivers each app. Payload CMS remains on Render.
+</Accordion>
+
+<Accordion title="Catalogue → Payload CMS is the authority">
+Services, categories, prices, SAC codes, branch availability and offers are authored in Payload and mirrored into the application tables in the same transaction; a nightly job detects drift without repairing it.
+</Accordion>
+
+<Accordion title="Invoice portal → Cloudflare Worker">
+A separate portal for owners and the accountant, fed by signed snapshots from Admin's outbox, so finance access never needs an admin portal account.
 </Accordion>
 
 <Accordion title="Realtime → Ably">
-6M messages/mo free, with Token Auth for per-role channel scoping.
+Token Auth with channel capabilities scoped to the person's branches, revoked on role changes.
 </Accordion>
 
 <Accordion title="Money → integer paise">

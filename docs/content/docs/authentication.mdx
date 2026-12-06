@@ -1,56 +1,82 @@
 ---
 title: Authentication & Roles
-description: Better Auth (Google OAuth) and the six-tier RBAC model.
+description: Better Auth with Google OAuth, the shared session, onboarding, branch roles, and the helpers that enforce access in every route.
 icon: key-round
 ---
 
 ## Better Auth + Google OAuth
 
 Authentication uses **Better Auth** with **Google OAuth** as the only sign-in
-method. Sessions are stored in Neon (HttpOnly, Secure, SameSite=Lax cookies).
-The auth routes are mounted at `/api/auth/[...all]`.
+method — no passwords, no magic links. Sessions are stored in Neon (HttpOnly,
+Secure, SameSite=Lax cookies). Web and admin each mount Better Auth at
+`/api/auth/[...all]` with their own origin and Google callback, and share the
+database branch and `BETTER_AUTH_SECRET`, so one session works on both. In
+production the cookie is scoped to `.theroyalglow.in` (`COOKIE_DOMAIN`); local
+development omits a domain.
 
-First sign-in routes a new user to `/onboarding` to collect phone, DOB, gender,
-and consents; `POST /api/onboarding/complete` finalises the profile. UTM and
-booking context survive the OAuth redirect via `sessionStorage`.
+The admin middleware first checks the signed session-cache cookie and falls back
+to the admin's own session endpoint. Unauthenticated requests are sent back to
+the web origin; signed-in people without enough access get 403. The cached role
+in the session is only a navigation hint: every admin request re-reads roles from
+the database.
+
+### Onboarding
+
+A first sign-in goes to `/onboarding` to collect name, phone, date of birth,
+gender and consents; `POST /api/onboarding/complete` writes the
+`customer_profile`, the first-touch acquisition source, and a consent receipt in
+`audit_log` in one transaction. UTM, `leadId` and booking context survive the
+OAuth redirect via `sessionStorage`.
 
 Booking requires that profile. A signed-in customer who skipped onboarding and
 taps Book Now (`/?book=1`) is sent to `/onboarding?book=1` before the booking
-dialog opens, then straight back to it. `POST /api/bookings` answers
-`403 ONBOARDING_REQUIRED` as a backstop.
+dialog opens, then straight back to it. `POST /api/bookings` and
+`POST /api/gems/redeem` answer `403 ONBOARDING_REQUIRED` as a backstop.
 
-## RBAC — six roles
+## Roles
 
 Roles are hierarchical: a higher role satisfies any lower-role requirement.
+Except for the Developer, a role is held **at a branch**.
 
-| Role | Level | Typical access |
-| --- | --- | --- |
-| `customer` | 0 | Own bookings, profile, gems, membership |
-| `staff` | 1 | Own schedule + leave (`admin.theroyalglow.in/me/*`) |
-| `receptionist` | 2 | Bookings, customers, leads, billing |
-| `manager` | 3 | + services, offers, staff, schedule, reports |
-| `owner` | 4 | + users, branches |
-| `developer` | 5 | + integrations, logs |
+| Role | Level | Held through | Typical access |
+| --- | --- | --- | --- |
+| `customer` | 0 | — | Own bookings, profile, gems, membership |
+| `staff` | 1 | Active staff profile at one branch | Own schedule and leave (`/me/*`) |
+| `receptionist` | 2 | Active staff profile at one branch (one per branch) | Bookings, checkout, customers, leads, billing, memberships, leave |
+| `manager` | 3 | `branch.manager_user_id` and a staff profile (one per branch, may manage several) | + staff, schedules, closures, reports |
+| `owner` | 4 | `branch.owner_user_id` (exactly one per branch) | + Users & Roles, settlement statements |
+| `developer` | 5 | `user.role` (exactly one account) | Every branch, + branches, settings, tax, integrations, logs |
+
+The database enforces the relationships (migrations `0004`–`0006`): a single
+`UPDATE "user" SET role = …` can't make someone an Owner or Manager. See
+[Branches & Roles](/content/docs/features/branches) for who changes what.
 
 ## Enforcing access in API routes
 
-Two helpers guard server routes:
+| Helper | Where | Use for |
+| --- | --- | --- |
+| `requireSession()` | web and admin `lib/api/session.ts` | Any signed-in user; `401 UNAUTHENTICATED` otherwise |
+| `requireOnboardedCustomer()` | web | A signed-in customer with a profile; `403 ONBOARDING_REQUIRED` otherwise |
+| `requireRole(minRole)` | admin `lib/api/session.ts` | Shared data, checking the role stored now; `403 FORBIDDEN` below the minimum |
+| `requireCurrentRole(minRole)` | admin `lib/api/branch-context.ts` | Endpoints that aren't branch-owned, from current role rows |
+| `requireBranchRole(minRole)` | admin `lib/api/branch-context.ts` | Branch-owned data: returns `{ session, access, branch }` for the active branch |
+| `requireSettlementViewer()` | admin `lib/api/settlement-access.ts` | Settlement statements: the two branches' Owners and the Developer |
 
 ```ts
-import { requireSession, requireRole } from '@/lib/api/session'
+import { assertRenderedBranch, requireBranchRole } from '@/lib/api/branch-context'
 
-// Any signed-in user
-const session = await requireSession()
-
-// Minimum role (throws 403 FORBIDDEN if below)
-const session = await requireRole('receptionist')
+export const POST = withErrorHandler(async (req: Request) => {
+  const ctx = await requireBranchRole('receptionist')
+  const parsed = someSchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) throw badRequest('Invalid input', parsed.error.flatten().fieldErrors)
+  assertRenderedBranch(ctx, parsed.data.branchId) // 409 BRANCH_CONTEXT_CHANGED
+  // every query constrained by ctx.branch.id
+})
 ```
 
-- `requireSession()` throws `401 UNAUTHENTICATED` when there is no session.
-- `requireRole(minRole)` throws `403 FORBIDDEN` when the user's role level is
-  below the required minimum.
-
-Each API page in the reference notes the minimum role for every endpoint.
+Authenticated admin session checks also apply a per-user rate limit (20 requests
+per 10 seconds). Each API page in the reference notes the minimum role for every
+endpoint.
 
 ## Route → role guidance
 
@@ -60,13 +86,26 @@ segment — the subdomain is the namespace).
 
 | Route group | Minimum role |
 | --- | --- |
-| `theroyalglow.in/api/bookings`, `/api/membership`, `/api/gems`, `/api/notifications` | `customer` |
-| `admin.theroyalglow.in/api/me/*` (own schedule + leave) | `staff` |
-| `admin.theroyalglow.in/api/bookings`, `/api/customers`, `/api/leads`, `/api/billing`, `/api/memberships` | `receptionist` |
-| `admin.theroyalglow.in/api/services`, `/api/offers`, `/api/staff`, `/api/schedule`, `/api/reports` | `manager` |
-| `admin.theroyalglow.in/api/users`, `/api/branches` | `owner` |
-| `admin.theroyalglow.in/api/integrations`, `/api/catalogue-sync`, `/api/logs` | `developer` |
+| `theroyalglow.in/api/bookings`, `/api/membership`, `/api/gems`, `/api/notifications`, `/api/profile/preferences`, `/api/push/subscribe` | signed-in customer |
+| `admin.theroyalglow.in/api/me/*` (own schedule, leave, active branch) | `staff` |
+| `/api/bookings`, `/api/customers`, `/api/leads`, `/api/billing`, `/api/memberships`, `/api/membership-tiers`, `/api/leave`, `/api/waitlist` | `receptionist` at the branch |
+| `/api/staff`, `/api/schedule`, `/api/closures`, `/api/reports`, `/api/offers` (read-only) | `manager` at the branch |
+| `/api/users`, `/api/users/branch-roles` | `owner` of the branch |
+| `/api/settlements` | an Owner of one of the two branches, or the Developer |
+| `/api/branches` (create, edit, shut down, delete), `/api/settings`, `/api/tax-versions`, `/api/integrations`, `/api/catalogue-sync`, `/api/invoice-reconciliation`, `/api/logs` | `developer` |
 
-Public (no auth) customer endpoints: `GET theroyalglow.in/api/services`,
-`GET /api/services/[slug]`, `GET /api/availability`, `POST /api/leads`,
-`GET /api/health`.
+Public (no auth) customer endpoints: `GET /api/services`, `GET /api/services/[slug]`,
+`GET /api/branches`, `GET /api/availability`, `GET /api/offers`,
+`POST /api/leads`, `POST /api/contact`, `GET /api/health`. Job routes need a
+QStash signature instead of a session.
+
+## When a role changes
+
+- Every change is one transaction that locks the people and branches involved,
+  re-checks what the decision was made from, and writes the role, branch, staff
+  profile and audit entry together; a concurrent change gets 409.
+- Someone who loses their last role becomes a Customer and is signed out: their
+  sessions are deleted, and their realtime tokens are revoked through the
+  `realtime_revocation` outbox.
+- The Developer is replaced only in the database, demoting before promoting in
+  one transaction; the steps are in `knowledge-base/authentication.md`.

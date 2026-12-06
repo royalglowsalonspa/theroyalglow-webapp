@@ -1,174 +1,133 @@
 ---
 title: Observability
-description: Five-layer observability stack for Royal Glow — Sentry, BetterStack, PostHog, Clarity, and Checkly.
+description: The observability stack for Royal Glow — Sentry, Better Stack, platform logs, PostHog, Clarity, and Checkly — and what each one covers today.
 icon: radar
 ---
 
 <Info>
-  **In one line:** Five layers, each answering a different question, all on free
-  tiers at **₹0/month** — Sentry (errors), BetterStack (uptime + status + jobs +
-  logs), PostHog (product analytics), Microsoft Clarity (heatmaps + replay), and
-  Checkly (synthetic monitoring).
+  **In one line:** Sentry answers "what broke", Better Stack "is it up and did
+  the jobs run", the platform logs "what happened in this request", PostHog and
+  Clarity "how do people use it", and Checkly "does it work from a real browser".
+  Each layer is guarded: with no key configured it stays off.
 </Info>
 
-Royal Glow uses five distinct observability layers, each answering a different question. Total monthly cost: **₹0**.
-
-| Layer | Question It Answers | Tool |
+| Layer | Question it answers | Tool |
 | --- | --- | --- |
-| Error Monitoring | What broke and why? Stack traces, error context | **Sentry** |
-| Uptime + Status + Logs + Jobs | Is the site up? Did scheduled jobs run? | **BetterStack** |
-| Product Analytics | How do users behave? Where do they drop off? | **PostHog** |
-| Heatmaps + Session Replay | What did the user actually do on screen? | **Microsoft Clarity** |
-| Synthetic Monitoring | Does the app actually work from a real browser? | **Checkly** |
+| Error monitoring | What broke and why? | **Sentry** |
+| Uptime, status page and job heartbeats | Is the site up? Did scheduled jobs run? | **Better Stack** |
+| Runtime logs | What happened in this request? | **CloudWatch** (web, admin), **Render** (CMS), **Workers logs** (invoice portal) |
+| Product analytics | How do users behave? Where do they drop off? | **PostHog** |
+| Heatmaps + session replay | What did the user actually do on screen? | **Microsoft Clarity** |
+| Synthetic monitoring | Does the app work from a real browser? | **Checkly** |
 
-## The five layers
+Every API response and log line carries a `requestId` (`req_` + nanoid), so an
+error report can be traced through the logs.
+
+## The layers
 
 <Tabs>
 <Tab title="Sentry">
 
-**Layer 1 — Error Monitoring. Free tier:** 5,000 errors/month — more than sufficient at launch.
-
 Sentry is guarded and currently covers:
 
-- Browser/client SDK paths in `apps/web` and `apps/admin` when their optional DSNs are set.
-- Unexpected non-`AppError` exceptions caught by each app's wrapped API error handler; `sentry-server-init.ts` loads the matching server/edge config on first use.
-- The Cloud Run invoicing service when its optional `SENTRY_DSN` is set.
+- Browser paths in `apps/web` (`NEXT_PUBLIC_SENTRY_DSN`) and `apps/admin`
+  (`NEXT_PUBLIC_ADMIN_SENTRY_DSN`, a separate project), when their DSNs are set.
+- Unexpected non-`AppError` exceptions caught by each app's wrapped API error
+  handler; `sentry-server-init.ts` loads the matching server config on first use.
+- The Node invoice renderer when its optional `SENTRY_DSN` is set.
 
-This does **not** mean every Lambda/SSR failure is captured: exceptions outside wrapped API handlers may bypass the current server bootstrap. Payload CMS has no Sentry dependency or initialization. Production source maps are not currently uploaded because `deploy-aws.yml` has no Sentry credentials or upload step.
+This does **not** mean every Lambda/SSR failure is captured: exceptions outside
+wrapped API handlers may bypass the current server bootstrap. Payload CMS has no
+Sentry wiring. Production source maps are not uploaded, because
+`deploy-aws.yml` passes the public DSNs but no Sentry auth token.
 
-**What is intentionally not reported as an unexpected server error:**
-
-- Business rule violations (4xx)
-- Validation errors (400)
-- Rate limits (429)
-- Expected authentication/authorization responses
+**Not reported as unexpected errors:** business-rule violations, validation
+errors, rate limits, and expected authentication or authorization responses.
 
 </Tab>
-<Tab title="BetterStack">
+<Tab title="Better Stack">
 
-**Layer 2 — Uptime, Status Page, Logs & Job Monitoring.** BetterStack replaces three separate tools (UptimeRobot + Cronitor + a log tool) in one platform.
+### Uptime monitors and status page
 
-### Uptime Monitors (10 of 10 free slots)
+`scripts/provision-betterstack.ts` (`bun run provision:betterstack`)
+idempotently creates 10 HTTP monitors (the free-tier slots), 5 job heartbeats
+and the public status page at `status.theroyalglow.in`. Both apps expose
+`GET /api/health`, which runs a database `SELECT 1` and answers 200 `healthy` or
+503 `unhealthy`; it doesn't test OAuth or third-party providers.
 
-| Monitor | Endpoint |
+### Job heartbeats
+
+Each job route pings `BETTER_STACK_HEARTBEAT_<NAME>` on success, and an unset URL
+is a silent no-op. The full list of names is on the
+[jobs reference](/content/docs/api-reference/jobs#heartbeats).
+
+| Where the URL comes from | Heartbeats |
 | --- | --- |
-| Homepage | `theroyalglow.in` |
-| GMB booking deep link | `theroyalglow.in/?book=1&utm_source=gmb` |
-| In-store QR deep link | `theroyalglow.in/?book=1&utm_source=walkin` |
-| Campaign lead page | `theroyalglow.in/book` |
-| API health | `theroyalglow.in/api/health` |
-| Payload CMS | `cms.theroyalglow.in` |
-| Neon DB probe | Via API health endpoint |
-| Ably connectivity | Via test endpoint |
-| Upstash Redis probe | Via API probe |
-| Cloudflare R2 probe | Via test asset endpoint |
+| SST stage secrets wired into the admin Lambda by `sst.config.ts` | `MISSING_MANAGER` (`BetterStackHeartbeatMissingManager`), `SERVICE_DRIFT`, `SETTLEMENT_CLOSE`, `STAFF_OVERRUN` |
+| GitHub Actions secret | `PPRD_SYNC`, pinged by `replicate-prod-to-pprd.yml` |
+| Not wired in `sst.config.ts` | Every other job's heartbeat, so those don't ping in the deployed admin app until they are added |
 
-Check interval: 3 minutes (free tier). Average detection time ~1.5 minutes.
+<Warning>
+  The provisioning script's heartbeats (nightly sales, membership expiry,
+  session cleanup, pprd sync, reminders) don't match the four SST-wired ones.
+  Before relying on heartbeats for alerting, create the monitors, add their URLs
+  to `sst.config.ts` as stage secrets, deploy, and confirm the first ping.
+</Warning>
 
-### Heartbeat Monitors for Scheduled Jobs
+</Tab>
+<Tab title="Logs">
 
-Scheduled work pings a BetterStack heartbeat URL on successful completion. If BetterStack doesn't receive the ping within the expected window, it fires an alert.
-
-| Heartbeat | Jobs Covered |
-| --- | --- |
-| `BETTER_STACK_HEARTBEAT_NIGHTLY_SALES` | Daily sales, offer expiry, monthly GST, gems auto-expire |
-| `BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRY` | Membership auto-expire + expiry alerts |
-| `BETTER_STACK_HEARTBEAT_SESSION_CLEANUP` | Session cleanup |
-| `BETTER_STACK_HEARTBEAT_PPRD_SYNC` | Prod → pprd branch reset + PII anonymization |
-| `BETTER_STACK_HEARTBEAT_REMINDERS` | Appointment reminders (every 15 min) |
-
-### Status Page
-
-Public status page at `status.theroyalglow.in` — customers can check during outages. Free, custom domain supported.
+- **Web and admin:** Lambda logs in CloudWatch (`ap-southeast-1`), structured
+  JSON from `@rgss/logger` with the request ID. The catalogue drift job writes
+  its findings as one error-level log line.
+- **CMS:** Render service logs.
+- **Invoice portal:** Cloudflare Workers logs; the portal also keeps its own
+  audit rows in D1.
+- **Business audit:** the `audit_log` table records who changed what (the
+  Developer's **Logs** page). Client IP stays null until a trusted viewer-IP
+  header exists.
 
 </Tab>
 <Tab title="PostHog">
 
-**Layer 3 — Product Analytics. Free tier:** 1 million events/month.
-
-PostHog covers the full funnel: page views → service browsing → booking → conversion. It also provides feature flags for A/B testing offers without deploying new code.
-
-### Key Events
-
-| Event | Trigger |
-| --- | --- |
-| `page_view` | Every page |
-| `booking_started` | Customer opens the homepage booking dialog |
-| `booking_step_completed` | Each step of booking flow |
-| `booking_request_submitted` | Customer submits booking; row created as `pending` |
-| `booking_confirmed` | Receptionist/manager approves the booking |
-| `booking_completed` | Service completed and invoice generated |
-| `booking_abandoned` | Left booking mid-flow |
-| `lead_form_submitted` | Meta/Instagram landing form submitted |
-| `lead_converted_to_booking` | Captured lead later links to a booking |
-
-### Funnels to Build
-
-1. Organic → Homepage → Book Now → Dialog → Booking submitted → Confirmed
-2. GMB → `/?book=1&utm_source=gmb` → Dialog auto-opened → Booking submitted
-3. In-store QR → `/?book=1&utm_source=walkin` → Sign in → Booking submitted
-4. Meta ad → `/book` lead form → Homepage dialog → Lead converted to booking
-
-### Why Not Google Analytics
-
-Google Analytics sends data to Google — a concern under India's DPDP Act 2023. PostHog is self-hostable and DPDP-compliant.
+Product analytics after analytics consent: the booking funnel events
+(`booking_started`, `booking_step_completed`, `booking_onboarding_required`,
+`booking_request_submitted`), `lead_form_submitted` and `offer_clicked`. See
+[Analytics](/content/docs/analytics).
 
 </Tab>
 <Tab title="Clarity">
 
-**Layer 4 — Heatmaps & Session Replay. Free tier:** Completely free, no event caps, no session limits.
-
-Clarity complements PostHog — it's better at visual heatmaps, PostHog is better at funnel analytics.
-
-**What Clarity reveals:**
-
-- Are users clicking the booking CTA or ignoring it?
-- How far do users scroll on the services page?
-- Where do users get confused on the booking form?
-- Which parts of the homepage get the most attention?
-- Rage clicks and dead clicks
+Heatmaps, scroll depth, rage and dead clicks, and session recordings, after
+analytics consent.
 
 </Tab>
 <Tab title="Checkly">
 
-**Layer 5 — Synthetic Monitoring. Free tier:** 5 checks, 10,000 check runs/month.
+Browser and API checks in `tests/synthetic/` (`checkly.config.ts`, locations
+`ap-south-1` and `ap-southeast-1`), targeting `CHECKLY_TARGET_URL`.
 
-BetterStack answers "Is the server responding?" Checkly answers "Does the app actually work?" — it runs real Playwright scripts against production on a schedule.
-
-### RGSS Checkly Checks
-
-| Check | Schedule | Validates |
+| Check | Frequency | Validates |
 | --- | --- | --- |
-| Homepage loads + services render | Every 10 min | CDN + SSR |
-| Booking dialog: slots load for tomorrow | Every 15 min | API + DB |
-| Sign-in page renders | Every 30 min | Auth system |
-| Admin dashboard loads (with auth) | Every 30 min | Protected routes |
-| API health + response `< 500ms` | Every 5 min | System health |
+| Homepage loads + services render | Every 10 min | Delivery and SSR |
+| Booking dialog opens + time slots load | Every 15 min | Branches and availability APIs |
+| Sign-in page renders the Google button | Every 30 min | Auth entry |
+| Admin dashboard loads or redirects to sign-in | Every 30 min | Protected routes |
+| API health responds in under 500 ms | Every 5 min | System health |
+
+<Warning>
+  The sign-in and admin-dashboard checks open `/sign-in` and look for "Sign in
+  to Royal Glow", but the web app no longer has a sign-in page (sign-in starts
+  from the header and the booking dialog). Update them before deploying the
+  checks.
+</Warning>
 
 </Tab>
 </Tabs>
 
-## Complete Stack Summary
-
-| Tool | Layer | Free Tier | Monthly Cost |
-| --- | --- | --- | --- |
-| **Sentry** | Error monitoring | 5k errors/mo | ₹0 |
-| **BetterStack** | Uptime + status + jobs + logs | 10 monitors, 1 GB logs | ₹0 |
-| **PostHog** | Product analytics + feature flags | 1M events/mo | ₹0 |
-| **Microsoft Clarity** | Heatmaps + session recordings | Unlimited | ₹0 |
-| **Checkly** | Synthetic monitoring | 5 checks, 10K runs/mo | ₹0 |
-| **Total** | | | **₹0/mo** |
-
-## Upgrade Path
-
-| When | Upgrade |
-| --- | --- |
-| Errors exceed 5k/mo | Sentry Team $26/mo |
-| Need `<30s` uptime checks | BetterStack Starter $24/mo |
-| Need unlimited analytics | PostHog paid (scales by event volume) |
-
-All upgrades are triggered by growth — not required at launch.
-
 ## Consent Gating
 
-All third-party browser scripts (PostHog, Clarity, Meta Pixel) load **only after explicit cookie consent** and only when their keys are configured. The cookie consent banner is a custom two-tier implementation — no paid consent management tool needed.
+All third-party browser scripts (PostHog, Clarity, Meta Pixel) load **only after
+explicit cookie consent** and only when their keys are configured. The cookie
+consent banner is a custom two-tier implementation — no paid consent management
+tool needed.
