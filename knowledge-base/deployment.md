@@ -103,6 +103,35 @@ Cloudflare remains the authoritative DNS provider. SST manages the required reco
 
 CloudFront terminates public TLS with ACM certificates. AWS Shield Standard protects CloudFront at the network and transport layers. Application security controls, rate limiting, CSP, and authentication remain in the Next.js applications and managed dependencies.
 
+### Certificate authorities (CAA)
+
+CAA records name the only certificate authorities allowed to issue for `theroyalglow.in`. They are set at the zone apex, and every subdomain without CAA records of its own inherits them. A CA missing from the list fails **silently at the next renewal**: an existing certificate keeps working until it expires, so nothing breaks until then. The AWS cutover hit exactly this (see `M2C/M2AWS.md`, "CAA widened back out").
+
+Records at the apex on 01/12/2026 (each value has both an `issue` and an `issuewild` record):
+
+| CA value | Needed by | Managed by |
+|---|---|---|
+| `amazonaws.com` | ACM certificates for web, admin and `www` (CloudFront) | SST's Cloudflare DNS adapter (`createCaa`) on every `sst deploy` |
+| `letsencrypt.org` | Render (`cms`) and Mintlify (`docs`, through Cloudflare for SaaS) certificates | Added by hand in Cloudflare |
+| `pki.goog` | The same providers, which can also issue through Google Trust Services | Added by hand in Cloudflare |
+| `comodoca.com`, `digicert.com`, `ssl.com` (and `letsencrypt.org`, `pki.goog` again) | Cloudflare's own certificates: Universal SSL, the `r2` and `invoice` custom domains | Added automatically by Cloudflare whenever the zone has CAA records; not editable and not listed in the dashboard |
+
+`status.theroyalglow.in` has its own CAA record, `0 issue "letsencrypt.org"`, for BetterStack's status page. It therefore does not inherit the apex list.
+
+**Decision:** CAA stays managed by hand in Cloudflare, apart from SST's `amazonaws.com` pair. Making the whole list declarative would put every CA choice made by Render, Mintlify and BetterStack into `sst.config.ts`, and SST's `createCaa` can't remove records it didn't create. An automated drift check is declined: the list changes only when a subdomain or provider changes, which the checklist below covers, and a scheduled job would just re-run the same public query. Run it whenever a subdomain or provider changes:
+
+```bash
+curl -s -H 'accept: application/dns-json' \
+  'https://cloudflare-dns.com/dns-query?name=theroyalglow.in&type=CAA' | jq -r '.Answer[].data'
+```
+
+**New subdomain checklist:**
+
+1. Find out which CA the hosting provider uses, including any fallback CA. Render and Mintlify use both Let's Encrypt and Google Trust Services.
+2. If that CA is missing from the table above, add both an `issue` and an `issuewild` record for it at the apex in Cloudflare **before** the provider's first issue. Then update the table.
+3. Add the subdomain to the map in `knowledge-base/architecture.md` (DNS & Routing Summary).
+4. After the certificate issues, run the query above and confirm the records are unchanged.
+
 ### Deployment verification
 
 After each production deployment:
