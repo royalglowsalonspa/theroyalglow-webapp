@@ -9,12 +9,12 @@
     "verify": "node verify.mjs"
   },
   "dependencies": {
-    "@fontsource/noto-sans-devanagari": "5.3.0",
-    "@fontsource/noto-sans-kannada": "5.3.0",
-    "@fontsource/noto-sans-telugu": "5.3.0",
+    "@fontsource/noto-sans-devanagari": "5.3.2",
+    "@fontsource/noto-sans-kannada": "5.3.1",
+    "@fontsource/noto-sans-telugu": "5.3.1",
     "takumi-pdf": "0.21.3"
   },
   "devDependencies": {
-    "wrangler": "4.168.0"
+    "wrangler": "4.171.1"
   }
 }
