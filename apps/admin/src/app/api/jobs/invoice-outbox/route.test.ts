@@ -172,6 +172,30 @@ it('adds automatic delivery only for an eligible, explicitly Worker-owned source
   expect(store.saveInvoiceIssueBody).toHaveBeenCalledOnce()
 })
 
+it('hands a paid membership purchase to the Worker, but never a ₹0 session record', async () => {
+  const purchase = {
+    ...snapshot,
+    bookingId: null,
+    automaticDeliverySource: 'staging',
+    invoice: { ...snapshot.invoice, invoiceType: 'membership_purchase' },
+  }
+  store.claimPendingInvoiceIssues.mockResolvedValueOnce([{ ...pending, snapshot: purchase }])
+  expect((await POST(request())).status).toBe(200)
+  expect(JSON.parse(String(transport.mock.calls[0]?.[1]?.body))).toMatchObject({
+    bookingId: null,
+    delivery: { mode: 'automatic', completed: true, paid: true },
+  })
+
+  const session = {
+    ...snapshot,
+    automaticDeliverySource: 'staging',
+    invoice: { ...snapshot.invoice, invoiceType: 'membership_session' },
+  }
+  store.claimPendingInvoiceIssues.mockResolvedValueOnce([{ ...pending, snapshot: session }])
+  expect(await (await POST(request())).json()).toMatchObject({ failed: 1 })
+  expect(transport).toHaveBeenCalledOnce()
+})
+
 it('holds a Worker-owned snapshot when the publisher points to a different source', async () => {
   store.claimPendingInvoiceIssues.mockResolvedValueOnce([
     { ...pending, snapshot: { ...snapshot, automaticDeliverySource: 'production' } },
