@@ -1,7 +1,7 @@
 {
   "name": "@rgss/business",
   "version": "0.4.0",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -18,7 +18,7 @@
     "nanoid": "^6.0.2"
   },
   "devDependencies": {
-    "fast-check": "^4.10.3",
-    "typescript": "7.0.2"
+    "fast-check": "^4.11.1",
+    "typescript": "7.1.2"
   }
 }
