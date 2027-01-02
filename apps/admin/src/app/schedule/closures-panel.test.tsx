@@ -34,18 +34,22 @@ const LIST = {
 type Call = { url: string; init: RequestInit | undefined }
 let calls: Call[] = []
 let listData: typeof LIST = LIST
-let postResponse: { status: number; body: unknown } = {
+const DEFAULT_POST_RESPONSE = {
   status: 201,
   body: { success: true, data: { closures: [], alreadyClosed: [], affectedBookings: [] } },
 }
+let postResponse: { status: number; body: unknown }
 
 function ok(data: unknown, status = 200): Response {
   return new Response(JSON.stringify({ success: true, data }), { status })
 }
 
 beforeEach(() => {
+  // Freeze Date only. Testing Library and axe still use real timers.
+  vi.setSystemTime(new Date('2026-12-01T06:30:00Z'))
   calls = []
   listData = LIST
+  postResponse = DEFAULT_POST_RESPONSE
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -63,6 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })

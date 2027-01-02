@@ -99,6 +99,12 @@ function draftRow(scope: Scope, evidence: Evidence, month: string) {
         : tax
           ? 'Saved tax group preview is incomplete'
           : 'Unavailable'
+    }${
+      tax?.totals
+        ? tax.credited && tax.netGstPaise !== null
+          ? html`<small>Credit notes ${formatINR(tax.credited.gstPaise)} GST on ${formatINR(tax.credited.taxablePaise)} taxable · net ${formatINR(tax.netGstPaise)} GST</small>`
+          : html`<small>Saved before close drafts held credit notes</small>`
+        : ''
     }</td>
   </tr>`
 }
@@ -160,6 +166,7 @@ gstinCloseRoutes.get('/', async (c) => {
       <nav aria-label="Invoice portal">
         <a href="/portal/home?${period}">Dashboard</a>
         <a href="/portal/reports/close?${period}">Monthly close drafts</a>
+        <a href="/portal/reports/gstr1?${gstin ? firstPage : period}">GSTR-1</a>
       </nav>
       <h1>GSTIN close coverage</h1>
       <form method="get" class="dashboard-filters">
