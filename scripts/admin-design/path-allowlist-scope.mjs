@@ -2,6 +2,19 @@ const REDESIGN_SPEC = '.kiro/specs/admin-portal-redesign/'
 const REDESIGN_REF = /(?:^|[/-])admin-(?:(?:portal-)?redesign|design-system)(?:$|[/-])/
 const FEATURE_REF = /^(?:feat|codex)\/([a-z0-9]+(?:-[a-z0-9]+)*)$/
 
+/** Only shipped admin UI can imply an otherwise undeclared redesign. */
+export function isAdminPresentationSource(path) {
+  if (path.startsWith('apps/admin/src/app/api/')) return false
+  if (/\.(?:test|spec)\.[^/]+$/.test(path) || path.includes('/__tests__/')) return false
+  return (
+    path.startsWith('apps/admin/src/components/') ||
+    path.startsWith('apps/admin/src/app/') ||
+    path.startsWith('apps/admin/src/lib/admin/') ||
+    path.startsWith('apps/admin/app/') ||
+    path.startsWith('apps/admin/components/')
+  )
+}
+
 /** Preserve the strict boundary unless a pull request declares a matching feature spec. */
 export function classifyAdminChange(headRef, changedFiles, isPresent) {
   const ref = headRef ?? ''

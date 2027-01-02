@@ -80,7 +80,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { classifyAdminChange } from './path-allowlist-scope.mjs'
+import { classifyAdminChange, isAdminPresentationSource } from './path-allowlist-scope.mjs'
 
 const nodeRequire = createRequire(import.meta.url)
 const BIOME_BIN = nodeRequire.resolve('@biomejs/biome/bin/biome')
@@ -112,22 +112,6 @@ const PROTECTED = [
     match: (p) => p === 'packages/db/scripts/drift/canonical-fingerprint.reference.json',
   },
 ]
-
-// ---------------------------------------------------------------------------
-// Admin presentation-path predicate — the redesign's permitted surface
-// (Req 21.1, 21.6). A path under apps/admin/src/app/api/** is API surface,
-// NOT presentation, so it is explicitly excluded here.
-// ---------------------------------------------------------------------------
-function isPresentationPath(p) {
-  if (p.startsWith('apps/admin/src/app/api/')) return false
-  return (
-    p.startsWith('apps/admin/src/components/') ||
-    p.startsWith('apps/admin/src/app/') ||
-    p.startsWith('apps/admin/src/lib/admin/') ||
-    p.startsWith('apps/admin/app/') ||
-    p.startsWith('apps/admin/components/')
-  )
-}
 
 /** Return the protecting reason for a path, or null. */
 function protectedReason(p) {
@@ -326,7 +310,7 @@ if (scope === 'feature') {
   process.exit(0)
 }
 
-const presentationChanges = files.filter(isPresentationPath)
+const presentationChanges = files.filter(isAdminPresentationSource)
 const protectedTouches = files
   .map((f) => ({ file: f, reason: protectedReason(f) }))
   .filter((v) => v.reason !== null)
