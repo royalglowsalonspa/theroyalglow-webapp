@@ -472,16 +472,22 @@ async function readCollectionsPayload(
 ) {
   const [start, end] = istMonthBounds(month)
   const asOf = new Date(Math.min(end.getTime(), observed.getTime()))
-  const rows = start < asOf ? await readCheckoutCollections(start, asOf, branchId) : []
-  return checkoutCollectionsSnapshotSchema.parse({
+  const collections =
+    start < asOf
+      ? await readCheckoutCollections(start, asOf, branchId)
+      : { rows: [], settlementReceipts: [] }
+  const payload = checkoutCollectionsSnapshotSchema.safeParse({
     version: 1,
     type: 'invoice.checkout-collections',
     source,
     month,
     branchId,
     observedAt: observed.toISOString(),
-    rows,
+    ...collections,
   })
+  if (!payload.success)
+    throw unavailable('Checkout receipt details do not match the collections totals.')
+  return payload.data
 }
 
 async function readCoveragePayload(
