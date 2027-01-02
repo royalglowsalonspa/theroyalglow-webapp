@@ -21,6 +21,81 @@ Every released change, generated from Conventional Commit history. Subscribe via
 [GitHub Releases](https://github.com/royalglowsalonspa/theroyalglow-webapp/releases)
 for tags and source snapshots.
 
+## [0.5.0](https://github.com/royalglowsalonspa/theroyalglow-webapp/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### 🚀 Features
+
+* **admin:** publish receipt-level invoice collections ([#347](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/347)) ([6f56707](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/6f56707cbc7f59ca852fac58bbe53bd1e693d0aa))
+* **infra:** add CloudWatch alarms for the production Lambdas and ISR queues ([c54fbc4](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/c54fbc43495cca8cfc768b747bb032b2f6da01c1))
+* **invoice:** admin-managed portal access and finance platform ([#327](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/327)) ([c3ad1c1](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/c3ad1c177aeeeb182d9f4c8765541979f500a316))
+* **invoice:** integrate the Cloudflare invoice portal and checkout publishing ([#320](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/320)) ([5a0b192](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/5a0b1923870122bfa5ed0680f99294a3eec4b450))
+* **invoice:** serve signed Admin PDFs on Cloudflare ([eff59a8](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/eff59a880b79757b93f8ec0177d75271b170006c))
+
+
+### 🐛 Bug Fixes
+
+* **admin:** cancel overdue pending bookings at midnight IST ([26196df](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/26196dfafe495774f6f5dc697c4bdd42183db7be))
+* **admin:** declare web-push so push notifications are delivered ([c377188](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/c37718837552d6270b93b27c21bb008e13c72d37))
+* **admin:** release the shared production QStash schedule tooling ([6f96a73](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/6f96a73ba596a3127e0922dd371093caad077305))
+* **admin:** restore staff self-service portal access ([#319](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/319)) ([3a829dd](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/3a829dd0251cfad7707f719d64c8765e68a01c56))
+* **admin:** surface pending approvals in sales reports ([5d2e35e](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/5d2e35ea53f7bee5318685781efa2654191db78e))
+* **admin:** warn when a sales report reaches nobody ([409770b](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/409770b46fbfef7df9a2ef7f5c57cba30a125f32))
+* **ci:** avoid a redundant Bun process for Renovate policy ([7494c1d](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/7494c1df9a1803f938c25f627177a09da7d75446))
+* **ci:** distinguish admin presentation tests from redesigns ([c7a479a](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/c7a479a549a2e4c6e925cba0d4023ba84020068a))
+* **ci:** distinguish admin presentation tests from redesigns ([4771159](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/47711593fd44eb93a83f3ead858c6bd0280ae07d))
+* **ci:** distinguish admin presentation tests from redesigns ([7aa3ade](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/7aa3ade562cef4e48c3188590b775db856c27618))
+* **ci:** distinguish admin presentation tests from redesigns ([3be3e31](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/3be3e317e96e06f4a659acceeae58cbcda68ba0e))
+* **config:** stop handing the admin Lambda a pooled URL as its unpooled one ([bc1ab83](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/bc1ab836d492e907ad26a0b66e3cf88f8b8444ae))
+* **deps:** clear blocking advisories for the booking release ([4121deb](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/4121deb5903b7d84c0e931433d9cd18b813c6759))
+* **deps:** finish platform toolchain and lockfile compatibility ([1593d0f](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/1593d0f85cc48460c232b0e416ab0a52624fbe5e))
+* **deps:** keep Axios and Glob overrides Renovate-managed ([7a0cc9d](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/7a0cc9d3acda397a0556f566eb4623479eb50dad))
+* **deps:** keep Axios and Glob overrides Renovate-managed ([8760246](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/8760246f67fe1e8c22766a7dd294015f64b4b325))
+* **deps:** keep Axios and Glob overrides Renovate-managed ([9e06e65](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/9e06e6598035316932db81eaeb5b99a7462298c6))
+* **deps:** patch cross-spawn command injection and retry Codecov download ([#324](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/324)) ([df95c0b](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/df95c0b6406b6a0e067650198b18f04b915e6bd3))
+* **deps:** patch DOMPurify, ws and minimatch advisories ([#344](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/344)) ([4cbd44c](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/4cbd44cccf4f816a9dcea5bb1cd562738da841e0))
+* **deps:** patch launch audit findings and remove unused wait-on ([22343ad](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/22343ad85bd70ffcfe2ef0e838b4f5659e4c4959))
+* **deps:** update platform dependencies ([a48448b](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/a48448b04fb27bd00c6e0467581d3c12ac70c3cb))
+* guard application state transitions and browser errors ([#315](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/315)) ([2636233](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/26362337fa1b6af667d2479d1bfe14a9c7299c26))
+* **infra:** pass an optional Slack webhook to the admin report jobs ([102b33a](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/102b33a7836e81bad2a05828087e8b9095917a17))
+* **infra:** scope the GitHub deploy role to production deploys and SST's services ([c9b978d](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/c9b978daeb74229815439ac0c8a37e24a5dc0f9a))
+* **jobs:** preserve native QStash schedules during dispatcher cutover ([2fbd7f4](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/2fbd7f40f148c106f22129edb85737b28bc6f326))
+* **jobs:** reject ambiguous slot selection and protect the hourly boundary ([a485131](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/a4851315cb31a9de55b5ccc9dc5ba367c1531f54))
+* **jobs:** run every scheduled job through one hourly QStash dispatcher ([bc93ee3](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/bc93ee340ea4dbd4563dd2774e1b32a45f99d29a))
+* **jobs:** transfer one verified production slot to the dispatcher at capacity ([0433692](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/04336921a7cfddb9785c3e03b3d2d33aa1a70a6b))
+* **release:** verify multi-branch recovery and provider cutover ([#316](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/316)) ([c51acf8](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/c51acf8ad7cddf9d52b14021cecfe17fefab4942))
+* **release:** verify recovery and enforce admin session revocation ([#318](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/318)) ([047bf04](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/047bf0419a110ea0253a012ffd2a6c6a852aa91e))
+* **security:** rate-limit per CloudFront-verified client and keep auth limits in Redis ([82a14ca](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/82a14caff3a8c6ebdd6be53a2fbc070ee3aae61b))
+* **web:** log an undelivered contact enquiry at error level ([d2aedbc](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/d2aedbceab90dbbda41d6bd79a65c6a3cbaf7bbf))
+* **web:** render first-viewport content before hydration and cut 3 MB of icons ([18871f3](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/18871f30f058842a301e3e5b3d24fbd3fd24b18b))
+
+
+### ⚡ Performance
+
+* **web:** read the booking checks' data in one round trip ([cdb8326](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/cdb8326e7faf514f99a0c3468eb5f5f6930ace3e))
+
+
+### 📚 Documentation
+
+* **aws:** record the one-month region review: stay in Singapore ([b362f33](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/b362f33efd48dcc2091f40af3969b92280c7ce8f))
+* **dns:** record the CAA allowlist, who needs each CA, and a new-subdomain checklist ([9970599](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/9970599c70f32c03ed96151abe499d209de26b92))
+
+
+### 🧪 Tests
+
+* **admin:** wait for the staff edit's single PATCH in people-writes e2e ([d3f8915](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/d3f891576b320cf4781c66f2079cd699530c1167))
+* **ci:** cover the native Bun TOML parser path ([9e838cf](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/9e838cf3a96c0fe9230c5ec4c86de09b339cd902))
+* **db:** verify Gems ordering and branch visibility in one catalogue read ([fe48c83](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/fe48c83cf430cf2035dd4b7e3989c468cf2db422))
+* **jobs:** verify midnight closeout once and select invoice schedules by destination ([3755357](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/3755357f3a8f4403f4cf790636222700916510fa))
+* make browser and IST scheduling fixtures deterministic ([7dfb33f](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/7dfb33ffd3e7664a762af2fd17c7397dfdac9c69))
+* make browser and IST scheduling fixtures deterministic ([a654516](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/a654516bbfd7c1de2cf5862827f13acd255f2f84))
+* **sst:** model chainable secret outputs in rehearsal ([3df43b3](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/3df43b30b4dc44a20e031d49456c63f0b40483bb))
+
+
+### ⚙️ CI
+
+* **lighthouse:** restore the 0.95 performance gate for the customer site ([4728931](https://github.com/royalglowsalonspa/theroyalglow-webapp/commit/47289315a641861b04d49ab04dea3fb1e2b27392))
+
 ## [0.4.0](https://github.com/royalglowsalonspa/theroyalglow-webapp/compare/v0.3.2...v0.4.0) (2026-11-24)
 
 
