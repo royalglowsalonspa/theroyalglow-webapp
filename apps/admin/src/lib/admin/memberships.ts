@@ -18,7 +18,7 @@
  *
  * Features / Functionality :
  * - MembershipListRow / MembershipDetailData / MembershipTier(List) types
- * - freeMinutesOf() — total less used and held minutes
+ * - freeMinutesOf() — total less used, held and refunded minutes
  * - minutesToHM() / daysUntil() / daysBetweenISO() / saleFormProblem()
  * - rupeesToPaise() / paiseToRupeesText() for the price fields
  * - todayISTDateString() for default form values
@@ -78,6 +78,8 @@ interface MembershipBase {
   usedHoursMinutes: number
   /** Held by sessions booked or in progress until they complete or are cancelled. */
   reservedMinutes: number
+  /** Given up for refunds of the purchase (credit notes); absent on older payloads. */
+  surrenderedMinutes?: number
   startsAt: string
   expiresAt: string
   status: string
@@ -234,16 +236,22 @@ export const MEMBERSHIP_PAYMENT_METHODS = [
 
 export type MembershipPaymentMethod = (typeof MEMBERSHIP_PAYMENT_METHODS)[number]['value']
 
-// The minutes a membership can still give a new session: neither used nor
-// held for a session booked or in progress. Never negative.
+// The minutes a membership can still give a new session: neither used, held
+// for a session booked or in progress, nor given up for a refund. Never negative.
 export function freeMinutesOf(m: {
   totalHoursMinutes: number
   usedHoursMinutes: number
   reservedMinutes?: number
+  surrenderedMinutes?: number
 }): number {
   return Math.max(
     0,
-    remainingMinutes(m.totalHoursMinutes, m.usedHoursMinutes, m.reservedMinutes ?? 0),
+    remainingMinutes(
+      m.totalHoursMinutes,
+      m.usedHoursMinutes,
+      m.reservedMinutes ?? 0,
+      m.surrenderedMinutes ?? 0,
+    ),
   )
 }
 

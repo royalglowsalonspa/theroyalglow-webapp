@@ -34,9 +34,49 @@ describe('frozen draft GSTIN totals', () => {
         sgstPaise: 1800,
         gstPaise: 3600,
       },
+      // A package saved before close packages held credit notes.
+      credited: null,
+      netGstPaise: null,
       exceptionCount: 1,
       provisionalCount: 1,
     })
+  })
+
+  test('nets the reviewed credit notes for the selected GSTIN', () => {
+    const groups = [group(gstin), group(gstin)]
+    const credit = {
+      ...group(gstin),
+      lineCount: 1,
+      taxablePaise: 2000,
+      cgstPaise: 50,
+      sgstPaise: 50,
+      gstPaise: 100,
+    }
+    const creditNotes = {
+      groups: [credit, { ...credit, gstin: 'other' }, { ...credit, reviewStatus: 'provisional' }],
+    }
+    const gst = { groups, groupCount: 2, exceptionCount: 0, provisional: { invoiceCount: 0 } }
+    expect(readGstinDraftTotals({ gst, creditNotes }, gstin)).toEqual({
+      totals: {
+        lineCount: 4,
+        taxablePaise: 20000,
+        cgstPaise: 1800,
+        sgstPaise: 1800,
+        gstPaise: 3600,
+      },
+      credited: { lineCount: 1, taxablePaise: 2000, cgstPaise: 50, sgstPaise: 50, gstPaise: 100 },
+      netGstPaise: 3500,
+      exceptionCount: 0,
+      provisionalCount: 0,
+    })
+    // An empty credit-note list is a known zero, not an unknown.
+    expect(readGstinDraftTotals({ gst, creditNotes: { groups: [] } }, gstin)?.netGstPaise).toBe(
+      3600,
+    )
+    // Credit notes whose components disagree make the whole draft unreadable.
+    expect(
+      readGstinDraftTotals({ gst, creditNotes: { groups: [{ ...credit, gstPaise: 99 }] } }, gstin),
+    ).toBeNull()
   })
 
   test('preserves a known zero separately from unavailable or truncated groups', () => {

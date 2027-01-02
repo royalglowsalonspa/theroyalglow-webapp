@@ -122,7 +122,9 @@ function ActiveMembershipCard({
   membership: ActiveMembership
   sessions: MembershipSession[]
 }) {
-  const total = membership.totalHoursMinutes
+  // Minutes refunded to the customer (credit notes on the purchase) are no
+  // longer part of the membership: the total shown is what remains bought.
+  const total = Math.max(0, membership.totalHoursMinutes - membership.surrenderedMinutes)
   const used = Math.min(membership.usedHoursMinutes, total)
   // Held for sessions booked or in progress: not used yet, not free either.
   const held = Math.min(membership.reservedMinutes, total - used)
@@ -411,6 +413,9 @@ function PastMemberships({ memberships }: { memberships: PastMembership[] }) {
                           {' · '}
                           {formatHoursMinutes(m.usedHoursMinutes)} of{' '}
                           {formatHoursMinutes(m.totalHoursMinutes)} used
+                          {m.surrenderedMinutes > 0
+                            ? ` · ${formatHoursMinutes(m.surrenderedMinutes)} refunded`
+                            : ''}
                         </p>
                       </div>
                       <span className="whitespace-nowrap font-ui text-[11px] uppercase tracking-[0.5px] text-warm-stone">

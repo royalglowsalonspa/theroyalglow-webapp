@@ -63,7 +63,10 @@ import { type CompleteBookingInput, completeBookingSchema } from '@rgss/types'
 import { assertRenderedBranch, requireBranchRole } from '@/lib/api/branch-context'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
 import { invoiceTaxFor, serviceSacCodes } from '@/lib/api/invoice-tax'
-import { selectAutomaticInvoiceDelivery } from '@/lib/invoices/issue-event-transport'
+import {
+  queueInvoicePublish,
+  selectAutomaticInvoiceDelivery,
+} from '@/lib/invoices/issue-event-transport'
 import { enqueueJob } from '@/lib/jobs/enqueue'
 import { publishBookingEvent } from '@/lib/realtime/publish'
 
@@ -210,6 +213,8 @@ async function completeSession(
     )
   }
 
+  // The ₹0 usage record reaches the invoice portal for its register; no email.
+  await queueInvoicePublish()
   await publishBookingEvent({
     bookingId: existing.id,
     branchId: existing.branchId,
@@ -455,10 +460,10 @@ export const POST = withErrorHandler(
     // settings are a 409, never a guess.
     const settlement = await getSettlementSetting()
 
+    // Whether the invoice portal emails this invoice is decided in the issuing
+    // statement from the branch's own setting (see invoice-issue.ts).
     const automaticDelivery =
-      tax.taxReviewStatus === 'reviewed'
-        ? selectAutomaticInvoiceDelivery(existing.branchId, tax.taxPointAt, existing.customerEmail)
-        : undefined
+      tax.taxReviewStatus === 'reviewed' ? selectAutomaticInvoiceDelivery() : undefined
 
     // Persist atomically (Req 12.1): booking → completed + the next invoice
     // number + the invoice with its issuer and tax facts + gems + status log in
@@ -533,9 +538,11 @@ export const POST = withErrorHandler(
     }
 
     // Keep the PDF available in Admin for every service invoice. The job reads
-    // the saved delivery owner before attempting any legacy email.
+    // the saved delivery owner before attempting any legacy email. The invoice
+    // portal gets the issued invoice now instead of on the next 15-minute sweep.
     if (result.invoice) {
       await enqueueJob('/api/jobs/invoice-pdf', { invoiceId: result.invoice.id }, 0)
+      await queueInvoicePublish()
     }
 
     // Best-effort: schedule the post-service follow-up to run +24h. enqueueJob

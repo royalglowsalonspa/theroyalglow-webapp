@@ -265,5 +265,7 @@ export const config = {
   // next/image optimiser can fetch the source file — otherwise the gate
   // redirects the image request and next/image receives a non-image response
   // ("isn't a valid image … received null").
-  matcher: ['/((?!_next|favicon.ico|logo.png|api/health|api/auth|api/jobs).*)'],
+  // `api/invoice-portal` is excluded for the same reason: the invoice portal
+  // signs its requests (verifyPortalCommand) and has no Admin session.
+  matcher: ['/((?!_next|favicon.ico|logo.png|api/health|api/auth|api/jobs|api/invoice-portal/).*)'],
 }

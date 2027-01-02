@@ -101,13 +101,15 @@ export const notificationStatusEnum = pgEnum('notification_status', ['pending', 
 
 // A gems movement. 'returned' gives back the gems of a free service that
 // didn't happen (rejected, cancelled or missed), to the batches they came from
-// (settlement.md).
+// (settlement.md). 'reversed' takes back unspent gems of a batch whose invoice
+// a credit note reduced (finance-platform FD-4, migration 0052).
 export const loyaltyTxTypeEnum = pgEnum('loyalty_tx_type', [
   'earned',
   'redeemed',
   'expired',
   'adjusted',
   'returned',
+  'reversed',
 ])
 
 export const staffDesignationEnum = pgEnum('staff_designation', [
