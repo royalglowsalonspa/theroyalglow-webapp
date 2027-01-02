@@ -16,7 +16,7 @@
  * Responsibilities :
  * - List the branch's staff from GET /api/staff/all via useAsyncData
  * - Add staff: GET /api/staff/candidates + POST /api/staff
- * - Edit: PATCH /api/staff/[id] + PUT /api/staff/[id]/services in one save
+ * - Edit: one PATCH /api/staff/[id], carrying serviceIds only when they changed
  * - Remove: GET /api/staff/[id] (upcoming bookings) + POST /api/staff/[id]/remove
  *
  * Features / Functionality :
