@@ -46,7 +46,7 @@ import { getBranchPeople, getWeeklyBranchReports } from '@rgss/db/queries'
 import { createLogger } from '@rgss/logger'
 import { pingHeartbeat } from '@/lib/jobs/heartbeat'
 import { verifyQStashSignature } from '@/lib/jobs/verify'
-import { deliverBranchReports } from '@/lib/reports/deliver'
+import { deliverBranchReports, deliveredToNobody } from '@/lib/reports/deliver'
 
 // Job 14 — Weekly Summary Report (QStash scheduled, `30 2 * * 1` UTC = Monday
 // 8:00 AM IST). Same shape as the daily report but over the last 7 days, plus
@@ -122,7 +122,15 @@ export const POST = async (req: Request) => {
       summary: formatWeeklySummary(current.periodStart, current.periodEnd, summaryLines),
       developerEmail: people.developer?.email ?? null,
     })
-    logger.info('[job:weekly-report] sent', { branches: plan.branchIds.length, ...result })
+    const details = { branches: plan.branchIds.length, ...result }
+    if (deliveredToNobody(result)) {
+      logger.warn(
+        '[job:weekly-report] reached nobody: no Owner, Manager, Developer or Slack target',
+        details,
+      )
+    } else {
+      logger.info('[job:weekly-report] sent', details)
+    }
 
     await pingHeartbeat('NIGHTLY_SALES')
     return Response.json({ success: true, branches: plan.branchIds.length, ...result })

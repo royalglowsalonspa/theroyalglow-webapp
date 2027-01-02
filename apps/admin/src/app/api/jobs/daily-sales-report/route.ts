@@ -47,7 +47,7 @@ import { getBranchPeople, getDailyBranchReports } from '@rgss/db/queries'
 import { createLogger } from '@rgss/logger'
 import { pingHeartbeat } from '@/lib/jobs/heartbeat'
 import { verifyQStashSignature } from '@/lib/jobs/verify'
-import { deliverBranchReports } from '@/lib/reports/deliver'
+import { deliverBranchReports, deliveredToNobody } from '@/lib/reports/deliver'
 
 // Job 13 — Daily Sales Report (QStash scheduled, `0 17 * * *` UTC = 10:30 PM
 // IST).
@@ -106,7 +106,15 @@ export const POST = async (req: Request) => {
       summary: formatDailySummary(report.date, summaryLines),
       developerEmail: people.developer?.email ?? null,
     })
-    logger.info('[job:daily-sales-report] sent', { branches: plan.branchIds.length, ...result })
+    const details = { branches: plan.branchIds.length, ...result }
+    if (deliveredToNobody(result)) {
+      logger.warn(
+        '[job:daily-sales-report] reached nobody: no Owner, Manager, Developer or Slack target',
+        details,
+      )
+    } else {
+      logger.info('[job:daily-sales-report] sent', details)
+    }
 
     await pingHeartbeat('NIGHTLY_SALES')
     return Response.json({ success: true, branches: plan.branchIds.length, ...result })
