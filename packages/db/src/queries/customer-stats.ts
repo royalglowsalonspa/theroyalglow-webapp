@@ -82,15 +82,23 @@ export function customerStatsRefreshSql(customerIds: StatsTarget): SQL {
        WHERE i.payment_status = 'paid'
        GROUP BY i.customer_id
     ),
+    credits AS (
+      SELECT cn.customer_id,
+             sum(cn.amount_paise)::int AS credited_paise
+        FROM credit_note cn
+        JOIN target t ON t.user_id = cn.customer_id
+       GROUP BY cn.customer_id
+    ),
     computed AS (
       SELECT t.user_id,
              COALESCE(v.total_visits, 0)      AS total_visits,
-             COALESCE(s.total_spent_paise, 0) AS total_spent_paise,
+             COALESCE(s.total_spent_paise, 0) - COALESCE(cr.credited_paise, 0) AS total_spent_paise,
              v.first_visit_at,
              v.last_visit_at
         FROM target t
         LEFT JOIN visits v ON v.customer_id = t.user_id
         LEFT JOIN spend  s ON s.customer_id = t.user_id
+        LEFT JOIN credits cr ON cr.customer_id = t.user_id
     )
     UPDATE customer_profile cp
        SET total_visits      = c.total_visits,

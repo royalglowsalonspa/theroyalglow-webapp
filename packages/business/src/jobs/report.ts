@@ -62,6 +62,12 @@ export type CustomerCounts = {
   returning: number
 }
 
+/** Credit notes issued in the period: refunds approved in the invoice portal. */
+export type CreditNoteFigures = {
+  count: number
+  totalPaise: number
+}
+
 export type DailyReportData = {
   date: Date
   services: ReportService[]
@@ -70,6 +76,8 @@ export type DailyReportData = {
   bookings: BookingCounts
   customers: CustomerCounts
   membershipSessions: number
+  /** Absent or zero: no credit-note lines in the report. */
+  creditNotes?: CreditNoteFigures
 }
 
 export type WeeklyReportData = DailyReportData & {
@@ -124,13 +132,24 @@ function formatServices(services: ReportService[]): string {
   return ['🛎️ Services Performed', ...lines].join('\n')
 }
 
-function formatRevenue(revenue: RevenueSplit): string {
+// "Credit notes (2):  -₹1,000.00" and the net, only when there were any.
+function creditNoteLines(revenue: RevenueSplit, creditNotes?: CreditNoteFigures): string[] {
+  if (!creditNotes?.count) return []
+  const net = revenue.totalPaise - creditNotes.totalPaise
+  return [
+    labelLine(`Credit notes (${creditNotes.count}):`, `-${formatINR(creditNotes.totalPaise)}`),
+    labelLine('Net of credit notes:', net < 0 ? `-${formatINR(-net)}` : formatINR(net)),
+  ]
+}
+
+function formatRevenue(revenue: RevenueSplit, creditNotes?: CreditNoteFigures): string {
   return [
     '💰 Revenue',
     labelLine('Salon services:', formatINR(revenue.salonPaise)),
     labelLine('SPA services:', formatINR(revenue.spaPaise)),
     labelLine('Membership purchases:', formatINR(revenue.membershipPaise)),
     labelLine('Total collected:', formatINR(revenue.totalPaise)),
+    ...creditNoteLines(revenue, creditNotes),
   ].join('\n')
 }
 
@@ -156,7 +175,7 @@ function formatBody(data: ReportFigures, previous?: ReportFigures): string {
   return [
     formatServices(data.services),
     '',
-    formatRevenue(data.revenue),
+    formatRevenue(data.revenue, data.creditNotes),
     ...formatIssuerRevenue(data.issuerRevenue, previous?.issuerRevenue),
     '',
     formatBookings(data.bookings),
@@ -293,6 +312,12 @@ function sumFigures(lines: readonly ReportFigures[]): ReportFigures {
     total.customers.newCount += f.customers.newCount
     total.customers.returning += f.customers.returning
     total.membershipSessions += f.membershipSessions
+    if (f.creditNotes?.count) {
+      const credited = total.creditNotes ?? { count: 0, totalPaise: 0 }
+      credited.count += f.creditNotes.count
+      credited.totalPaise += f.creditNotes.totalPaise
+      total.creditNotes = credited
+    }
   }
   return total
 }
@@ -301,6 +326,7 @@ function summaryBlock(title: string, figures: ReportFigures, previous?: ReportFi
   const lines = [
     title,
     labelLine('Total collected:', formatINR(figures.revenue.totalPaise)),
+    ...creditNoteLines(figures.revenue, figures.creditNotes),
     labelLine('Completed:', String(figures.bookings.completed)),
     labelLine('No-shows:', String(figures.bookings.noShows)),
     labelLine('Cancelled:', String(figures.bookings.cancelled)),

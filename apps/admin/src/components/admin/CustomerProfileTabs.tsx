@@ -86,6 +86,8 @@ export interface MembershipRow {
   usedHoursMinutes: number
   /** Held by sessions booked or in progress; absent on older responses. */
   reservedMinutes?: number
+  /** Refunded with credit notes on the purchase; absent on older responses. */
+  surrenderedMinutes?: number
   startsAt: string | null
   expiresAt: string | null
 }
@@ -604,7 +606,8 @@ function MembershipCard({
   membership: MembershipRow
   highlight: boolean
 }) {
-  const total = membership.totalHoursMinutes
+  // Minutes refunded with a credit note on the purchase are no longer part of it.
+  const total = Math.max(0, membership.totalHoursMinutes - (membership.surrenderedMinutes ?? 0))
   const used = Math.min(membership.usedHoursMinutes, total)
   // Held by sessions booked or in progress: not used yet, not free either.
   const held = Math.min(membership.reservedMinutes ?? 0, total - used)
