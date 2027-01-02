@@ -49,8 +49,8 @@ export default function manifest(): MetadataRoute.Manifest {
       // the standard home-screen icon) and once as "maskable" (adaptive
       // launchers). Next's Manifest type only accepts a single purpose literal
       // per entry, so the two purposes cannot be combined on one entry.
-      // favicon.ico, icon0.svg, icon1.png, and apple-icon.png live in app/ and
-      // are auto-emitted by Next's metadata file conventions (not part of this
+      // favicon.ico, icon1.png, and apple-icon.png live in app/ and are
+      // auto-emitted by Next's metadata file conventions (not part of this
       // web-app manifest).
       {
         src: '/icons/icon-192.png',

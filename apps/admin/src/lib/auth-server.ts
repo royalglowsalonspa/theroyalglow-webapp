@@ -26,6 +26,8 @@
  * - Cookie-based session caching (5-min TTL)
  * - Cross-subdomain cookie scope `.theroyalglow.in` (prod), omitted in local dev
  * - Admin dashboard via @better-auth/infra dash plugin
+ * - Rate limits in Upstash Redis, keyed by the CloudFront-verified viewer IP;
+ *   the auth route strips any address header the edge secret doesn't vouch for
  *
  * Tech Stack   : TypeScript, Better Auth, Drizzle ORM, Neon PostgreSQL
  * Layer        : API Infrastructure
@@ -38,11 +40,14 @@
  *   and OMITTED in local dev so cookies still bind to `localhost`.
  ************************************************************/
 
-import { buildCrossSubdomainAdvanced } from '@rgss/business'
+import { buildCrossSubdomainAdvanced, CLIENT_IP_HEADER } from '@rgss/business'
 import { db } from '@rgss/db'
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { createAuthRateLimitStorage } from './auth-rate-limit'
 import { authDatabaseSchema, createAuthSchemaOptions } from './auth-schema-options'
+
+const rateLimitStorage = createAuthRateLimitStorage('auth:admin')
 
 export const auth = betterAuth({
   ...createAuthSchemaOptions({
@@ -64,7 +69,20 @@ export const auth = betterAuth({
       maxAge: 5 * 60,
     },
   },
-  advanced: buildCrossSubdomainAdvanced(process.env.COOKIE_DOMAIN, process.env.NODE_ENV),
+  advanced: {
+    ...buildCrossSubdomainAdvanced(process.env.COOKIE_DOMAIN, process.env.NODE_ENV),
+    // X-Forwarded-For is viewer-controlled; read only the verified address.
+    ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+  },
+  // Better Auth's defaults (production only): 100 requests per 10 s per IP and
+  // path, and 3 per 10 s for sign-in. Without Redis it keeps them in memory.
+  rateLimit: {
+    ...(rateLimitStorage && { customStorage: rateLimitStorage }),
+    // The middleware checks every page's session with its own request back
+    // through CloudFront, so all of those share the Lambda's address. Limiting
+    // them would sign staff out at busy moments; the route stays unlimited.
+    customRules: { '/get-session': false },
+  },
 })
 
 export type Session = typeof auth.$Infer.Session
