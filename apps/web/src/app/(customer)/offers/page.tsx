@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 04-06-2026 & Updated - 08-06-2026
+ * Date         : Created - 04-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : OffersPage
@@ -9,7 +9,7 @@
  * Description  : Lists active marketing offers from Payload CMS with optional
  *                category filtering. Falls back to curated offers when the CMS
  *                is unconfigured, unreachable, or empty. Rebuilt on the
- *                shadcn/ui Button + Badge primitives with motion Reveal.
+ *                shadcn/ui Button + Badge primitives.
  *
  * Responsibilities :
  * - Fetch active CMS offers (validity-window filtered)
@@ -22,14 +22,16 @@
  * - Empty state when no offers match the filter
  *
  * Tech Stack   : React (server), Next.js 16 (App Router), Tailwind CSS v4,
- *                shadcn/ui, motion
+ *                shadcn/ui
  * Layer        : Presentation
  *
  * Dependencies : OfferBookButton, JsonLd, SEO helpers, @/lib/cms/client,
- *                @/components/ui/{button,badge}, @/components/ui/motion/reveal
+ *                @/components/ui/{button,badge}
  *
  * Notes        :
  * - Marketing offers from Payload; separate from Drizzle booking redemptions.
+ * - No scroll Reveal: the heading and the first row of offers are in the
+ *   first viewport, and a Reveal renders at opacity 0 until hydration (#338).
  ************************************************************/
 
 import type { Metadata } from 'next'
@@ -38,7 +40,6 @@ import { OfferBookButton } from '@/components/offers/OfferBookButton'
 import { JsonLd } from '@/components/seo/JsonLd'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Reveal, RevealGroup, RevealItem } from '@/components/ui/motion/reveal'
 import { getActiveOffers } from '@/lib/cms/client'
 import type { Offer } from '@/lib/cms/types'
 import { SITE_URL } from '@/lib/seo/business'
@@ -98,7 +99,7 @@ export default async function OffersPage({
       <JsonLd data={breadcrumbJsonLd([{ name: 'Home', url: SITE_URL }, { name: 'Offers' }])} />
 
       <section aria-labelledby="offers-heading" className="px-5">
-        <Reveal className="mx-auto mt-6 max-w-[1278px] lg:mt-10" as="div">
+        <div className="mx-auto mt-6 max-w-[1278px] lg:mt-10">
           <h1
             id="offers-heading"
             className="font-display font-black text-[clamp(40px,6vw,72px)] leading-[1.03] tracking-[-1.44px] text-cocoa-dark"
@@ -128,15 +129,15 @@ export default async function OffersPage({
               )
             })}
           </nav>
-        </Reveal>
+        </div>
       </section>
 
       <section aria-label="Current offers" className="px-5 pb-20">
         <div className="mx-auto max-w-[1278px]">
           {offers.length > 0 ? (
-            <RevealGroup className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
               {offers.map((offer) => (
-                <RevealItem key={offer.id}>
+                <div key={offer.id}>
                   <article className="group relative h-[360px] overflow-hidden rounded-xl md:h-[420px]">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -177,9 +178,9 @@ export default async function OffersPage({
                       />
                     </div>
                   </article>
-                </RevealItem>
+                </div>
               ))}
-            </RevealGroup>
+            </div>
           ) : (
             <div className="py-16 text-center">
               <p className="font-sans text-[17px] leading-[1.6] text-warm-gray">
