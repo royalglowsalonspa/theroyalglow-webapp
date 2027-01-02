@@ -49,7 +49,7 @@
  ************************************************************/
 
 import { SERVICE_DURATION_MINUTES } from '@rgss/types'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import type { CollectionBeforeChangeHook, CollectionBeforeValidateHook } from 'payload'
 import { ValidationError } from 'payload'
 import { describe, expect, it } from 'vitest'
@@ -186,8 +186,8 @@ function serviceDocWithDuration(durationMinutes: string | number): PayloadServic
 // ─── Property 1: Slug Generation Correctness (Services) ─────────────────────
 
 describe('Property 1: Slug Generation Correctness (Services) — Requirements 1.7', () => {
-  it('always derives a lowercase, URL-safe, non-empty hyphen-separated slug', () => {
-    fc.assert(
+  it('always derives a lowercase, URL-safe, non-empty hyphen-separated slug', async () => {
+    await fc.assert(
       fc.property(serviceNameArb, (name) => {
         const slug = runSlugHook({ name }, 'create').slug
 
@@ -202,8 +202,8 @@ describe('Property 1: Slug Generation Correctness (Services) — Requirements 1.
     )
   })
 
-  it('is idempotent — feeding a generated slug back as the name reproduces it', () => {
-    fc.assert(
+  it('is idempotent — feeding a generated slug back as the name reproduces it', async () => {
+    await fc.assert(
       fc.property(serviceNameArb, (name) => {
         const first = runSlugHook({ name }, 'create').slug as string
         const second = runSlugHook({ name: first }, 'create').slug
@@ -214,8 +214,8 @@ describe('Property 1: Slug Generation Correctness (Services) — Requirements 1.
     )
   })
 
-  it('never overwrites a slug the editor supplied', () => {
-    fc.assert(
+  it('never overwrites a slug the editor supplied', async () => {
+    await fc.assert(
       fc.property(serviceNameArb, serviceNameArb, (name, otherName) => {
         const explicit = runSlugHook({ name: otherName }, 'create').slug as string
 
@@ -225,8 +225,8 @@ describe('Property 1: Slug Generation Correctness (Services) — Requirements 1.
     )
   })
 
-  it('only generates on create — an update never invents a slug', () => {
-    fc.assert(
+  it('only generates on create — an update never invents a slug', async () => {
+    await fc.assert(
       fc.property(serviceNameArb, (name) => {
         expect(runSlugHook({ name }, 'update').slug).toBeUndefined()
       }),
@@ -243,10 +243,10 @@ describe('Property 2: Duration Value Correctness — Requirements 1.9, 1.13', ()
     expect(durationOptionValues()).toEqual(DURATIONS.map((minutes) => String(minutes)))
   })
 
-  it('coerces every accepted option to that positive integer, never NaN', () => {
+  it('coerces every accepted option to that positive integer, never NaN', async () => {
     const accepted = new Set(durationOptionValues())
 
-    fc.assert(
+    await fc.assert(
       fc.property(durationArb, (minutes) => {
         const optionValue = String(minutes)
         expect(accepted.has(optionValue)).toBe(true)
@@ -263,11 +263,11 @@ describe('Property 2: Duration Value Correctness — Requirements 1.9, 1.13', ()
     )
   })
 
-  it('accepts a candidate duration if and only if it is a member of the set', () => {
+  it('accepts a candidate duration if and only if it is a member of the set', async () => {
     const accepted = new Set(durationOptionValues())
     const allowed = new Set<number>(DURATIONS)
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: -600, max: 600 }), (candidate) => {
         // The select field is the only gate: a value outside the constant has no
         // option, so Payload rejects it before any sync write can happen.
@@ -293,8 +293,8 @@ describe('Property 2: Duration Value Correctness — Requirements 1.9, 1.13', ()
 // ─── Property 4: Gems Conditional Validation ────────────────────────────────
 
 describe('Property 4: Gems Conditional Validation — Requirements 1.11', () => {
-  it('accepts exactly the valid gems combinations and rejects every other one', () => {
-    fc.assert(
+  it('accepts exactly the valid gems combinations and rejects every other one', async () => {
+    await fc.assert(
       fc.property(redeemableArb, anyGemsArb, (gemsRedeemable, gemsRequired) => {
         const data: ServiceDraft = { name: 'Haircut', gemsRedeemable, gemsRequired }
 
@@ -309,8 +309,8 @@ describe('Property 4: Gems Conditional Validation — Requirements 1.11', () => 
     )
   })
 
-  it('judges an update on the MERGED document, not the changed fields alone', () => {
-    fc.assert(
+  it('judges an update on the MERGED document, not the changed fields alone', async () => {
+    await fc.assert(
       fc.property(redeemableArb, anyGemsArb, (gemsRedeemable, gemsRequired) => {
         // Toggling an unrelated field on an already gems-redeemable service must
         // reach the same verdict as sending both gems fields together.
@@ -328,8 +328,8 @@ describe('Property 4: Gems Conditional Validation — Requirements 1.11', () => 
     )
   })
 
-  it('rejects clearing gemsRequired on a service that stays redeemable', () => {
-    fc.assert(
+  it('rejects clearing gemsRequired on a service that stays redeemable', async () => {
+    await fc.assert(
       fc.property(positiveGemsArb, (gemsRequired) => {
         const originalDoc: ServiceDraft = { gemsRedeemable: true, gemsRequired }
 

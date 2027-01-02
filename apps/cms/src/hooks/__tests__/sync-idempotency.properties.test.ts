@@ -42,7 +42,7 @@
  *                the mapper against itself would be vacuous.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { service, serviceCategory, txDb } from '../../lib/sync-db'
 import type { PayloadServiceCategoryDoc, PayloadServiceDoc } from '../mappers'
@@ -141,7 +141,7 @@ afterEach(() => {
 describe('Property 12: Sync Write Idempotency — service', () => {
   it('converges on ONE row for N create-path applications, keeping the first createdAt', async () => {
     await fc.assert(
-      fc.asyncProperty(repeatedDocsArb(serviceDocArb), async ({ id, docs }) => {
+      fc.property(repeatedDocsArb(serviceDocArb), async ({ id, docs }) => {
         const fake = freshDb()
 
         // Every application must resolve — a primary-key or unique-constraint
@@ -187,7 +187,7 @@ describe('Property 12: Sync Write Idempotency — service', () => {
 describe('Property 12: Sync Write Idempotency — service_category', () => {
   it('converges on ONE row for N create-path applications, keeping the first createdAt', async () => {
     await fc.assert(
-      fc.asyncProperty(repeatedDocsArb(categoryDocArb), async ({ id, docs }) => {
+      fc.property(repeatedDocsArb(categoryDocArb), async ({ id, docs }) => {
         const fake = freshDb()
 
         for (const doc of docs) {

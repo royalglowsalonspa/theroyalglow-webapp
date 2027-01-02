@@ -36,7 +36,7 @@
  *                writes the derived slug to a `unique` + `index`ed field.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import type { FieldHook } from 'payload'
 import { describe, expect, it } from 'vitest'
 import { Blog } from '../Blog'
@@ -101,8 +101,8 @@ const anyTitleArb = fc.oneof(
 // ─── Property: the slug is always non-empty and URL-safe ────────────────────
 
 describe('Blog slug hook — always yields a non-empty, URL-safe slug', () => {
-  it('never returns an empty slug for any non-empty title', () => {
-    fc.assert(
+  it('never returns an empty slug for any non-empty title', async () => {
+    await fc.assert(
       fc.property(anyTitleArb, (title) => {
         const slug = slugFromTitle(title)
 
@@ -115,8 +115,8 @@ describe('Blog slug hook — always yields a non-empty, URL-safe slug', () => {
     )
   })
 
-  it('never returns an empty slug for an editor-entered slug either', () => {
-    fc.assert(
+  it('never returns an empty slug for an editor-entered slug either', async () => {
+    await fc.assert(
       fc.property(anyTitleArb, (value) => {
         const slug = runSlugHook({ value, title: 'Ignored' })
 
@@ -127,8 +127,8 @@ describe('Blog slug hook — always yields a non-empty, URL-safe slug', () => {
     )
   })
 
-  it('is deterministic — the same title always yields the same slug', () => {
-    fc.assert(
+  it('is deterministic — the same title always yields the same slug', async () => {
+    await fc.assert(
       fc.property(anyTitleArb, (title) => {
         expect(slugFromTitle(title)).toBe(slugFromTitle(title))
       }),
@@ -136,8 +136,8 @@ describe('Blog slug hook — always yields a non-empty, URL-safe slug', () => {
     )
   })
 
-  it('is idempotent — feeding a generated slug back reproduces it', () => {
-    fc.assert(
+  it('is idempotent — feeding a generated slug back reproduces it', async () => {
+    await fc.assert(
       fc.property(anyTitleArb, (title) => {
         const first = slugFromTitle(title)
 
@@ -147,8 +147,8 @@ describe('Blog slug hook — always yields a non-empty, URL-safe slug', () => {
     )
   })
 
-  it('gives distinct degenerate titles distinct slugs', () => {
-    fc.assert(
+  it('gives distinct degenerate titles distinct slugs', async () => {
+    await fc.assert(
       fc.property(degenerateTitleArb, degenerateTitleArb, (first, second) => {
         fc.pre(first !== second)
 
