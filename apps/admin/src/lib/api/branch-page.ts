@@ -21,8 +21,7 @@ import { AppError } from '@rgss/errors'
 import { requireBranchRole } from './branch-context'
 
 export type BranchPageAccess =
-  | { ok: true; branch: AccessibleBranch }
-  | { ok: false; message: string }
+  { ok: true; branch: AccessibleBranch } | { ok: false; message: string }
 
 /** The active branch a page renders for, or why the person can't open it. */
 export async function branchForPage(minRole: BranchRole): Promise<BranchPageAccess> {
