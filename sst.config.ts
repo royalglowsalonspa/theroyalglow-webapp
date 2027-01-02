@@ -119,23 +119,17 @@ export default $config({
         )
       }
     }
-    const deliveryPrefix = rehearsal ? 'REHEARSAL_' : isProd ? '' : undefined
-    const deliveryBranch =
-      deliveryPrefix === undefined
-        ? undefined
-        : process.env[`${deliveryPrefix}INVOICE_AUTOMATIC_EMAIL_BRANCH_ID`]?.trim()
-    const deliveryStart =
-      deliveryPrefix === undefined
-        ? undefined
-        : process.env[`${deliveryPrefix}INVOICE_AUTOMATIC_EMAIL_START_AT`]?.trim()
-    if (
-      (deliveryBranch || deliveryStart) &&
-      !(deliveryBranch && deliveryStart && invoiceEventsUrl && invoiceEventsSource)
-    ) {
-      throw new Error(
-        'Set both invoice automatic email cutover settings and the invoice publisher for this stage',
-      )
+    // Credit notes the invoice portal asks for (finance-platform SM-5). Opt-in:
+    // set INVOICE_COMMANDS_SOURCE to the portal's billing source and the
+    // InvoiceCommandsSecret SST secret to the secret the portal signs with.
+    const invoiceCommandsSource = rehearsal
+      ? undefined
+      : process.env.INVOICE_COMMANDS_SOURCE?.trim() || undefined
+    if (isProd && invoiceCommandsSource && invoiceCommandsSource !== 'production') {
+      throw new Error('Set INVOICE_COMMANDS_SOURCE to production, or leave it unset.')
     }
+    // Which branches the invoice portal emails is a per-branch setting in the
+    // admin portal (Users & Roles → Invoice portal), not deployment config.
 
     // ── DNS ────────────────────────────────────────────────────────────────
     // theroyalglow.in is hosted on Cloudflare (blakely/jarred.ns.cloudflare.com)
@@ -366,14 +360,12 @@ event.request.headers['${EDGE_TOKEN_HEADER}'] = { value: '${edgeViewerToken}' };
             INVOICE_EVENTS_ACCESS_CLIENT_SECRET: stageSecret('InvoiceEventsAccessClientSecret')
               .value,
           }),
-        ...(deliveryBranch &&
-          deliveryStart && {
-            INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: deliveryBranch,
-            INVOICE_AUTOMATIC_EMAIL_START_AT: deliveryStart,
-          }),
-        // No DATABASE_URL_UNPOOLED: the admin runtime only uses the pooled
-        // DATABASE_URL. The direct connection is for migrations and DDL, which
-        // run from migrate.yml with their own per-branch secrets (#202).
+        ...(invoiceCommandsSource && {
+          INVOICE_COMMANDS_SOURCE: invoiceCommandsSource,
+          INVOICE_COMMANDS_SECRET: stageSecret('InvoiceCommandsSecret').value,
+        }),
+        // The admin runtime uses the pooled DATABASE_URL. Migrations get the
+        // direct URL from migrate.yml's per-branch secrets (#202).
         // Email + web push belong here too, NOT only on web. This app owns the
         // whole /api/jobs/* surface (reminders, birthday mail, membership
         // alerts, daily/weekly reports) and lib/notifications/dispatch.ts.
