@@ -427,6 +427,36 @@ describe('POST /api/jobs/daily-sales-report', () => {
     expect(slackMock).not.toHaveBeenCalled()
     expect(heartbeatMock).not.toHaveBeenCalled()
   })
+
+  it('warns, instead of logging a send, when the report reached nobody (#200)', async () => {
+    dbMocks.getBranchPeople.mockResolvedValue({
+      branches: [branchRow('branch_rs', 'Rayasandra', {})],
+      developer: null,
+    })
+    slackMock.mockResolvedValue(false)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+
+    const res = await dailyPOST(jobRequest())
+
+    expect(await res.json()).toMatchObject({
+      success: true,
+      emailed: 0,
+      slack: false,
+      developer: false,
+    })
+    const levels = log.mock.calls.map(
+      ([line]) => JSON.parse(String(line)) as { level: string; message: string },
+    )
+    expect(levels).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        message: expect.stringContaining('reached nobody'),
+      }),
+    )
+    expect(levels.some(({ message }) => message.endsWith('] sent'))).toBe(false)
+    expect(heartbeatMock).toHaveBeenCalledWith('NIGHTLY_SALES')
+    log.mockRestore()
+  })
 })
 
 describe('POST /api/jobs/weekly-report', () => {

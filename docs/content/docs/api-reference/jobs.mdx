@@ -30,7 +30,7 @@ report emails, nudges, follow-ups, and stale-state checks. They are hosted in
 All routes are `POST`. "Scheduled" jobs run at the times their crons name;
 "Triggered" jobs are enqueued with a delay by an application event. There are
 **21 scheduled** and **5 triggered** QStash routes under `/api/jobs/*`, plus
-the **job dispatcher** that runs the scheduled ones. One further automation —
+the **job dispatcher** for jobs without native schedules. One further automation —
 the **`pprd` DB sync** — runs as a **GitHub Actions cron** (not an HTTP route,
 so it is not listed here). Schedules and cadences are from
 [`background-jobs.md`](https://github.com/royalglowsalonspa); times shown in IST.
@@ -191,7 +191,7 @@ ping is a **no-op** (the job still succeeds); the helper never throws.
 | `pending-booking-closeout` | `PENDING_CLOSEOUT` | Env var: BETTER_STACK_HEARTBEAT_PENDING_CLOSEOUT |
 | `customer-stats-reconcile` | `CUSTOMER_STATS` | Env var: BETTER_STACK_HEARTBEAT_CUSTOMER_STATS |
 | `settlement-close` | `SETTLEMENT_CLOSE` | Env var: BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE |
-| `dispatch` | `JOB_DISPATCHER` | Env var: BETTER_STACK_HEARTBEAT_JOB_DISPATCHER. Pinged only when every run of the hour was published. Every scheduled job depends on it, so alert on this monitor first. |
+| `dispatch` | `JOB_DISPATCHER` | Env var: BETTER_STACK_HEARTBEAT_JOB_DISPATCHER. Pinged once QStash accepts every assigned run for the hour. |
 
 <Info>
   `invoice-pdf` is the exception — it does **not** ping a heartbeat. Instead it

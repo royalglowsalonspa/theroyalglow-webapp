@@ -7,9 +7,8 @@
  * Scope        : API — Background Jobs
  *
  * Description  : Target of the hourly `job-dispatcher` QStash schedule. It
- *                publishes every default job due in the hour as a QStash
- *                message timed to the job's own cron minute, so one schedule
- *                runs all of them (lib/jobs/dispatch.ts).
+ *                publishes due default jobs without native schedules as
+ *                QStash messages timed to each job's own cron minute.
  *
  * Responsibilities :
  * - Verify the QStash signature before doing any work

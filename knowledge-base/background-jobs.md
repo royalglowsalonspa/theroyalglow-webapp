@@ -713,7 +713,7 @@ read uses `::text::int`.
 | 25 | Settlement close | QStash | `0 19 * * *` UTC = 12:30 AM IST | None |
 | 26 | Staff overrun check | QStash | `*/15 2-16 * * *` UTC = every 15 min, 07:30 AM–10:15 PM IST | web-push (the booking's branch) |
 
-**Total: 26 jobs — 21 QStash scheduled (Job 24's daily sweep included) + 4 QStash triggered + 1 GitHub Actions cron (Job 5).** Job 24 is also queued by role changes. The 21 scheduled jobs share one QStash schedule, the [job dispatcher](#the-job-dispatcher--one-schedule-for-every-scheduled-job).
+**Total: 26 jobs — 21 QStash scheduled (Job 24's daily sweep included) + 4 QStash triggered + 1 GitHub Actions cron (Job 5).** Job 24 is also queued by role changes. The [hourly dispatcher](#the-hourly-job-dispatcher) covers jobs without native schedules.
 
 The invoice PDF render (`/api/jobs/invoice-pdf`) is a fifth QStash-triggered route, enqueued at booking completion; it is part of the synchronous invoice flow rather than a numbered job.
 
@@ -790,7 +790,7 @@ BETTER_STACK_HEARTBEAT_MISSING_MANAGER=
 BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE=
 # Staff overrun check heartbeat (every 15 minutes in the salon day)
 BETTER_STACK_HEARTBEAT_STAFF_OVERRUN=
-# Job dispatcher heartbeat (hourly; every scheduled job runs through it)
+# Hourly dispatcher heartbeat for jobs without native schedules
 BETTER_STACK_HEARTBEAT_JOB_DISPATCHER=
 ```
 
@@ -804,5 +804,8 @@ belong in the stage's secret store.
 | `BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE` | `BetterStackHeartbeatSettlementClose` |
 | `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN` | `BetterStackHeartbeatStaffOverrun` |
 | `BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` | `BetterStackHeartbeatJobDispatcher` |
+| `SLACK_WEBHOOK_URL` | `SlackWebhookUrl` (optional; unset skips Slack, reports still email) |
+
+When a daily or weekly report reaches nobody (no branch Owner or Manager, no Developer, no Slack), the job still succeeds but logs a warning instead of "sent".
 
 `DAILY_REPORT_EMAIL_RECIPIENTS` is retired: report recipients come from branch roles (each branch's Owner and Manager; the Developer for the summary). See [environment-variables.md](./environment-variables.md).

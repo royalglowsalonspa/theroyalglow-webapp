@@ -116,7 +116,8 @@ describeAs(WRITER, 'People write journeys', () => {
       const specialization = edit.getByLabel('Specialization', { exact: true })
       await expect(specialization).toHaveValue('E2E journey')
       await specialization.fill('E2E journey, edited')
-      const saved = waitForApi(page, `/api/staff/${member.id}/services`, 'PUT')
+      // One PATCH saves the profile, and the services too when they changed.
+      const saved = waitForApi(page, `/api/staff/${member.id}`, 'PATCH')
       await edit.getByRole('button', { name: 'Save' }).click()
       expect((await saved).ok(), 'saving the staff member was refused').toBe(true)
       await expect(edit).toHaveCount(0)

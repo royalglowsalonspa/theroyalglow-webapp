@@ -132,9 +132,30 @@ it('uses independent rehearsal settings and preserves production domains and sec
 
   const sites = new Map<string, unknown>()
   const secrets = new Set<string>()
+  const alarms: string[] = []
+  const subscriptions: unknown[] = []
   const dns = vi.fn(() => ({ fixture: 'production DNS' }))
   vi.stubGlobal('$config', (config: unknown) => config)
   vi.stubGlobal('$app', { stage })
+  vi.stubGlobal('aws', {
+    sns: {
+      Topic: class {
+        readonly arn = 'arn:aws:sns:ap-southeast-1:012345678901:fixture'
+      },
+      TopicSubscription: class {
+        constructor(_name: string, args: unknown) {
+          subscriptions.push(args)
+        }
+      },
+    },
+    cloudwatch: {
+      MetricAlarm: class {
+        constructor(_name: string, args: { name: string }) {
+          alarms.push(args.name)
+        }
+      },
+    },
+  })
   vi.stubGlobal('sst', {
     Secret: class {
       readonly value: string | { apply: (convert: (input: string) => unknown) => unknown }
@@ -153,6 +174,13 @@ it('uses independent rehearsal settings and preserves production domains and sec
     aws: {
       Nextjs: class {
         readonly url = 'https://fixture.example.com'
+        readonly nodes = {
+          server: { apply: (read: (fn: { name: string }) => unknown) => read({ name: 'server' }) },
+          revalidationQueue: {
+            apply: (read: (queue: unknown) => unknown) =>
+              read({ nodes: { queue: { name: 'revalidation' } } }),
+          },
+        }
 
         constructor(name: string, options: unknown) {
           sites.set(name, options)
@@ -186,7 +214,6 @@ it('uses independent rehearsal settings and preserves production domains and sec
       BETTER_AUTH_URL: 'https://admin.staging.example.com',
       COOKIE_DOMAIN: '.staging.example.com',
       NEXT_PUBLIC_WEB_ORIGIN: 'https://web.staging.example.com',
-      DATABASE_URL_UNPOOLED: `postgresql://fixture@${neonHost}/test`,
       ABLY_PRIVATE_KEY: 'staging-app.fixture:synthetic',
       QSTASH_URL: inputs.REHEARSAL_QSTASH_URL,
       INVOICING_SERVICE_URL: invoiceStagingOrigin,
@@ -208,19 +235,39 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID')
+  // The admin runtime takes only the pooled URL, even when the deploy shell
+  // has a direct one (#202).
+  expect(sites.get('Admin')).not.toHaveProperty('environment.DATABASE_URL_UNPOOLED')
   expect(secrets).toContain('RehearsalInvoiceRosterSecret')
   expect(secrets).toContain('RehearsalInvoicePdfAccessClientId')
   expect(secrets).toContain('RehearsalInvoicePdfAccessClientSecret')
   expect(secrets).toContain('RehearsalInvoiceEventsSecret')
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientId')
   expect(secrets).toContain('RehearsalInvoiceEventsAccessClientSecret')
+  // CloudWatch alarms are production-only (#197).
+  expect(alarms).toEqual([])
 
   sites.clear()
   secrets.clear()
   vi.stubGlobal('$app', { stage: 'production' })
   vi.stubEnv('QSTASH_URL', 'https://qstash-us-east-1.upstash.io')
   vi.stubEnv('INVOICING_SERVICE_URL', 'https://invoice.theroyalglow.in')
+  vi.stubEnv('ALARM_EMAIL', 'alerts@example.com')
   await sstConfig.run?.()
+  expect(alarms.sort()).toEqual(
+    [
+      'rgss-web-server-errors',
+      'rgss-web-server-throttles',
+      'rgss-web-isr-revalidation-backlog',
+      'rgss-admin-server-errors',
+      'rgss-admin-server-throttles',
+      'rgss-admin-isr-revalidation-backlog',
+    ].sort(),
+  )
+  expect(subscriptions).toEqual([
+    expect.objectContaining({ protocol: 'email', endpoint: 'alerts@example.com' }),
+  ])
+  vi.stubEnv('ALARM_EMAIL', undefined)
   expect(dns).toHaveBeenCalledOnce()
   expect(secrets).toContain('DatabaseUrl')
   expect(secrets).not.toContain('RehearsalDatabaseUrl')

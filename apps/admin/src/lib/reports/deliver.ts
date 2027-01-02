@@ -78,3 +78,12 @@ export async function deliverBranchReports(params: {
 
   return { emailed, planned: params.plan.deliveries.length, slack, developer }
 }
+
+/**
+ * Whether a report reached nobody: no branch email accepted, no Slack post
+ * and no Developer summary. The job still succeeds, so this is the only sign
+ * that branch roles or SLACK_WEBHOOK_URL are missing (#200).
+ */
+export function deliveredToNobody(result: ReportDeliveryResult): boolean {
+  return result.emailed === 0 && !result.slack && !result.developer
+}
