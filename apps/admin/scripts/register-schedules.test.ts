@@ -163,7 +163,11 @@ const endpoints = groupJobs.map((name) => ({ name, url: `${prod}/api/jobs/${name
 const handoffArgs = ['--jobs', 'job-dispatcher', '--reuse-slot', 'lead-followups']
 const handoffTime = Date.parse('2027-01-02T06:14:00Z')
 const nextFollowup = Date.parse('2027-01-03T05:30:00Z')
-function productionInventory() {
+function productionInventory(
+  leadHeaders: NonNullable<Schedule['header']> | null = {
+    'Content-Type': ['application/json'],
+  },
+) {
   return [
     groupSchedule,
     ...registeredDirectly.slice(1).map((key) =>
@@ -171,7 +175,7 @@ function productionInventory() {
         destination: `${prod}/api/jobs/${key}`,
         ...(key === 'lead-followups'
           ? {
-              header: { 'Content-Type': ['application/json'] },
+              ...(leadHeaders === null ? {} : { header: leadHeaders }),
               nextScheduleTime: nextFollowup,
             }
           : {}),
@@ -184,20 +188,18 @@ function productionGroup({ path }: Call) {
   if (path === `/v2/topics/${groupName}`) return Response.json({ name: groupName, endpoints })
 }
 
-const legacyLeadHeaders: NonNullable<Schedule['header']>[] = [
-  { 'Content-Type': ['application/json'] },
-  { 'content-type': ['Application/JSON'] },
-  {},
-]
+const legacyLeadHeaders = [
+  { header: { 'Content-Type': ['application/json'] } },
+  { header: { 'content-type': ['Application/JSON'] } },
+  { header: {} },
+  { header: null },
+] satisfies { header: NonNullable<Schedule['header']> | null }[]
 
 it.each(legacyLeadHeaders)(
   'previews and transfers just the lead slot at capacity with headers %o',
-  async (header) => {
+  async ({ header }) => {
     vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
-    const inventory = productionInventory().map((entry) =>
-      entry.destination.endsWith('/lead-followups') ? { ...entry, header } : entry,
-    )
-    const { calls } = stubProvider(inventory, productionGroup)
+    const { calls } = stubProvider(productionInventory(header), productionGroup)
     const report = vi.fn()
     await registerSchedules(['--dry', ...handoffArgs], prodEnv, report)
     expect(calls.every(({ method }) => method === 'GET')).toBe(true)
