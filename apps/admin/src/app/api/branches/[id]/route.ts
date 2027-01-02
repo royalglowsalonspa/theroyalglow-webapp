@@ -28,7 +28,12 @@
  *                shut-down branch (migration 0011); these routes explain it.
  ************************************************************/
 
-import { shutdownBlockedMessage, shutdownBlockerLines } from '@rgss/business'
+import {
+  branchTransitionRefusal,
+  isBranchTransitionAllowed,
+  shutdownBlockedMessage,
+  shutdownBlockerLines,
+} from '@rgss/business'
 import {
   deleteShutDownBranch,
   getBranchById,
@@ -88,6 +93,19 @@ export const PATCH = withErrorHandler(async (req: Request, ctx: RouteContext) =>
     (expectedStatus === undefined && patch.status !== undefined && patch.status !== existing.status)
   ) {
     throw branchChanged(existing.name)
+  }
+
+  // The branch lifecycle (@rgss/business BRANCH_STATUS_TRANSITIONS): shutdown
+  // is permanent, and an open branch doesn't go back to opens_soon.
+  if (
+    patch.status !== undefined &&
+    patch.status !== existing.status &&
+    !isBranchTransitionAllowed(existing.status, patch.status)
+  ) {
+    throw conflict(
+      ERROR_CODES.CONFLICT,
+      branchTransitionRefusal(existing.name, existing.status, patch.status),
+    )
   }
 
   // Shutting down: everything open there must be resolved first (R1.10).

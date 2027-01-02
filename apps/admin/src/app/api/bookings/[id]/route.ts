@@ -37,7 +37,7 @@
  *   booking_status_log entry (prior → new status + acting user) atomically.
  ************************************************************/
 
-import { assertBranchOpenOn } from '@rgss/business'
+import { assertBranchOpenOn, isBookingTransitionAllowed } from '@rgss/business'
 import {
   approveBooking,
   assignStaff,
@@ -111,7 +111,7 @@ export const PATCH = withErrorHandler(
     if (action.action === 'approve') {
       // pending → confirmed only (Req 11.1, 11.3). Guard the transition in the
       // route before the writer runs.
-      if (existing.status !== 'pending') {
+      if (!isBookingTransitionAllowed(existing.status, 'confirmed')) {
         throw conflict(
           ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
           `Only pending bookings can be approved (current status: "${existing.status}").`,
@@ -161,7 +161,7 @@ export const PATCH = withErrorHandler(
 
     if (action.action === 'reject') {
       // pending → rejected only (Req 11.2, 11.3).
-      if (existing.status !== 'pending') {
+      if (!isBookingTransitionAllowed(existing.status, 'rejected')) {
         throw conflict(
           ERROR_CODES.BOOKING_INVALID_STATUS_TRANSITION,
           `Only pending bookings can be rejected (current status: "${existing.status}").`,

@@ -379,6 +379,13 @@
       "when": 1796121339833,
       "tag": "0053_membership_surrender_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798875574904,
+      "tag": "0054_state_transition_guards",
+      "breakpoints": true
     }
   ]
 }
