@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Workspace } from './check-dependency-overrides'
 import {
   checkBunReleaseAgePolicy,
@@ -161,6 +161,22 @@ describe('native Bun release-age policy', () => {
       '# [install]\n# minimumReleaseAge = 259200\n[install]\n"minimumReleaseAge" = 0\n',
     )
     expect(checkBunReleaseAgePolicy(root, []).join('\n')).toContain('must be 259200 seconds')
+  })
+
+  it('uses the current Bun process to parse policy configuration when available', () => {
+    const source = '[install]\nminimumReleaseAge = 259200\nminimumReleaseAgeExcludes = []\n'
+    const root = configFixture(source)
+    const parse = vi.fn(() => ({
+      install: { minimumReleaseAge: 259200, minimumReleaseAgeExcludes: [] },
+    }))
+
+    vi.stubGlobal('Bun', { TOML: { parse } })
+    try {
+      expect(checkBunReleaseAgePolicy(root, [])).toEqual([])
+      expect(parse).toHaveBeenCalledExactlyOnceWith(source)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('fails closed for missing and malformed native configuration', () => {

@@ -50,8 +50,7 @@ const AUTH_CONTEXT_KEY = 'rgss_auth_context'
 const NO_CONTEXT: Record<string, string> = {}
 
 type SubmissionState =
-  | { status: 'ready' | 'saving' | 'complete' }
-  | { status: 'error'; message: string }
+  { status: 'ready' | 'saving' | 'complete' } | { status: 'error'; message: string }
 
 /** The context saved in sessionStorage, or none when it is missing or unreadable. */
 function readStoredContext(): Record<string, string> {
