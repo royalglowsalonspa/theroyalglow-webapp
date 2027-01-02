@@ -125,6 +125,17 @@ function handoffSchedule(current: Schedule[], targets: ScheduleTarget[]) {
     )
   }
   const { schedule } = target
+  const headers = Object.entries(schedule.header ?? {})
+  // The legacy schedule can declare a JSON content type even with no payload.
+  // Both job handlers verify the raw body without using its content type.
+  const hasCustomHeaders =
+    headers.length > 1 ||
+    headers.some(
+      ([name, values]) =>
+        name.toLowerCase() !== 'content-type' ||
+        values.length !== 1 ||
+        values[0]?.trim().toLowerCase() !== 'application/json',
+    )
   if (
     !schedule.scheduleId ||
     current.filter(({ scheduleId }) => scheduleId === schedule.scheduleId).length !== 1 ||
@@ -138,7 +149,7 @@ function handoffSchedule(current: Schedule[], targets: ScheduleTarget[]) {
     schedule.retryDelayExpression ||
     schedule.labels?.length ||
     schedule.label ||
-    Object.keys(schedule.header ?? {}).length
+    hasCustomHeaders
   ) {
     throw new ScheduleRegistrationError(
       'Refusing to replace a customized or ambiguous lead-followups schedule',
