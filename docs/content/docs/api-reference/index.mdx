@@ -86,12 +86,18 @@ The endpoints reached for most often, in one place.
 | Check availability | GET | `/api/availability?date={YYYY-MM-DD}&branchId={id}` |
 | Submit booking request | POST | `/api/bookings` |
 | Get booking status | GET | `/api/bookings/{id}` |
+| List branch invoices (Admin) | GET | `/api/billing` |
+| View branch reports (Admin) | GET | `/api/reports?range=30d` |
 | Submit campaign lead | POST | `/api/leads` |
 | Health check | GET | `/api/health` |
 
 ## Endpoint groups
 
 <Columns cols={2}>
+  <Card title="Billing & Reports" icon="receipt" href="/content/docs/api-reference/billing-reports">
+    Branch invoices, private PDFs, operating reports, and settlement statements.
+  </Card>
+
   <Card title="Services & Availability" icon="scissors" href="/content/docs/api-reference/services">
     Catalogue, service detail, branches, slot availability.
   </Card>

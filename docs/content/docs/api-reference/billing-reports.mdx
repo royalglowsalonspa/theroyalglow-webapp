@@ -1,0 +1,39 @@
+---
+title: Billing & Reports
+description: Read branch invoices, download private PDFs, and view revenue, booking, and settlement reports.
+icon: receipt
+---
+
+Use the Admin API on `https://admin.theroyalglow.in` with a signed-in staff
+session. Select the branch in Admin before requesting its invoices or reports.
+
+| Method and path | Access | Response |
+| --- | --- | --- |
+| `GET /api/billing` | Receptionist or above in the active branch | Branch invoice rows and pagination metadata. |
+| `GET /api/billing/{id}` | Receptionist or above in the active branch | One invoice and its details. |
+| `GET /api/billing/{id}/pdf` | Receptionist or above in the active branch | A private `application/pdf` attachment when the stored PDF is available. |
+| `GET /api/reports` | Manager or above in the active branch | Revenue summary and trend, booking counts by status, top services, and settlement summary. |
+| `GET /api/settlements` | Owner for their branches, Developer across branches | Monthly statements and open balances within the viewer's scope. |
+
+## Reports
+
+Open **Reports** in Admin to view the active branch. The dashboard offers
+`7d`, `30d`, `90d`, and `mtd`. API callers can also send an explicit pair of
+`from` and `to` dates in `YYYY-MM-DD` format. Reporting follows IST business
+dates, and the JSON response reports amounts in integer paise.
+
+`GET /api/reports?range=30d` returns `branchId`, `range`, `summary`,
+`revenueTrend`, `bookingsByStatus`, `topServices`, and `settlement`.
+The settlement summary is filtered for the viewer's role.
+
+## Invoice PDFs and settlements
+
+Invoice detail and PDF downloads are scoped to the active branch. The PDF route
+returns `404` when a stored document is unavailable to that branch and `503`
+when the PDF service cannot serve it. Treat the response as a file attachment.
+
+`GET /api/settlements?month=YYYY-MM` filters monthly statements and returns
+`statements`, `open`, and `scope`. An Owner's scope covers the branches they
+own across the selected month. See [Settlements](/content/docs/features/settlements)
+for payment and reconciliation rules and [Background jobs](/content/docs/api-reference/jobs)
+for the scheduled daily and weekly report deliveries.

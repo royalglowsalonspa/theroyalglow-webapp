@@ -8,10 +8,9 @@ A dated snapshot of where the platform stands. Use it before planning a release
 or onboarding someone new, and check the linked workflows for anything newer.
 
 <Info>
-  **Snapshot date: 1 December 2026.** Sources: the Git branches, GitHub Actions run
-  history, and the launch record in
-  `.kiro/specs/multi-branch-support/rollout.md`. Live provider state can change
-  after this date.
+  **Git and migration ledger checked 2 January 2027.** The November deployment
+  evidence below is historical. Check deployment and provider records for the
+  versions and schedules currently serving production.
 </Info>
 
 ## Build at a glance
@@ -22,16 +21,15 @@ or onboarding someone new, and check the linked workflows for anything newer.
   portal integration followed on `dev`.
 </Card>
   <Card title="Branches">
-  `dev`, `test` and `pprd` are at the same commit. `prod` is one commit behind
-  (the Worker-served Admin PDFs change).
+  `dev`, `test`, `pprd`, and `prod` pointed to the same commit, `c3ad1c1`.
 </Card>
   <Card title="Production">
-  Web and admin run on AWS, the CMS on Render, and every Neon branch has
-  migrations 0000–0045.
+  Web and Admin run on AWS. The CMS runs on Render. All four Neon branches
+  recorded the invoice migrations through `0053`.
 </Card>
   <Card title="Launch decision">
-  Pending at the last recorded check (26 November 2026): live invoicing off and
-  most QStash schedules not registered in production.
+  Follow the launch runbook for the go decision, deployment verification,
+  and reopening.
 </Card>
 </Columns>
 
@@ -40,7 +38,7 @@ or onboarding someone new, and check the linked workflows for anything newer.
 <Steps>
 
 <Step title="Data and domain">
-**59 tables** in `packages/db` with 46 forward-only migrations. The database
+The schema in `packages/db` is managed with forward-only migrations. The database
 enforces the branch roles, staff occupancy, membership minute holds, tax
 snapshots, the settlement ledger and catalogue availability, so a direct write
 cannot break them.
@@ -74,15 +72,14 @@ property, integration and browser test suites.
 
 ## What each environment runs
 
-| Component | State on 1 December 2026 |
+| Component | Verified source |
 | --- | --- |
-| Git branches | `dev`, `test`, `pprd` at `eff59a8`; `prod` at `5a0b192` (#320) |
-| Web and admin on AWS | Last production deploy on 27 November 2026 at `3a829dd` (#319). The invoice portal integration (#320) is promoted in Git but not yet deployed to AWS |
-| Neon databases | Migrations 0000–0045 applied to `dev`, `test`, `pprd` and `prod` on 29 November 2026 |
-| Payload CMS on Render | Deployed with the multi-branch candidate on 26 November 2026 |
-| Invoice portal (Cloudflare Worker) | Staging at `invoice-staging.theroyalglow.in`; the production configuration is prepared but not deployed |
-| PDF rendering | Not configured in production: the rollout deferred standalone invoicing, and no invoice PDFs are stored. Both the Worker and the Node renderer implement Admin's signed render contract |
-| QStash in production | Only `realtime-revocations` and `service-drift-reconcile` are registered; the other schedules wait for the launch decision |
+| Git branches | All four permanent branches pointed to `c3ad1c1` at the January check. |
+| Neon databases | All four migration ledgers reached the committed invoice migration `0053` at the January check. |
+| Web and Admin on AWS | Use the [Deploy AWS run history](https://github.com/royalglowsalonspa/theroyalglow-webapp/actions/workflows/deploy-aws.yml) and the runtime health checks. |
+| Payload CMS on Render | Check the Render deployment and catalogue verification records. |
+| Invoice portal and PDF rendering | Check the Cloudflare Worker deployment and the signed PDF verification for the target environment. |
+| QStash schedules | Compare provider schedules and delivery history with [Background jobs](/content/docs/background-jobs). |
 
 ## Recorded launch evidence
 
