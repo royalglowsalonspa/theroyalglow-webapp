@@ -23,6 +23,8 @@
  *                  requireSettlementViewer, 404 for anyone else
  * - self         : the signed-in person's own data
  * - job          : QStash-signed; branch scope comes from the job's records
+ * - portal       : signed by the invoice portal (verifyPortalCommand); branch
+ *                  scope comes from the signed request and its records
  * - auth, health : Better Auth's handler; the unauthenticated health probe
  * - retired      : answers 410 Gone (catalogue writes moved to Payload CMS)
  ************************************************************/
@@ -36,6 +38,7 @@ export type RoutePolicy =
   | 'settlement'
   | 'self'
   | 'job'
+  | 'portal'
   | 'auth'
   | 'health'
   | 'retired'
@@ -82,6 +85,11 @@ export const ADMIN_ROUTE_POLICIES = {
   'customers/[id]/tags/[tagId]': { DELETE: 'shared' },
   health: { GET: 'health' },
   integrations: { GET: 'developer' },
+  // Invoice portal access at the active branch: its chartered accountants
+  // (branch Owner or Developer) and who emails its invoices (Developer).
+  'invoice-access': { GET: 'people', POST: 'people', DELETE: 'people', PATCH: 'people' },
+  // Credit notes the invoice portal asks for after an Owner approves a refund.
+  'invoice-portal/credit-notes': { POST: 'portal' },
   'invoice-reconciliation': { GET: 'developer', POST: 'developer' },
   'jobs/appointment-reminders': job,
   'jobs/birthday-emails': job,

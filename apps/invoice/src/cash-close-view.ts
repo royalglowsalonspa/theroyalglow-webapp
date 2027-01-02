@@ -2,6 +2,7 @@ import { formatDateIN, formatINR, IST_TIME_ZONE } from '@rgss/business'
 import { html } from 'hono/html'
 import type { CashCloseDraft } from './cash-close-store'
 import type { CashDepositEvidence, VoidedCashDepositEvidence } from './cash-deposit-store'
+import { discussLink } from './discussion-page'
 
 const timestamp = new Intl.DateTimeFormat('en-IN', {
   dateStyle: 'medium',
@@ -22,6 +23,11 @@ const moneyFields = [
   },
   { field: 'counted', key: 'countedPaise', label: 'Cash counted', default: '' },
 ] as const
+
+/** Paise as the form's rupee text ("1234.50"). */
+function rupeesText(paise: number) {
+  return `${Math.floor(paise / 100)}.${String(paise % 100).padStart(2, '0')}`
+}
 
 function varianceText(paise: number) {
   if (paise === 0) return 'Balanced'
@@ -50,6 +56,7 @@ export function renderCashClose({
   canApprove,
   draftId,
   source,
+  cashRefunds,
   drafts,
   error,
   saved,
@@ -71,6 +78,8 @@ export function renderCashClose({
   canApprove: boolean
   draftId: string
   source: { observedAt: string; serviceCashPaise: number } | null
+  /** Refunds the portal paid out in cash that day (FD-5). */
+  cashRefunds: { count: number; totalPaise: number }
   drafts: CashCloseDraft[]
   error?: string
   saved?: boolean
@@ -110,6 +119,7 @@ export function renderCashClose({
         </label>
         <button type="submit">Show cash close</button>
       </form>
+      ${branch && day ? html`<p><a href="${discussLink('cash_day', day, branch)}">Discuss this cash day</a></p>` : ''}
       ${error ? html`<p role="alert">${error}</p>` : ''}
       ${saved ? html`<p role="status">Cash close draft saved.</p>` : ''}
       ${approved ? html`<p role="status">Cash close approved.</p>` : ''}
@@ -123,6 +133,12 @@ export function renderCashClose({
                   ? html`<p><strong>${formatINR(source.serviceCashPaise)}</strong></p>
                       <p class="dashboard-note">This covers service receipts recorded in the ledger, including the cash portion of split payments. Older checkout receipts may be missing. Source read <time datetime="${source.observedAt}">${timestamp.format(new Date(source.observedAt))} IST</time>.</p>`
                   : html`<p class="dashboard-note">A collections snapshot taken after this business date ended is required to prepare or approve a draft.</p>`
+              }
+              ${
+                cashRefunds.count
+                  ? html`<p>Refunds paid out in cash from the portal: <strong>${formatINR(cashRefunds.totalPaise)}</strong> (${cashRefunds.count} ${cashRefunds.count === 1 ? 'refund' : 'refunds'}).</p>
+                    <p class="dashboard-note">A count names at least this under cash refunds, and an approval needs the same.</p>`
+                  : ''
               }
               ${canEdit ? '' : html`<p class="dashboard-note">Your branch access is read-only.</p>`}
             </section>
@@ -139,7 +155,11 @@ export function renderCashClose({
                       <input type="hidden" name="serviceCashPaise" value="${source.serviceCashPaise}">
                       <div class="dashboard-totals cash-close-amounts">
                         ${moneyFields.map((money) => {
-                          const value = values?.[money.field] ?? money.default
+                          const value =
+                            values?.[money.field] ??
+                            (money.field === 'refunds' && cashRefunds.totalPaise
+                              ? rupeesText(cashRefunds.totalPaise)
+                              : money.default)
                           return html`<label>${money.label}
                             <input type="text" inputmode="decimal" name="${money.field}" value="${value}" pattern="[0-9]{1,8}([.][0-9]{1,2})?" required>
                           </label>`
@@ -224,8 +244,10 @@ export function renderCashClose({
                                       ? html`${depositDetails(deposit)}
                                           ${draft.approval && deposit.amountPaise !== draft.amounts.depositsPaise ? html`<p>The recorded bank credit differs from the deposit on this approved revision. Review both records.</p>` : ''}
                                           ${
-                                            canApprove
-                                              ? html`<details>
+                                            deposit.statementReference
+                                              ? html`<p class="dashboard-note">Matched to bank statement line ${deposit.statementAccount} · ${deposit.statementReference}. Unmatch the line on the statements page to correct this link.</p>`
+                                              : canApprove
+                                                ? html`<details>
                                                   <summary>Correct this link</summary>
                                                   <form method="post" action="/portal/cash-close/deposit/void" class="close-review-form" aria-describedby="void-credit-help">
                                                     <input type="hidden" name="branch" value="${branch}">
@@ -238,7 +260,7 @@ export function renderCashClose({
                                                     <button type="submit">Void bank credit link</button>
                                                   </form>
                                                 </details>`
-                                              : ''
+                                                : ''
                                           }`
                                       : draft.approval && draft.amounts.depositsPaise > 0
                                         ? html`<p class="dashboard-note">Awaiting a matching bank credit.</p>
