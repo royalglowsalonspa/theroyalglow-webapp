@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const dbMocks = vi.hoisted(() => ({
   closeLapsedPendingBookings: vi.fn(),
+  jobMembershipAutoExpire: vi.fn(),
   refreshCustomerStats: vi.fn(),
   getPendingBooking: vi.fn(),
   getBranchPeople: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('@/lib/jobs/heartbeat', () => ({ pingHeartbeat: heartbeatMock }))
 vi.mock('@/lib/notifications/dispatch', () => ({ dispatchNotification: dispatchMock }))
 
 import { POST as statsPOST } from '../customer-stats-reconcile/route'
+import { POST as midnightPOST } from '../membership-auto-expire/route'
 import { POST as stalePOST } from '../stale-booking-alert/route'
 import { POST as closeoutPOST } from './route'
 
@@ -75,7 +77,7 @@ describe('POST /api/jobs/pending-booking-closeout', () => {
     expect(heartbeatMock).not.toHaveBeenCalled()
   })
 
-  it('closes lapsed bookings, publishes each as no_show, and pings the heartbeat', async () => {
+  it('closes lapsed bookings, publishes each as cancelled, and pings the heartbeat', async () => {
     allowUnsignedDevRequests()
     dbMocks.closeLapsedPendingBookings.mockResolvedValue([
       { id: 'bk_1', bookingNumber: 'BK-RS-2610-H-11111', branchId: 'br_1', customerId: 'c_1' },
@@ -92,7 +94,7 @@ describe('POST /api/jobs/pending-booking-closeout', () => {
       branchId: 'br_1',
       customerId: 'c_1',
       event: 'status_changed',
-      data: { status: 'no_show' },
+      data: { status: 'cancelled' },
     })
     expect(heartbeatMock).toHaveBeenCalledWith('PENDING_CLOSEOUT')
   })
@@ -114,6 +116,58 @@ describe('POST /api/jobs/pending-booking-closeout', () => {
     const res = await closeoutPOST(jobRequest())
     expect(res.status).toBe(500)
     expect(heartbeatMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/jobs/membership-auto-expire midnight closeout', () => {
+  it('requires a verified request before either job runs', async () => {
+    rejectAllRequests()
+    expect((await midnightPOST(jobRequest())).status).toBe(401)
+    expect(dbMocks.jobMembershipAutoExpire).not.toHaveBeenCalled()
+    expect(dbMocks.closeLapsedPendingBookings).not.toHaveBeenCalled()
+  })
+
+  it('runs booking cancellation on the existing schedule, preserving the expiry response', async () => {
+    allowUnsignedDevRequests()
+    dbMocks.jobMembershipAutoExpire.mockResolvedValue({ expired: 1, cancelledSessions: 0 })
+    dbMocks.closeLapsedPendingBookings.mockResolvedValue([
+      { id: 'old_pending', branchId: 'br_1', customerId: 'c_1' },
+    ])
+
+    const res = await midnightPOST(jobRequest())
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ success: true, expired: 1, cancelledSessions: 0 })
+    expect(dbMocks.closeLapsedPendingBookings).toHaveBeenCalledOnce()
+    expect(publishMock).toHaveBeenCalledWith(
+      expect.objectContaining({ bookingId: 'old_pending', data: { status: 'cancelled' } }),
+    )
+    expect(heartbeatMock).toHaveBeenCalledWith('MEMBERSHIP_EXPIRE')
+    expect(heartbeatMock).toHaveBeenCalledWith('PENDING_CLOSEOUT')
+  })
+
+  it('asks QStash to retry when the closeout fails', async () => {
+    allowUnsignedDevRequests()
+    dbMocks.jobMembershipAutoExpire.mockResolvedValue({ expired: 0, cancelledSessions: 0 })
+    dbMocks.closeLapsedPendingBookings.mockRejectedValue(new Error('connection reset'))
+
+    expect((await midnightPOST(jobRequest())).status).toBe(500)
+    expect(heartbeatMock).toHaveBeenCalledWith('MEMBERSHIP_EXPIRE')
+    expect(heartbeatMock).not.toHaveBeenCalledWith('PENDING_CLOSEOUT')
+  })
+
+  it('still cancels overdue bookings when membership expiry fails', async () => {
+    allowUnsignedDevRequests()
+    dbMocks.jobMembershipAutoExpire.mockRejectedValue(new Error('expiry failed'))
+    dbMocks.closeLapsedPendingBookings.mockResolvedValue([
+      { id: 'old_pending', branchId: 'br_1', customerId: 'c_1' },
+    ])
+
+    expect((await midnightPOST(jobRequest())).status).toBe(500)
+    expect(publishMock).toHaveBeenCalledWith(
+      expect.objectContaining({ bookingId: 'old_pending', data: { status: 'cancelled' } }),
+    )
+    expect(heartbeatMock).toHaveBeenCalledWith('PENDING_CLOSEOUT')
+    expect(heartbeatMock).not.toHaveBeenCalledWith('MEMBERSHIP_EXPIRE')
   })
 })
 
