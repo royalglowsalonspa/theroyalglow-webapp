@@ -2,7 +2,7 @@
 
 ## Overview
 
-Production-level schema for Royal Glow Salon & Spa. **53 tables** covering auth, profiles, services and their branch availability, scheduling, bookings and staff occupancy, billing, SPA memberships and their minute holds, offers, CRM, leads, loyalty (gems), cross-branch settlement, notifications, branches, and system operations.
+Production-level schema for Royal Glow Salon & Spa. **65 tables** covering auth, profiles, services and their branch availability, scheduling, bookings and staff occupancy, billing, credit notes and refunds, invoice portal access, SPA memberships and their minute holds, offers, CRM, leads, loyalty (gems), cross-branch settlement, notifications, branches, and system operations.
 
 **ORM:** Drizzle ORM (pure TypeScript, edge-native)
 **Database:** Neon DB (PostgreSQL 16, serverless, branching)
@@ -237,7 +237,8 @@ CREATE TYPE loyalty_tx_type AS ENUM (
   'redeemed',      -- spent on a free catalogue service
   'expired',       -- a lapsed batch's unspent gems
   'adjusted',      -- manual adjustment by admin
-  'returned'       -- a redemption's gems given back (0021)
+  'returned',      -- a redemption's gems given back (0021)
+  'reversed'       -- unspent gems a credit note's invoice no longer earns (0051)
 );
 
 -- Cross-branch settlement ledger (0021)
@@ -1593,6 +1594,19 @@ The last invoice number issued per branch and financial year.
 | `last_number` | `integer` | NOT NULL, above 0 | |
 | `updated_at` | `timestamptz` | NOT NULL, DEFAULT now() | |
 
+#### `credit_note`, `credit_note_item`, `credit_note_sequence`
+
+A credit note reduces an issued invoice (CGST Act s.34); invoices never change, so a refund is a credit note (finance-platform design SM-4). Admin issues it when the branch Owner (or the Developer) approves a refund in the invoice portal (`POST /api/invoice-portal/credit-notes`, signed). Code: `packages/db/src/queries/credit-notes.ts`, arithmetic `prepareCreditNote` in `@rgss/business`.
+
+| Table | Key columns | Rules |
+|-------|-------------|-------|
+| `credit_note` | `id`, `credit_note_number` (UNIQUE, `{invoice prefix}/CN{FY}/{sequence ≥ 4 digits}`, ≤ 16 characters), `branch_id`, `invoice_id`, `customer_id`, `reason` (`deficient_service` \| `excess_charged`), `note`, `tax_point_at` (never before the invoice's), amounts (`amount_paise = taxable + cgst + sgst`), `tax_review_status` and issuer copied from the invoice, `source` + `refund_request_id` (UNIQUE: the portal request; a retry returns the same note), approver | Never changes or is deleted (`credit_note_fixed`, 0048). Deferred `credit_note_document_check` (locks the invoice): paid service or membership-purchase invoice, copied customer/issuer/review, numbered from the branch's series for its year, totals are the line sums, lines at the invoice lines' rates and never more than a line charged over all its credit notes |
+| `credit_note_item` | (`credit_note_id`, `line_number`), `invoice_item_id`, SAC code, version, rate, amounts | Written only with its credit note; never changes |
+| `credit_note_sequence` | (`branch_id`, `financial_year`), `last_number` | Starts at 1 and only moves to the next number (`credit_note_sequence_forward`) |
+| `membership_surrender` | `credit_note_id` (PK), `spa_membership_id`, `minutes`, `amount_paise` | One per credit note on a membership purchase: exactly `membership_surrender_due` minutes (the credited share of the invoice, rounded up, over all its credit notes), only from free minutes (else `membership_minutes_in_use`), never changed (0053). A membership left with nothing is cancelled |
+
+In the credit note's transaction (one `db.batch`): the number, the document, the membership's minutes (FD-9), the unspent gems the invoice no longer earns (FD-4, see `loyalty_transaction`), and the customer's lifetime value net of credit notes. Deferred `credit_note_membership_surrendered` and `credit_note_gems_reversed` refuse a credit note whose transaction left either owing.
+
 ---
 
 ### SPA Memberships
@@ -1643,7 +1657,8 @@ Per-customer membership instance. Created by Receptionist/Manager/Owner/Develope
 | `selling_branch_id` | `text` | nullable, FK → `branch.id` ON DELETE RESTRICT | The branch that sold it and issued its purchase invoice (0007); the hours are usable at every branch |
 | `total_hours_minutes` | `integer` | NOT NULL, CHECK > 0 | Agreed whole hours as minutes, independent of the tier. 8 hrs = 480. |
 | `used_hours_minutes` | `integer` | NOT NULL, DEFAULT 0, CHECK 0 ≤ used ≤ total | Minutes consumed by completed sessions: the sum of the membership's `consumed` holds, kept by trigger (0026) |
-| `reserved_minutes` | `integer` | NOT NULL, DEFAULT 0, CHECK ≥ 0 and used + reserved ≤ total | Minutes held by sessions booked or in progress: the sum of its `held` holds, kept by trigger (0025, 0026). Free minutes = total − used − reserved |
+| `reserved_minutes` | `integer` | NOT NULL, DEFAULT 0, CHECK ≥ 0 and used + reserved + surrendered ≤ total | Minutes held by sessions booked or in progress: the sum of its `held` holds, kept by trigger (0025, 0026) |
+| `surrendered_minutes` | `integer` | NOT NULL, DEFAULT 0, CHECK ≥ 0 | Minutes given up for refunds of the purchase: the sum of its `membership_surrender` rows, kept by trigger (0051, 0053). Free minutes = total − used − reserved − surrendered |
 | `price_paid_paise` | `integer` | NOT NULL | Agreed price, GST-inclusive; typed separately from the hours |
 | `starts_at` | `timestamptz` | NOT NULL | 00:00 IST on the picked start date (today in IST by default) |
 | `expires_at` | `timestamptz` | NOT NULL, CHECK > `starts_at` | 23:59:59.999 IST on the picked expiry date |
@@ -1672,10 +1687,11 @@ CREATE UNIQUE INDEX spa_membership_active_customer_idx
 -- Price paid and purchased minutes define every session's settlement value,
 -- so they can't change after sale (trigger spa_membership_terms_fixed, 0022)
 
--- Held and consumed minutes never overcommit the pool (0025)
+-- Held, consumed and surrendered minutes never overcommit the pool (0025, 0051)
 CONSTRAINT spa_membership_reserved_check
-  CHECK (reserved_minutes >= 0
-         AND used_hours_minutes + reserved_minutes <= total_hours_minutes)
+  CHECK (reserved_minutes >= 0 AND surrendered_minutes >= 0
+         AND used_hours_minutes + reserved_minutes + surrendered_minutes
+             <= total_hours_minutes)
 
 -- At commit, used and reserved equal the membership's consumed and held holds,
 -- whatever wrote them (deferred constraint triggers
@@ -1935,7 +1951,7 @@ One account per customer. Created on first completed booking.
 | `created_at` | `timestamptz` | NOT NULL, DEFAULT now() | |
 | `updated_at` | `timestamptz` | NOT NULL, DEFAULT now() | |
 
-**Invariant:** the balance equals the account's movements: earned + returned − redeemed + expired (expired amounts are negative) ± adjustments. `CHECK (gems_balance >= 0 AND total_gems_earned >= 0 AND total_gems_redeemed >= 0)` (0021); migration 0022 refused to finish while any balance disagreed with its movements.
+**Invariant:** the balance equals the account's movements: earned + returned − redeemed + expired + reversed (expired and reversed amounts are negative) ± adjustments. `CHECK (gems_balance >= 0 AND total_gems_earned >= 0 AND total_gems_redeemed >= 0)` (0021); migration 0022 refused to finish while any balance disagreed with its movements.
 
 #### `loyalty_transaction`
 
@@ -1945,18 +1961,21 @@ Every gem earn, redeem, return, expiry, or manual adjustment. Immutable ledger �
 |--------|------|-------------|-------------|
 | `id` | `text` | PK | |
 | `loyalty_account_id` | `text` | NOT NULL, FK → `loyalty_account.id` ON DELETE RESTRICT | |
-| `type` | `loyalty_tx_type` | NOT NULL | Enum: earned, redeemed, returned, expired, adjusted |
-| `gems_amount` | `integer` | NOT NULL, CHECK by type | Positive for earned, redeemed and returned; negative for expired; any non-zero amount for adjusted |
+| `type` | `loyalty_tx_type` | NOT NULL | Enum: earned, redeemed, returned, expired, adjusted, reversed |
+| `gems_amount` | `integer` | NOT NULL, CHECK by type | Positive for earned, redeemed and returned; negative for expired and reversed; any non-zero amount for adjusted |
 | `invoice_id` | `text` | nullable, FK → `invoice.id` ON DELETE RESTRICT | The invoice that earned the gems |
 | `booking_id` | `text` | nullable, FK → `booking.id` ON DELETE SET NULL | For redeemed and returned rows: the booking of the free service |
 | `branch_id` | `text` | FK → `branch.id` ON DELETE RESTRICT; NOT NULL except for `adjusted` (0023) | Earned: the issuing branch (the invoice's). Redeemed and returned: the booking's branch. Expired: the batch's branch |
-| `batch_id` | `text` | FK → `loyalty_transaction.id`; set for, and only for, `expired` (0023) | The earned batch whose unspent gems this expiry removes |
+| `batch_id` | `text` | FK → `loyalty_transaction.id`; set for, and only for, `expired` and `reversed` (0023, 0051) | The earned batch whose unspent gems this expiry or reversal removes |
 | `redemption_id` | `text` | FK → `loyalty_transaction.id`; UNIQUE where set; set for, and only for, `returned` | The redemption this return gives back, at most once |
+| `credit_note_id` | `text` | FK → `credit_note.id` ON DELETE RESTRICT; set for, and only for, `reversed` (0051) | The credit note whose invoice no longer earns the gems |
 | `description` | `text` | nullable | "Returned: booking BK-… did not go ahead", "Expired: gems earned on DD/MM/YYYY". Older expiries carry an internal `expired:<id>` marker, hidden on `/gems` |
 | `expires_at` | `timestamptz` | nullable | `created_at + 365 days` for `type = 'earned'` only. Only batches with `expires_at > now()` are spendable |
 | `created_at` | `timestamptz` | NOT NULL, DEFAULT now() | |
 
-**Guards (0022):** an expiry names a batch of its own account, is recorded after the batch's expiry, at the batch's branch, and never removes more than the batch has unspent (`loyalty_batch_unspent(batch)` = earned − active allocations + expired). The nightly job expires only unspent gems; the earning branch keeps the value of expired gems (ST-04).
+**Guards (0022):** an expiry names a batch of its own account, is recorded after the batch's expiry, at the batch's branch, and never removes more than the batch has unspent (`loyalty_batch_unspent(batch)` = earned − active allocations + expired + reversed). The nightly job expires only unspent gems; the earning branch keeps the value of expired gems (ST-04).
+
+**Reversals (0052, finance-platform FD-4):** a credit note on the invoice that earned a batch lowers what the batch keeps to the earn rule on the invoice total net of every credit note on it (1 gem per ₹100, floor). `loyalty_reversal_due(batch)` is what is still owed, capped at what is unspent (spent gems are never clawed back) and zero when the invoice has no credit note. Trigger `loyalty_reversal_guard`: a `reversed` row names an earned batch of its credit note's invoice in its own account and takes back exactly the amount due, recorded at the batch's branch; `loyalty_reversal_fixed`: reversals never change. Deferred `credit_note_gems_reversed` and `loyalty_allocation_reversed`: at commit, a new credit note's batches and the batches of allocations given back owe nothing, so the credit-note transaction and the gems-return statements take what is owed.
 
 #### `loyalty_allocation`
 
@@ -2303,7 +2322,12 @@ Monthly aggregate for GST filing support, one row per month, branch, issuer GSTI
 | `cgst_paise` | `integer` | NOT NULL, DEFAULT 0 | Sum of the lines' CGST |
 | `sgst_paise` | `integer` | NOT NULL, DEFAULT 0 | Sum of the lines' SGST |
 | `invoice_count` | `integer` | NOT NULL, DEFAULT 0 | Invoices with a line under the code; an invoice with lines under two codes counts in both rows |
+| `credit_note_count` | `integer` | NOT NULL, DEFAULT 0 | Credit notes of the month with a line under the code (0050) |
+| `credited_taxable_value_paise` | `integer` | NOT NULL, DEFAULT 0 | Taxable value those credit notes took off; the four amounts above are net of it |
+| `credited_gst_amount_paise` | `integer` | NOT NULL, DEFAULT 0 | Tax those credit notes took off |
 | `created_at` | `timestamptz` | NOT NULL, DEFAULT now() | When the row was last rebuilt |
+
+Credit notes reduce the month they were issued in (CGST Act s.34(2)), at their own tax point and under the SAC code of the line they credit. A code with only credit notes in the month has negative net amounts and `invoice_count` 0.
 
 ```sql
 ALTER TABLE monthly_gst_summary ADD CONSTRAINT monthly_gst_summary_month_branch_issuer_sac_unique
@@ -2856,22 +2880,28 @@ packages/db/schema/
 
 ## Table Count Summary
 
+Counted from `packages/db/src/schema` on 01/12/2026 (`favourite_service` below is documented but not built).
+
 | Domain | Tables | Names |
 |--------|--------|-------|
 | Auth (Better Auth) | 4 | user, session, account, verification |
 | Profiles | 2 | customer_profile, staff_profile |
-| Services | 3 | service_category, service, staff_service |
+| Services | 5 | service_category, service, staff_service, service_branch, service_category_branch |
 | Scheduling | 4 | staff_schedule, staff_time_off, business_hour, holiday |
-| Bookings | 5 | booking, booking_service, booking_status_log, booking_reassignment, waitlist |
-| Billing | 4 | invoice, invoice_item, branch_tax_version, invoice_sequence |
+| Staff occupancy | 2 | staff_occupancy, staff_work |
+| Bookings | 6 | booking, booking_service, booking_status_log, booking_reassignment, customer_booking_request, waitlist |
+| Billing | 7 | invoice, invoice_item, invoice_issue_outbox, customer_payment, invoice_payment_allocation, branch_tax_version, invoice_sequence |
+| Credit notes and refunds | 4 | credit_note, credit_note_item, credit_note_sequence, membership_surrender |
+| Invoice portal access | 2 | branch_accountant, invoice_portal_branch |
 | CRM & Leads | 5 | lead, lead_note, customer_tag, customer_tag_assignment, customer_note |
-| Loyalty | 2 | loyalty_account, loyalty_transaction |
-| SPA Memberships | 2 | spa_membership_tier, spa_membership |
+| Loyalty | 3 | loyalty_account, loyalty_transaction, loyalty_allocation |
+| SPA Memberships | 5 | spa_membership_tier, spa_membership, membership_hold, membership_correction, membership_session_completion |
+| Cross-branch settlement | 4 | settlement_entry, settlement_period, settlement_position, branch_settlement |
 | Offers | 3 | offer, offer_service, offer_redemption |
 | Notifications | 2 | push_subscription, notification |
-| Branches | 1 | branch |
+| Branches | 2 | branch, branch_setting |
 | System | 5 | daily_sales_summary, monthly_gst_summary, audit_log, system_setting, realtime_revocation |
-| **Total** | **42** | |
+| **Total** | **65** | |
 
 
 

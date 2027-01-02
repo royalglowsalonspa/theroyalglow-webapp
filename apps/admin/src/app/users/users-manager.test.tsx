@@ -38,6 +38,18 @@ const HOLDERS = {
   can: { setOwner: false, setManager: true, setReceptionist: true },
 }
 
+// The invoice portal panel below the role cards (its own test covers it).
+const INVOICE_ACCESS = {
+  branch: { id: 'rs', name: 'Rayasandra' },
+  owner: HOLDERS.owner,
+  manager: HOLDERS.manager,
+  developer: null,
+  accountants: [],
+  accountantLimit: 10,
+  automaticEmailFrom: null,
+  can: { manageAccountants: true, manageEmail: false },
+}
+
 const KAVYA = {
   ...person('cus1', 'Kavya', '9876543210'),
   here: null,
@@ -76,6 +88,9 @@ function stubApi(options: { post?: Response; matches?: unknown[] } = {}) {
     }
     if (url.startsWith('/api/users?search=')) {
       return Promise.resolve(ok({ branchId: 'rs', users: options.matches ?? [KAVYA, ASHA] }))
+    }
+    if (url === '/api/invoice-access') {
+      return Promise.resolve(ok(INVOICE_ACCESS))
     }
     return Promise.resolve(ok(HOLDERS))
   })

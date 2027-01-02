@@ -135,6 +135,8 @@ export function MembershipDetail({ membershipId }: { membershipId: string }) {
   const used = data.usedHoursMinutes
   // Held by sessions booked or in progress: not used yet, not free either.
   const held = data.reservedMinutes ?? 0
+  // Given up for refunds of the purchase: neither used nor free.
+  const refunded = data.surrenderedMinutes ?? 0
   const remaining = freeMinutesOf(data)
   const usedPct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0
   const heldPct = total > 0 ? Math.min(100 - usedPct, Math.round((held / total) * 100)) : 0
@@ -210,6 +212,7 @@ export function MembershipDetail({ membershipId }: { membershipId: string }) {
         </div>
         <p className="sr-only">
           {minutesToHM(used)} used, {minutesToHM(held)} held for sessions booked or in progress,{' '}
+          {refunded > 0 ? `${minutesToHM(refunded)} refunded, ` : ''}
           {minutesToHM(remaining)} remaining of {minutesToHM(total)} total.
         </p>
 
@@ -223,6 +226,12 @@ export function MembershipDetail({ membershipId }: { membershipId: string }) {
           <p className="mt-2 font-sans text-xs text-dusty-gray">
             Held minutes belong to sessions booked or in progress. Completing a session uses them;
             cancelling it gives them back.
+          </p>
+        ) : null}
+        {refunded > 0 ? (
+          <p className="mt-2 font-sans text-xs text-dusty-gray">
+            {minutesToHM(refunded)} were given up for refunds of the purchase (credit notes on its
+            invoice) and can&apos;t be booked.
           </p>
         ) : null}
 

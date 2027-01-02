@@ -24,6 +24,7 @@ describe('describeGemsTx', () => {
     ['redeemed', 50, '-', 50, 'Redeemed'],
     ['returned', 50, '+', 50, 'Returned'],
     ['expired', -7, '-', 7, 'Expired'],
+    ['reversed', -4, '-', 4, 'Reversed'],
     ['adjusted', 10, '+', 10, 'Adjusted'],
     ['adjusted', -10, '-', 10, 'Adjusted'],
   ] as const)('shows %s %i as %s%i (%s)', (type, amount, sign, gems, label) => {

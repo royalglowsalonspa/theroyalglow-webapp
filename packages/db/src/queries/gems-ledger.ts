@@ -142,11 +142,12 @@ export function lockAccountsOfEndedRedemptions(scope: SQL): BatchItem<'pg'> {
 /**
  * Give back the gems of the redemptions `scope` selects whose booking won't
  * happen (rejected, cancelled or missed), to the batches they came from. Gems
- * from a batch that has expired meanwhile expire straight away; nothing else
- * is lost, and no settlement entry is recorded (ST-03). A redemption is given
- * back once: its allocations are released once. `scope` is a condition on the
- * redemption transaction `r`. Run after the booking's status change and the
- * account lock, in the same transaction.
+ * from a batch that has expired meanwhile expire straight away, and gems a
+ * credit note on the batch's invoice still owes are taken back (FD-4, 0052);
+ * nothing else is lost, and no settlement entry is recorded (ST-03). A
+ * redemption is given back once: its allocations are released once. `scope`
+ * is a condition on the redemption transaction `r`. Run after the booking's
+ * status change and the account lock, in the same transaction.
  */
 export function returnGemsStatements(scope: SQL): BatchItem<'pg'>[] {
   return [
@@ -204,6 +205,39 @@ export function returnGemsStatements(scope: SQL): BatchItem<'pg'>[] {
                where a.released_at = now()
                group by r.loyalty_account_id) d
        where la.id = d.account_id
+    `),
+    // Given back to a batch whose invoice a credit note reduced while they
+    // were spent: what the credit note still owes is taken back now, after
+    // the balance has them, against the invoice's latest credit note.
+    db.execute(sql`
+      with reversed as (
+        insert into loyalty_transaction
+          (id, loyalty_account_id, type, gems_amount, batch_id, credit_note_id, description,
+           created_at)
+        select gen_random_uuid()::text, e.loyalty_account_id, 'reversed', -d.due::int, e.id,
+               cn.id,
+               'Reversed: credit note ' || cn.credit_note_number || ' on invoice '
+                 || i.invoice_number,
+               now()
+          from (select distinct a.batch_id from loyalty_allocation a
+                 where a.released_at = now()) rb
+          join loyalty_transaction e on e.id = rb.batch_id
+          join invoice i on i.id = e.invoice_id
+          cross join lateral (select loyalty_reversal_due(e.id) as due) d
+          cross join lateral (select c.id, c.credit_note_number from credit_note c
+                               where c.invoice_id = e.invoice_id
+                               order by c.tax_point_at desc, c.sequence_number desc
+                               limit 1) cn
+         where d.due > 0
+        returning loyalty_account_id, gems_amount
+      )
+      update loyalty_account la
+         set gems_balance = la.gems_balance + r.amount,
+             updated_at   = now()
+        from (select loyalty_account_id, sum(gems_amount)::int as amount
+                from reversed
+               group by loyalty_account_id) r
+       where la.id = r.loyalty_account_id
     `),
   ]
 }

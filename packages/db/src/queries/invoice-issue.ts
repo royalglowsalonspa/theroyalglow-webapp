@@ -69,8 +69,15 @@ export type InvoiceIssue = {
   taxPointAt: Date
   financialYear: string
   taxReviewStatus: 'provisional' | 'reviewed'
-  /** Approved rollout scope, supplied only by service checkout. */
-  automaticDelivery?: { branchId: string; cutoff: Date; source: string; recipient: string }
+  /**
+   * The invoice portal emails this invoice when its branch handed the portal
+   * its invoice emails (invoice_portal_branch) by the tax point. Decided in
+   * the issuing statement, so a concurrent change of sender can't split one
+   * invoice between Admin and the portal. `source` names the portal
+   * environment (BILLING_SOURCE). Paid, reviewed service invoices of a
+   * completed booking and paid, reviewed membership purchases qualify.
+   */
+  automaticDelivery?: { source: string }
   notes?: string | null
   /**
    * The offer applied at checkout and its rule as it was then (offers.md):
@@ -230,13 +237,18 @@ export function issueInvoiceStatements(issue: InvoiceIssue, lines: readonly Invo
     ) ${
       automatic
         ? sql`|| CASE
-      WHEN i.branch_id = ${automatic.branchId}
-        AND i.tax_point_at >= ${automatic.cutoff.toISOString()}
-        AND i.invoice_type = 'service'
-        AND i.tax_review_status = 'reviewed'
+      WHEN i.tax_review_status = 'reviewed'
         AND i.payment_status = 'paid'
-        AND b.status = 'completed'
-        AND u.email = ${automatic.recipient}
+        AND nullif(btrim(u.email), '') IS NOT NULL
+        AND (
+          (i.invoice_type = 'service' AND b.status = 'completed')
+          OR (i.invoice_type = 'membership_purchase' AND i.booking_id IS NULL)
+        )
+        AND EXISTS (
+          SELECT 1 FROM invoice_portal_branch portal
+          WHERE portal.branch_id = i.branch_id
+            AND portal.automatic_email_from <= i.tax_point_at
+        )
       THEN jsonb_build_object('automaticDeliverySource', ${automatic.source}::text)
       ELSE '{}'::jsonb END`
         : sql``

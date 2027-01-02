@@ -57,6 +57,10 @@ import { createMembershipSchema } from '@rgss/types'
 import { assertRenderedBranch, requireBranchRole } from '@/lib/api/branch-context'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
 import { invoiceTaxFor } from '@/lib/api/invoice-tax'
+import {
+  queueInvoicePublish,
+  selectAutomaticInvoiceDelivery,
+} from '@/lib/invoices/issue-event-transport'
 import { enqueueJob } from '@/lib/jobs/enqueue'
 import { membershipForViewer } from '@/lib/memberships/membership-view'
 
@@ -139,6 +143,10 @@ export const POST = withErrorHandler(async (req: Request) => {
   if (!line) {
     throw new Error('membership invoice line tax missing')
   }
+  // The invoice portal emails the purchase invoice when the selling branch
+  // handed it its invoice emails; decided in the issuing statement.
+  const automaticDelivery =
+    tax.taxReviewStatus === 'reviewed' ? selectAutomaticInvoiceDelivery() : undefined
 
   const result = await createMembershipWithInvoice({
     membershipNumber: generateMembershipNumber(branch.number, validity.startsAt),
@@ -166,6 +174,7 @@ export const POST = withErrorHandler(async (req: Request) => {
       taxPointAt: tax.taxPointAt,
       financialYear: tax.financialYear,
       taxReviewStatus: tax.taxReviewStatus,
+      ...(automaticDelivery ? { automaticDelivery } : {}),
     },
     invoiceLine: {
       // The customer reads hours and expiry, never the tier (R9.1).
@@ -185,6 +194,8 @@ export const POST = withErrorHandler(async (req: Request) => {
   })
 
   const expiresAt = validity.expiresAt
+  // Send the purchase invoice to the invoice portal now, not on the next sweep.
+  await queueInvoicePublish()
 
   // Best-effort: schedule the final expiry notice to run +1h after the
   // membership expires. enqueueJob never throws and no-ops without QSTASH_TOKEN,
