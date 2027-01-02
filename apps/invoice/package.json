@@ -34,7 +34,7 @@
     "@rgss/logger": "workspace:*",
     "@rgss/types": "workspace:*",
     "@sentry/node": "^11.16.0",
-    "hono": "^4.13.19",
+    "hono": "^4.13.28",
     "jose": "6.2.12",
     "react": "^19.3.1",
     "takumi-pdf": "0.21.3",
