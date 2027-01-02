@@ -22,10 +22,18 @@ export interface InvoiceEnv {
   ACCESS_GOOGLE_IDP_ID?: string
   ACCESS_POLICY_TOKEN?: string
   INVOICE_EMAIL_ENABLED?: string
+  /** 'false' leaves new invoice emails to the five-minute sweep. */
+  INVOICE_DISPATCH_ON_INGEST?: string
   INVOICE_LEGACY_RESEND_ENABLED?: string
   RESEND_API_KEY?: string
   RESEND_FROM_EMAIL?: string
   RESEND_WEBHOOK_SECRET?: string
+  /** Admin's credit-note endpoint (https) and the secret both sides sign with. */
+  INVOICE_COMMANDS_URL?: string
+  INVOICE_COMMANDS_SECRET?: string
 }
 
-export type PortalEnv = { Bindings: InvoiceEnv; Variables: { email: string; isOwner: boolean } }
+export type PortalEnv = {
+  Bindings: InvoiceEnv
+  Variables: { email: string; isOwner: boolean; isDeveloper: boolean; bootstrap: boolean }
+}
