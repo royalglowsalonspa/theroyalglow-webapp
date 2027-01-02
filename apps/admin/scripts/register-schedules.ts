@@ -52,24 +52,34 @@ const HANDOFF_JOB = 'lead-followups'
 const HOUR_MS = 60 * 60 * 1000
 
 function selectJobs(args: string[], production: boolean) {
-  let parsed: { dry?: boolean; jobs?: string[]; 'reuse-slot'?: string }
+  let parsed: { dry?: boolean; jobs?: string[]; 'reuse-slot'?: string[] }
   try {
     parsed = parseArgs({
       args,
       options: {
         dry: { type: 'boolean' },
         jobs: { type: 'string', multiple: true },
-        'reuse-slot': { type: 'string' },
+        'reuse-slot': { type: 'string', multiple: true },
       },
     }).values
   } catch {
-    throw new ScheduleRegistrationError('Use register-schedules [--dry] [--jobs key1,key2] [--reuse-slot lead-followups]')
+    throw new ScheduleRegistrationError(
+      'Use register-schedules [--dry] [--jobs key1,key2] [--reuse-slot lead-followups]',
+    )
   }
   const dry = parsed.dry ?? false
   const reuseSlot = parsed['reuse-slot'] !== undefined
-  if (reuseSlot && (!production || parsed['reuse-slot'] !== HANDOFF_JOB ||
-    parsed.jobs?.length !== 1 || parsed.jobs[0] !== JOB_DISPATCHER.key)) {
-    throw new ScheduleRegistrationError('Slot reuse requires production, --jobs job-dispatcher and --reuse-slot lead-followups')
+  if (
+    reuseSlot &&
+    (!production ||
+      parsed['reuse-slot']?.length !== 1 ||
+      parsed['reuse-slot'][0] !== HANDOFF_JOB ||
+      parsed.jobs?.length !== 1 ||
+      parsed.jobs[0] !== JOB_DISPATCHER.key)
+  ) {
+    throw new ScheduleRegistrationError(
+      'Slot reuse requires production, --jobs job-dispatcher and --reuse-slot lead-followups',
+    )
   }
   if (!parsed.jobs) return { jobs: [JOB_DISPATCHER], dry, scoped: false, reuseSlot }
 
@@ -103,24 +113,53 @@ function handoffSchedule(current: Schedule[], targets: ScheduleTarget[]) {
   const job = JOB_SCHEDULES.find(({ key }) => key === HANDOFF_JOB)
   const matches = targets.filter(({ path }) => path === job?.path)
   const [target] = matches
-  if (!job || !target || matches.length !== 1 || target.grouped || scheduleIssues(job, target).length) {
-    throw new ScheduleRegistrationError('Slot reuse requires one matching active direct lead-followups schedule')
+  if (
+    !job ||
+    !target ||
+    matches.length !== 1 ||
+    target.grouped ||
+    scheduleIssues(job, target).length
+  ) {
+    throw new ScheduleRegistrationError(
+      'Slot reuse requires one matching active direct lead-followups schedule',
+    )
   }
   const { schedule } = target
-  if (!schedule.scheduleId || current.filter(({ scheduleId }) => scheduleId === schedule.scheduleId).length !== 1 ||
-    schedule.body || schedule.bodyBase64 || schedule.delay || schedule.callback || schedule.failureCallback ||
-    schedule.queueName || schedule.flowControlKey || schedule.retryDelayExpression || schedule.labels?.length ||
-    schedule.label || Object.keys(schedule.header ?? {}).length) {
-    throw new ScheduleRegistrationError('Refusing to replace a customized or ambiguous lead-followups schedule')
+  if (
+    !schedule.scheduleId ||
+    current.filter(({ scheduleId }) => scheduleId === schedule.scheduleId).length !== 1 ||
+    schedule.body ||
+    schedule.bodyBase64 ||
+    schedule.delay ||
+    schedule.callback ||
+    schedule.failureCallback ||
+    schedule.queueName ||
+    schedule.flowControlKey ||
+    schedule.retryDelayExpression ||
+    schedule.labels?.length ||
+    schedule.label ||
+    Object.keys(schedule.header ?? {}).length
+  ) {
+    throw new ScheduleRegistrationError(
+      'Refusing to replace a customized or ambiguous lead-followups schedule',
+    )
   }
   // Allow the first hourly tick to start before the next native delivery.
   // A missed lead follow-up would otherwise be invisible after the overwrite.
   const now = Date.now()
-  const firstTick = Math.floor(now / HOUR_MS + 1) * HOUR_MS
+  const firstTick = (Math.floor(now / HOUR_MS) + 1) * HOUR_MS
   const next = schedule.nextScheduleTime
-  if (!next || !Number.isSafeInteger(next) || next <= firstTick + 5 * 60_000 ||
-    next > now + 24 * HOUR_MS || next % HOUR_MS !== 30 * 60_000) {
-    throw new ScheduleRegistrationError('Wait until the next lead-followups delivery is safely after the first dispatcher tick')
+  if (
+    !next ||
+    !Number.isSafeInteger(next) ||
+    next <= firstTick + 5 * 60_000 ||
+    firstTick - now < 5 * 60_000 ||
+    next > now + 24 * HOUR_MS ||
+    next % HOUR_MS !== 30 * 60_000
+  ) {
+    throw new ScheduleRegistrationError(
+      'Allow five minutes before the next hourly tick and confirm the lead delivery follows it',
+    )
   }
   return schedule
 }
@@ -246,11 +285,12 @@ export async function registerSchedules(
   if (plan.some((item) => item.action === 'blocked')) {
     throw new ScheduleRegistrationError('Resolve the blocked schedules before applying the plan')
   }
-  const handoff = reuseSlot && dispatcher?.action === 'create'
-    ? handoffSchedule(current, targets)
-    : undefined
+  const handoff =
+    reuseSlot && dispatcher?.action === 'create' ? handoffSchedule(current, targets) : undefined
   if (handoff) {
-    report('Reuse the lead-followups schedule ID for job-dispatcher. The dispatcher takes over lead follow-ups at their existing time.')
+    report(
+      'Reuse the lead-followups schedule ID for job-dispatcher. The dispatcher takes over lead follow-ups at their existing time.',
+    )
   } else if (dispatcher) {
     report('Existing job schedules keep their destinations')
     if (dispatcher.action === 'create') {
@@ -274,11 +314,18 @@ export async function registerSchedules(
       if (handoff) {
         const latest = await client.schedules.list()
         const updated = await readScheduleTargets(url.origin, client, latest)
-        if (updated.some(({ path }) => path === JOB_DISPATCHER.path) ||
+        if (
+          updated.some(({ path }) => path === JOB_DISPATCHER.path) ||
           handoffSchedule(latest, updated).scheduleId !== id ||
-          selected.some((job) => PRODUCTION_GROUP_JOBS.includes(job.key) &&
-            planSchedule(url.origin, job, latest, updated, true, true).action !== 'keep')) {
-          throw new ScheduleRegistrationError('Production inventory changed during the handoff. Run a fresh dry run.')
+          selected.some(
+            (job) =>
+              PRODUCTION_GROUP_JOBS.includes(job.key) &&
+              planSchedule(url.origin, job, latest, updated, true, true).action !== 'keep',
+          )
+        ) {
+          throw new ScheduleRegistrationError(
+            'Production inventory changed during the handoff. Run a fresh dry run.',
+          )
         }
       }
       const { scheduleId } = await client.schedules.create({

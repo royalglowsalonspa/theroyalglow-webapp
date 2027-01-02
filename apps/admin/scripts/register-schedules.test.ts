@@ -185,7 +185,9 @@ it('previews and transfers just the lead slot at capacity without a delete or br
   const report = vi.fn()
   await registerSchedules(['--dry', ...handoffArgs], prodEnv, report)
   expect(calls.every(({ method }) => method === 'GET')).toBe(true)
-  expect(report).toHaveBeenCalledWith(expect.stringContaining('Reuse the lead-followups schedule ID'))
+  expect(report).toHaveBeenCalledWith(
+    expect.stringContaining('Reuse the lead-followups schedule ID'),
+  )
   await registerSchedules(handoffArgs, prodEnv, report)
   const writes = calls.filter(({ method }) => method !== 'GET')
   expect(writes.map(summary)).toEqual([`POST /v2/schedules/${prod}${JOB_DISPATCHER.path}`])
@@ -195,11 +197,15 @@ it('previews and transfers just the lead slot at capacity without a delete or br
 })
 
 it('keeps an already transferred dispatcher when retrying after a lost response', async () => {
-  const inventory = productionInventory().filter(({ destination }) => !destination.endsWith('/lead-followups'))
-  inventory.push(schedule('job-dispatcher', {
-    destination: `${prod}${JOB_DISPATCHER.path}`,
-    scheduleId: 'existing-lead-followups',
-  }))
+  const inventory = productionInventory().filter(
+    ({ destination }) => !destination.endsWith('/lead-followups'),
+  )
+  inventory.push(
+    schedule('job-dispatcher', {
+      destination: `${prod}${JOB_DISPATCHER.path}`,
+      scheduleId: 'existing-lead-followups',
+    }),
+  )
   const { calls } = stubProvider(inventory, productionGroup)
   await registerSchedules(handoffArgs, prodEnv, vi.fn())
   expect(calls.every(({ method }) => method === 'GET')).toBe(true)
@@ -229,13 +235,25 @@ it('rechecks ownership immediately before the handoff and blocks a changed inven
   let reads = 0
   const { calls } = stubProvider(inventory, (call) => {
     if (call.path === '/v2/schedules' && ++reads === 2) {
-      return Response.json([...inventory, schedule('job-dispatcher', {
-        destination: `${prod}${JOB_DISPATCHER.path}`,
-      })])
+      return Response.json([
+        ...inventory,
+        schedule('job-dispatcher', {
+          destination: `${prod}${JOB_DISPATCHER.path}`,
+        }),
+      ])
     }
     return productionGroup(call)
   })
-  await expect(registerSchedules(handoffArgs, prodEnv, vi.fn())).rejects.toThrow('inventory changed')
+  await expect(registerSchedules(handoffArgs, prodEnv, vi.fn())).rejects.toThrow(
+    'inventory changed',
+  )
+  expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+})
+
+it('blocks a handoff near the hourly boundary', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2027-01-02T06:58:00Z'))
+  const { calls } = stubProvider(productionInventory(), productionGroup)
+  await expect(registerSchedules(handoffArgs, prodEnv, vi.fn())).rejects.toThrow('five minutes')
   expect(calls.every(({ method }) => method === 'GET')).toBe(true)
 })
 
@@ -243,12 +261,18 @@ it.each([
   { args: handoffArgs, target: env },
   { args: [...handoffArgs, '--reuse-slot', 'lead-followups'], target: prodEnv },
   { args: ['--jobs', 'job-dispatcher', '--reuse-slot', 'invoice-outbox'], target: prodEnv },
-  { args: ['--jobs', 'job-dispatcher,invoice-outbox', '--reuse-slot', 'lead-followups'], target: prodEnv },
-])('refuses an unscoped or non-production handoff before contacting QStash', async ({ args, target }) => {
-  const { transport } = stubProvider([])
-  await expect(registerSchedules(args, target, vi.fn())).rejects.toThrow()
-  expect(transport).not.toHaveBeenCalled()
-})
+  {
+    args: ['--jobs', 'job-dispatcher,invoice-outbox', '--reuse-slot', 'lead-followups'],
+    target: prodEnv,
+  },
+])(
+  'refuses an unscoped or non-production handoff before contacting QStash',
+  async ({ args, target }) => {
+    const { transport } = stubProvider([])
+    await expect(registerSchedules(args, target, vi.fn())).rejects.toThrow()
+    expect(transport).not.toHaveBeenCalled()
+  },
+)
 
 it('preserves the actual production group when registering the dispatcher and its members', async () => {
   const { calls } = stubProvider([groupSchedule], ({ path }) =>

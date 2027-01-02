@@ -243,7 +243,9 @@ it.each([
 
 it('reports a missing dispatcher, duplicate or differing opt-in jobs and unexpected schedules', async () => {
   const dispatcher = fixtureSchedule(JOB_DISPATCHER)
-  const roster = fixtureSchedules.find(({ destination }) => destination.endsWith('/invoice-staff-roster'))
+  const roster = fixtureSchedules.find(({ destination }) =>
+    destination.endsWith('/invoice-staff-roster'),
+  )
   const outbox = fixtureSchedules.find(({ destination }) => destination.endsWith('/invoice-outbox'))
   if (!(dispatcher && roster && outbox)) throw new Error('Expected schedule fixtures')
   stubTransport(
@@ -304,7 +306,10 @@ it('covers midnight closeout through membership expiry without a standalone sche
   expect(result).toMatchObject({ verified: true })
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
   expect(result.checks).toContainEqual({ job: 'membership-auto-expire', status: 'dispatched' })
-  expect(result.checks).toContainEqual({ job: 'pending-booking-closeout', status: 'not-configured' })
+  expect(result.checks).toContainEqual({
+    job: 'pending-booking-closeout',
+    status: 'not-configured',
+  })
   for (const { key } of optInJobs) {
     expect(result.checks).toContainEqual({ job: key, status: 'not-configured' })
   }

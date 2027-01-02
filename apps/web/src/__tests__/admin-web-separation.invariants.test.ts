@@ -486,7 +486,9 @@ describe('admin-web-separation: QStash schedule registration is wired to the adm
       /type: choice\s+default: register\s+options:\s+- register\s+- verify\s+- signed-canary/,
     )
     expect(workflow).toContain('case "$OPERATION" in')
-    expect(workflow).toContain('if [ "$DRY_RUN" != "true" ] || [ -n "$QSTASH_JOB_KEYS" ]; then')
+    expect(workflow).toContain(
+      'if [ "$DRY_RUN" != "true" ] || [ -n "$QSTASH_JOB_KEYS" ] || [ "$REUSE_SLOT" != "none" ]; then',
+    )
     expect(workflow).toMatch(
       /if \[ "\$OPERATION" = "verify" \]; then\s+exec bun scripts\/rehearse-qstash-delivery\.ts --production --verify-schedules/,
     )
