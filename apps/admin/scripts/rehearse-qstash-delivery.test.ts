@@ -242,7 +242,9 @@ it.each([
 })
 
 it('reports a missing dispatcher, duplicate or differing opt-in jobs and unexpected schedules', async () => {
-  const [dispatcher, roster, outbox] = fixtureSchedules
+  const dispatcher = fixtureSchedule(JOB_DISPATCHER)
+  const roster = fixtureSchedules.find(({ destination }) => destination.endsWith('/invoice-staff-roster'))
+  const outbox = fixtureSchedules.find(({ destination }) => destination.endsWith('/invoice-outbox'))
   if (!(dispatcher && roster && outbox)) throw new Error('Expected schedule fixtures')
   stubTransport(
     Response.json([
