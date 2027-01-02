@@ -248,6 +248,13 @@ Worker. Checkout, membership sales and session completion queue it at once; the
 configuration and the reviewed Neon migrations. An invoice carries an email
 request only when its branch handed its customer invoice emails to the portal
 (Users & Roles → Invoice portal, Developer only) by the invoice's tax point.
+
+Production uses the QStash URL group `rgss-production-quarter-hour-jobs`
+for appointment reminders, the invoice staff roster, and the invoice outbox.
+The group retains the appointment reminder schedule ID and runs all three jobs
+every 15 minutes in one schedule slot. Each endpoint receives a separate signed
+delivery. Check the three endpoints under that schedule ID in QStash logs when
+verifying a scheduled run. Preserve the group when registering production jobs.
 [Publisher setup](../invoice/README.md#publish-checkout-snapshots).
 
 The invoice portal asks Admin for a credit note when its Owner or the Developer
