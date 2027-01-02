@@ -29,13 +29,14 @@
  * - Needs QSTASH_TOKEN (QSTASH_URL for a regional QStash) and the admin
  *   origin in NEXT_PUBLIC_APP_URL; without them it answers 503.
  * - The heartbeat is pinged only after a complete dispatch. If the dispatcher
- *   stops, every default job stops, so this is the monitor to alert on.
+ *   stops, jobs without their own schedule stop, so alert on this monitor.
  ************************************************************/
 
 import { createLogger } from '@rgss/logger'
 import { Client } from '@upstash/qstash'
 import { adminOrigin, dispatchDueJobs } from '@/lib/jobs/dispatch'
 import { pingHeartbeat } from '@/lib/jobs/heartbeat'
+import { jobsWithoutNativeSchedules, readScheduleTargets } from '@/lib/jobs/qstash-schedule-targets'
 import { verifyQStashSignature } from '@/lib/jobs/verify'
 
 export const dynamic = 'force-dynamic'
@@ -63,6 +64,9 @@ export const POST = async (req: Request) => {
     return new Response('Dispatcher unavailable', { status: 503, headers: RETRY_AFTER })
   }
 
+  const messageId = req.headers.get('upstash-message-id')
+  if (!messageId) return new Response('Missing scheduled message ID', { status: 400 })
+
   try {
     const baseUrl = process.env.QSTASH_URL?.trim()
     const publisher = new Client({
@@ -71,7 +75,23 @@ export const POST = async (req: Request) => {
       devMode: false,
       enableTelemetry: false,
     })
-    const result = await dispatchDueJobs({ now: new Date(), origin, publisher })
+    const message = await publisher.messages.get(messageId)
+    if (
+      message.messageId !== messageId ||
+      !message.scheduleId ||
+      message.url !== `${origin}/api/jobs/dispatch` ||
+      !Number.isSafeInteger(message.createdAt) ||
+      message.createdAt <= 0
+    ) {
+      return new Response('Invalid scheduled dispatcher message', { status: 400 })
+    }
+    const targets = await readScheduleTargets(origin, publisher, await publisher.schedules.list())
+    const result = await dispatchDueJobs({
+      now: new Date(message.createdAt),
+      origin,
+      publisher,
+      jobs: jobsWithoutNativeSchedules(origin, targets),
+    })
     if (result.failed.length > 0) {
       logger.error('[job:dispatch] some runs were not published', {
         window: result.window,

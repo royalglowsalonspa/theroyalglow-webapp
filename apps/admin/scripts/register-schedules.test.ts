@@ -1,14 +1,13 @@
 import type { Schedule } from '@upstash/qstash'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { dispatchWindow, planDispatch, runDeduplicationId } from '../src/lib/jobs/dispatch'
 import { JOB_DISPATCHER, JOB_SCHEDULES, type JobSchedule } from '../src/lib/jobs/schedules'
 import { registerSchedules } from './register-schedules'
 
-const appUrl = 'https://admin.theroyalglow.in'
+const appUrl = 'https://admin.fixture.example.com'
+const prod = 'https://admin.theroyalglow.in'
 const provider = 'https://qstash-us-east-1.upstash.io'
 const env = { token: 'test-schedule-token', appUrl, provider }
-// Tuesday 01/12 18:20 UTC: the rest of the hour holds the nightly maintenance runs.
-const now = () => new Date('2026-12-01T18:20:00Z')
+const prodEnv = { ...env, appUrl: prod }
 const dispatcher = `${appUrl}${JOB_DISPATCHER.path}`
 const roster = 'invoice-staff-roster'
 // The ten per-job schedules production registered before the dispatcher.
@@ -60,7 +59,7 @@ function stubProvider(
   const routeChecks: string[] = []
   const transport = vi.fn<typeof fetch>(async (input, options) => {
     const url = new URL(String(input))
-    if (url.origin === appUrl) {
+    if (url.origin === appUrl || url.origin === prod) {
       routeChecks.push(`${options?.method} ${url.pathname}`)
       return route()
     }
@@ -89,15 +88,6 @@ function stubProvider(
 
 const summary = ({ method, path }: Call) =>
   method === 'DELETE' ? `DELETE ${path.slice('/v2/schedules/'.length)}` : `${method} ${path}`
-const publishes = (calls: Call[]) =>
-  calls
-    .filter(({ path }) => path.startsWith('/v2/publish/'))
-    .map(({ path, headers }) => ({
-      destination: path.slice('/v2/publish/'.length),
-      notBefore: headers.get('Upstash-Not-Before'),
-      deduplicationId: headers.get('Upstash-Deduplication-Id'),
-    }))
-
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
 })
@@ -107,45 +97,24 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('previews the dispatcher and the per-job schedules it replaces without changes', async () => {
-  const { calls, routeChecks } = stubProvider([
-    ...registeredDirectly.map((key) => schedule(key)),
-    schedule('settlement-close', { isPaused: true }),
-    schedule(roster),
-  ])
+it('previews the dispatcher without writing or replacing existing schedules', async () => {
+  const { calls, routeChecks } = stubProvider(registeredDirectly.map((key) => schedule(key)))
   const report = vi.fn()
-
-  await registerSchedules(['--dry'], env, report, now)
-
+  await registerSchedules(['--dry'], env, report)
   expect(calls.map(summary)).toEqual(['GET /v2/schedules'])
   expect(routeChecks).toEqual([`GET ${JOB_DISPATCHER.path}`])
-  const lines = report.mock.calls.flat()
-  expect(lines[0]).toBe(`Dry run for ${appUrl}`)
-  expect(lines[1]).toBe(`job-dispatcher 0 * * * * ${dispatcher} create`)
-  expect(lines).toContain(
-    `appointment-reminders */15 * * * * ${appUrl}/api/jobs/appointment-reminders delete`,
-  )
-  expect(lines).toContain(
-    `settlement-close 0 19 * * * ${appUrl}/api/jobs/settlement-close delete (paused)`,
-  )
-  expect(lines.filter((line) => line.endsWith('delete') || line.endsWith('(paused)'))).toHaveLength(
-    11,
-  )
-  expect(lines.join('\n')).not.toContain(roster)
-  expect(lines.at(-1)).toBe(
-    'The runs of 10 replaced jobs due before the next hourly tick are published once',
-  )
+  expect(report).toHaveBeenCalledWith('Existing job schedules keep their destinations')
 })
 
 it.each([roster, 'invoice-outbox'])('registers the opt-in %s only when named', async (jobKey) => {
   stubProvider([schedule('appointment-reminders')])
 
   const full = vi.fn()
-  await registerSchedules(['--dry'], env, full, now)
+  await registerSchedules(['--dry'], env, full)
   expect(full.mock.calls.flat().join('\n')).not.toContain(jobKey)
 
   const scoped = vi.fn()
-  await registerSchedules(['--dry', '--jobs', jobKey], env, scoped, now)
+  await registerSchedules(['--dry', '--jobs', jobKey], env, scoped)
   expect(scoped.mock.calls.flat()).toEqual([
     `Dry run for ${appUrl}`,
     `${jobKey} */15 * * * * ${appUrl}/api/jobs/${jobKey} create`,
@@ -165,130 +134,67 @@ it.each([
   { args: ['--all'], error: 'Use register-schedules' },
 ])('rejects $args before contacting QStash', async ({ args, error }) => {
   const { transport } = stubProvider([])
-  await expect(registerSchedules(args, env, vi.fn(), now)).rejects.toThrow(error)
+  await expect(registerSchedules(args, env, vi.fn())).rejects.toThrow(error)
   expect(transport).not.toHaveBeenCalled()
 })
 
-it('replaces the per-job schedules at the Free plan limit without skipping a run', async () => {
-  let refused = false
-  const { calls } = stubProvider(
-    registeredDirectly.map((key) => schedule(key)),
-    ({ method, path }) => {
-      if (method !== 'POST' || path !== `/v2/schedules/${dispatcher}` || refused) return undefined
-      refused = true
-      return new Response('{"error":"max active schedules reached"}', { status: 412 })
-    },
+it('keeps all existing schedules if the provider rejects a new dispatcher at capacity', async () => {
+  const existing = registeredDirectly.map((key) => schedule(key))
+  const { calls } = stubProvider(existing, ({ method }) =>
+    method === 'POST' ? Response.json({ error: 'capacity reached' }, { status: 412 }) : undefined,
+  )
+  await expect(registerSchedules(['--jobs', 'job-dispatcher'], env, vi.fn())).rejects.toThrow(
+    'QStash schedule capacity reached',
+  )
+  expect(calls.map(summary)).toEqual(['GET /v2/schedules', `POST /v2/schedules/${dispatcher}`])
+})
+
+it('adds the dispatcher without modifying legacy schedules', async () => {
+  const { calls } = stubProvider(registeredDirectly.map((key) => schedule(key)))
+  await registerSchedules(['--jobs', 'job-dispatcher'], env, vi.fn())
+  expect(calls.map(summary)).toEqual(['GET /v2/schedules', `POST /v2/schedules/${dispatcher}`])
+})
+
+const groupName = 'rgss-production-quarter-hour-jobs'
+const groupJobs = ['appointment-reminders', 'invoice-staff-roster', 'invoice-outbox']
+const groupSchedule = schedule('appointment-reminders', { destination: groupName })
+const endpoints = groupJobs.map((name) => ({ name, url: `${prod}/api/jobs/${name}` }))
+
+it('preserves the actual production group when registering the dispatcher and its members', async () => {
+  const { calls } = stubProvider([groupSchedule], ({ path }) =>
+    path === `/v2/topics/${groupName}` ? Response.json({ name: groupName, endpoints }) : undefined,
   )
   const report = vi.fn()
-
-  await registerSchedules(['--jobs', 'job-dispatcher'], env, report, now)
-
-  const [, refusedCreate, freed, created, ...rest] = calls.map(summary)
-  expect([refusedCreate, freed, created]).toEqual([
-    `POST /v2/schedules/${dispatcher}`,
-    'DELETE existing-appointment-reminders',
-    `POST /v2/schedules/${dispatcher}`,
-  ])
-  const create = calls.filter(({ path }) => path === `/v2/schedules/${dispatcher}`).at(-1)
-  expect(create?.headers.get('Upstash-Cron')).toBe('0 * * * *')
-  expect(create?.headers.get('Upstash-Method')).toBe('POST')
-  expect(create?.headers.get('Upstash-Schedule-Id')).toMatch(/^rgss-[a-f0-9]{32}$/)
-  expect(rest.filter((line) => line.startsWith('DELETE')).sort()).toEqual(
-    registeredDirectly
-      .filter((key) => key !== 'appointment-reminders')
-      .map((key) => `DELETE existing-${key}`)
-      .sort(),
-  )
-  // Every deletion precedes the runs published for the rest of the hour.
-  expect(rest.findLastIndex((line) => line.startsWith('DELETE'))).toBeLessThan(
-    rest.findIndex((line) => line.startsWith('POST /v2/publish/')),
-  )
-  const bridged = publishes(calls)
-  expect(
-    bridged
-      .map(({ destination, notBefore }) => {
-        const time = new Date(Number(notBefore) * 1000).toISOString().slice(11, 16)
-        return `${time} ${destination.slice(`${appUrl}/api/jobs/`.length)}`
-      })
-      .sort(),
-  ).toEqual([
-    '18:30 appointment-reminders',
-    '18:30 membership-auto-expire',
-    '18:45 appointment-reminders',
-    '18:45 service-drift-reconcile',
-    '18:55 realtime-revocations',
-  ])
-  // The bridge uses the IDs the dispatcher's own tick would, so an overlap is dropped.
-  const tickIds = planDispatch(dispatchWindow(now())).map((run) =>
-    runDeduplicationId(`${appUrl}${run.job.path}`, run),
-  )
-  for (const { deduplicationId } of bridged) expect(tickIds).toContain(deduplicationId)
-  expect(report).toHaveBeenCalledWith('5 runs due before 2026-12-01T19:00:00.000Z published')
-})
-
-it('deletes a leftover per-job schedule without republishing an hour the dispatcher covered', async () => {
-  const { calls } = stubProvider([
-    schedule('job-dispatcher', { lastScheduleTime: Date.parse('2026-12-01T18:00:00.300Z') }),
-    schedule('appointment-reminders'),
-  ])
-
-  await registerSchedules(['--jobs', 'job-dispatcher'], env, vi.fn(), now)
-
-  expect(calls.map(summary)).toEqual(['GET /v2/schedules', 'DELETE existing-appointment-reminders'])
-})
-
-it('publishes the rest of the hour for a dispatcher that has not ticked yet', async () => {
-  const { calls } = stubProvider([
-    schedule('job-dispatcher'),
-    schedule('appointment-reminders'),
-    schedule('nightly-sales-summary', { isPaused: true }),
-  ])
-
-  await registerSchedules(['--jobs', 'job-dispatcher'], env, vi.fn(), now)
-
-  expect(calls.map(summary).slice(0, 3)).toEqual([
-    'GET /v2/schedules',
-    'DELETE existing-appointment-reminders',
-    'DELETE existing-nightly-sales-summary',
-  ])
-  // A paused schedule was not running, so nothing is published in its place.
-  expect(publishes(calls).map(({ destination }) => destination)).toEqual([
-    `${appUrl}/api/jobs/appointment-reminders`,
-    `${appUrl}/api/jobs/appointment-reminders`,
-  ])
-})
-
-it('creates a named opt-in job after the per-job schedules are deleted', async () => {
-  // The lead follow-ups run at 05:30 UTC, so nothing of theirs is due this hour.
-  const { calls } = stubProvider([schedule('lead-followups')])
-
-  await registerSchedules(['--jobs', `job-dispatcher,${roster}`], env, vi.fn(), now)
-
+  await registerSchedules(['--jobs', 'job-dispatcher'], prodEnv, report)
   expect(calls.map(summary)).toEqual([
     'GET /v2/schedules',
-    `POST /v2/schedules/${dispatcher}`,
-    'DELETE existing-lead-followups',
-    `POST /v2/schedules/${appUrl}/api/jobs/${roster}`,
+    `GET /v2/topics/${groupName}`,
+    `POST /v2/schedules/${prod}${JOB_DISPATCHER.path}`,
   ])
+  for (const key of groupJobs)
+    expect(report).toHaveBeenCalledWith(expect.stringContaining(`/api/jobs/${key} keep`))
 })
 
-it('keeps going past a failed deletion and reports it', async () => {
-  const { calls } = stubProvider(
-    [schedule('appointment-reminders'), schedule('lead-followups')],
-    ({ method, path }) =>
-      method === 'DELETE' && path.endsWith('existing-lead-followups')
-        ? new Response('{"error":"try again"}', { status: 500 })
+it.each(['missing', 'drifted', 'duplicated'])(
+  'blocks writes for a %s production group',
+  async (state) => {
+    const current = state === 'missing' ? [] : [groupSchedule]
+    if (state === 'duplicated')
+      current.push(schedule('invoice-outbox', { destination: `${prod}/api/jobs/invoice-outbox` }))
+    const { calls } = stubProvider(current, ({ path }) =>
+      path === `/v2/topics/${groupName}`
+        ? Response.json({
+            name: groupName,
+            endpoints: state === 'drifted' ? endpoints.slice(0, 2) : endpoints,
+          })
         : undefined,
-  )
-  const report = vi.fn()
-
-  await expect(registerSchedules(['--jobs', 'job-dispatcher'], env, report, now)).rejects.toThrow(
-    'Some changes did not complete',
-  )
-
-  expect(report).toHaveBeenCalledWith('lead-followups existing-lead-followups was not deleted')
-  expect(publishes(calls)).toHaveLength(2)
-})
+    )
+    await expect(registerSchedules(['--jobs', 'job-dispatcher'], prodEnv, vi.fn())).rejects.toThrow(
+      'Resolve the blocked schedules',
+    )
+    expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+  },
+)
 
 it('stops before deleting anything when QStash refuses the dispatcher for another reason', async () => {
   const { calls } = stubProvider([schedule('appointment-reminders')], ({ method, path }) =>
@@ -297,7 +203,7 @@ it('stops before deleting anything when QStash refuses the dispatcher for anothe
       : undefined,
   )
 
-  await expect(registerSchedules(['--jobs', 'job-dispatcher'], env, vi.fn(), now)).rejects.toThrow()
+  await expect(registerSchedules(['--jobs', 'job-dispatcher'], env, vi.fn())).rejects.toThrow()
 
   expect(calls.map(summary)).toEqual(['GET /v2/schedules', `POST /v2/schedules/${dispatcher}`])
 })
@@ -320,7 +226,7 @@ it.each([
   const report = vi.fn()
 
   await expect(
-    registerSchedules(['--jobs', `job-dispatcher,${roster}`], env, report, now),
+    registerSchedules(['--jobs', `job-dispatcher,${roster}`], env, report),
   ).rejects.toThrow('Resolve the blocked schedules')
 
   expect(calls.map(summary)).toEqual(['GET /v2/schedules'])
@@ -345,10 +251,10 @@ it.each([
     )
     const report = vi.fn()
 
-    await expect(registerSchedules(['--dry'], env, report, now)).rejects.toThrow(
+    await expect(registerSchedules(['--dry'], env, report)).rejects.toThrow(
       'Deploy the admin app with /api/jobs/dispatch',
     )
-    await expect(registerSchedules(['--jobs', 'job-dispatcher'], env, report, now)).rejects.toThrow(
+    await expect(registerSchedules(['--jobs', 'job-dispatcher'], env, report)).rejects.toThrow(
       'Deploy the admin app with /api/jobs/dispatch',
     )
 
@@ -365,7 +271,7 @@ it('registers an opt-in job without checking the dispatcher route', async () => 
     () => new Response(null, { status: 404 }),
   )
 
-  await registerSchedules(['--jobs', roster], env, vi.fn(), now)
+  await registerSchedules(['--jobs', roster], env, vi.fn())
 
   expect(routeChecks).toEqual([])
   expect(calls.map(summary)).toEqual([
@@ -382,7 +288,7 @@ it('updates a differing dispatcher in place on a full apply and uses the default
     }),
   ])
 
-  await registerSchedules([], { ...env, provider: '' }, vi.fn(), now)
+  await registerSchedules([], { ...env, provider: '' }, vi.fn())
 
   expect(calls.map(summary)).toEqual(['GET /v2/schedules', `POST /v2/schedules/${dispatcher}`])
   expect(calls.map(({ origin }) => origin)).toEqual([

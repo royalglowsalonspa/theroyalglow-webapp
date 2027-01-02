@@ -22,7 +22,7 @@ vi.mock('@/lib/jobs/heartbeat', () => ({ pingHeartbeat: mocks.heartbeat }))
 
 import { POST } from './route'
 
-const origin = 'https://admin.theroyalglow.in'
+const origin = 'https://admin.fixture.example.com'
 const provider = 'https://qstash-us-east-1.upstash.io'
 const token = 'test-dispatch-token'
 const tickAt = '2026-12-01T18:00:00.400Z'
@@ -40,16 +40,40 @@ const hourJobs = [
   'realtime-revocations',
 ]
 
-function request(body = '') {
-  return new Request(`${origin}/api/jobs/dispatch`, { method: 'POST', body })
+function request(body = '', base = origin) {
+  return new Request(`${base}/api/jobs/dispatch`, {
+    method: 'POST',
+    body,
+    headers: { 'upstash-message-id': 'fixture-tick' },
+  })
 }
 
 type Published = { destination: string; headers: Headers; body: unknown }
 
-function stubQStash(respond?: (destination: string) => Response | undefined) {
+function stubQStash(
+  respond?: (destination: string) => Response | undefined,
+  base = origin,
+  schedules: unknown[] = [],
+) {
   const published: Published[] = []
   const transport = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input))
+    if (url.origin === provider && url.pathname === '/v2/messages/fixture-tick') {
+      return Response.json({
+        messageId: 'fixture-tick',
+        scheduleId: 'fixture-dispatcher',
+        url: `${base}/api/jobs/dispatch`,
+        createdAt: Date.parse(tickAt),
+      })
+    }
+    if (url.origin === provider && url.pathname === '/v2/schedules') {
+      return Response.json(schedules)
+    }
+    if (url.origin === provider && url.pathname === '/v2/topics/fixture-group') {
+      return Response.json({
+        endpoints: [{ url: `${base}/api/jobs/customer-stats-reconcile` }],
+      })
+    }
     if (url.origin !== provider || !url.pathname.startsWith('/v2/publish/')) {
       throw new Error('Unexpected provider operation')
     }
@@ -161,7 +185,7 @@ describe('POST /api/jobs/dispatch', () => {
   it('republishes the same runs under the same IDs when QStash retries the tick', async () => {
     const first = stubQStash()
     await POST(request())
-    vi.setSystemTime(new Date('2026-12-01T18:01:00Z'))
+    vi.setSystemTime(new Date('2026-12-01T19:01:00Z'))
     const retry = stubQStash((destination) =>
       Response.json(
         { messageId: 'msg_existing', url: destination, deduplicated: true },
@@ -175,6 +199,42 @@ describe('POST /api/jobs/dispatch', () => {
       published.map(({ headers }) => headers.get('Upstash-Deduplication-Id')).sort()
     expect(ids(retry)).toEqual(ids(first))
     expect(await res.json()).toMatchObject({ published: 0, deduplicated: hourJobs.length })
+  })
+
+  it('leaves both direct schedules and the production reminders group in charge of their jobs', async () => {
+    const production = 'https://admin.theroyalglow.in'
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', production)
+    const { published } = stubQStash(undefined, production, [
+      { destination: `${production}/api/jobs/membership-auto-expire`, isPaused: false },
+      { destination: `${production}/api/jobs/service-drift-reconcile`, isPaused: true },
+      { destination: 'fixture-group', isPaused: false },
+    ])
+
+    const result = await POST(request('', production))
+    expect(result.status).toBe(200)
+    expect(published.map(({ destination }) => destination.split('/').at(-1)).sort()).toEqual(
+      [
+        'nightly-sales-summary',
+        'offer-auto-expire',
+        'gems-auto-expire',
+        'realtime-revocations',
+      ].sort(),
+    )
+  })
+
+  it('publishes nothing when it cannot read schedule ownership', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { transport, published } = stubQStash()
+    const original = transport.getMockImplementation()
+    if (!original) throw new Error('Expected the QStash fixture')
+    transport.mockImplementation(async (input, init) =>
+      String(input).endsWith('/v2/schedules')
+        ? Response.json({ error: 'temporarily unavailable' }, { status: 500 })
+        : original(input, init),
+    )
+    expect((await POST(request())).status).toBe(500)
+    expect(published).toHaveLength(0)
+    expect(mocks.heartbeat).not.toHaveBeenCalled()
   })
 
   it('answers 500 with Retry-After and no heartbeat when a run was not published', async () => {

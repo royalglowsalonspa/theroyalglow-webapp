@@ -2,10 +2,15 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Client } from '@upstash/qstash'
 import { rehearsalDomain, rehearsalQStashOrigin } from '../../../scripts/release/rehearsal-config'
+import {
+  PRODUCTION_ADMIN_ORIGIN,
+  PRODUCTION_GROUP_JOBS,
+  readScheduleTargets,
+  scheduleIssues,
+} from '../src/lib/jobs/qstash-schedule-targets'
 import { JOB_DISPATCHER, JOB_SCHEDULES, type JobSchedule } from '../src/lib/jobs/schedules'
 
 const INVOICE_JOB = '/api/jobs/invoice-pdf'
-const PRODUCTION_ADMIN_ORIGIN = 'https://admin.theroyalglow.in'
 const POLL_INTERVAL_MS = 2000
 const MAX_POLLS = 20
 const END_STATES = new Set(['FAILED', 'CANCELED', 'CANCELLED'])
@@ -15,20 +20,13 @@ type Environment = Readonly<Record<string, string | undefined>>
 
 class QStashCheckError extends Error {}
 
-// One active dispatcher schedule runs the default jobs, so a default job with
-// a schedule of its own runs twice. Opt-in jobs keep a schedule of their own.
-async function verifySchedules(origin: string, schedules: Pick<Client['schedules'], 'list'>) {
-  const registered = (await schedules.list()).flatMap((schedule) => {
-    const url = URL.parse(schedule.destination)
-    return url?.origin === origin && url.pathname.startsWith('/api/jobs/')
-      ? [{ schedule, path: url.pathname.replace(/\/$/, '') }]
-      : []
-  })
+async function verifySchedules(origin: string, client: Pick<Client, 'schedules' | 'urlGroups'>) {
+  const registered = await readScheduleTargets(origin, client, await client.schedules.list())
   const expectedPaths = new Set([JOB_DISPATCHER.path, ...JOB_SCHEDULES.map((job) => job.path)])
   const unexpected = registered
     .filter(({ path }) => !expectedPaths.has(path))
     .map(({ schedule, path }) => ({ scheduleId: schedule.scheduleId, path }))
-  const checkSchedule = (job: JobSchedule, required: boolean) => {
+  const checkSchedule = (job: JobSchedule, required: boolean, groupRequired = false) => {
     const matches = registered.filter(({ path }) => path === job.path)
     const [match] = matches
     if (!match)
@@ -40,13 +38,8 @@ async function verifySchedules(origin: string, schedules: Pick<Client['schedules
       return { job: job.key, status: 'duplicate' as const, count: matches.length }
     }
     const { schedule } = match
-    const expectedDestination = `${origin}${job.path}`
-    const issues = [
-      ...(schedule.destination !== expectedDestination ? ['destination'] : []),
-      ...(schedule.cron.trim().replace(/\s+/g, ' ') !== job.cron ? ['cron'] : []),
-      ...(schedule.method !== 'POST' ? ['method'] : []),
-      ...(schedule.isPaused !== false ? ['paused'] : []),
-    ]
+    const issues = scheduleIssues(job, match)
+    if (groupRequired && !match.productionGroup) issues.push('production URL group')
     return {
       job: job.key,
       scheduleId: schedule.scheduleId,
@@ -57,15 +50,13 @@ async function verifySchedules(origin: string, schedules: Pick<Client['schedules
   const checks = [
     checkSchedule(JOB_DISPATCHER, true),
     ...JOB_SCHEDULES.map((job) => {
-      if (job.optIn) return checkSchedule(job, false)
-      const own = registered.filter(({ path }) => path === job.path)
-      return own.length
-        ? {
-            job: job.key,
-            status: 'scheduled-directly' as const,
-            scheduleIds: own.map(({ schedule }) => schedule.scheduleId),
-          }
-        : { job: job.key, status: 'dispatched' as const }
+      if (origin === PRODUCTION_ADMIN_ORIGIN && PRODUCTION_GROUP_JOBS.includes(job.key)) {
+        return checkSchedule(job, true, true)
+      }
+      if (job.optIn || registered.some(({ path }) => path === job.path)) {
+        return checkSchedule(job, false)
+      }
+      return { job: job.key, status: 'dispatched' as const }
     }),
   ]
   return {
@@ -174,7 +165,7 @@ export async function runQStashCheck(
     enableTelemetry: false,
   })
   return verifyOnly
-    ? verifySchedules(origin, client.schedules)
+    ? verifySchedules(origin, client)
     : verifySignedDelivery(origin, client, request)
 }
 

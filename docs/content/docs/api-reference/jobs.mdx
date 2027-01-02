@@ -38,11 +38,10 @@ so it is not listed here). Schedules and cadences are from
 <Info>
   The QStash Free plan allows 10 active schedules, fewer than the scheduled
   jobs. One hourly QStash schedule therefore calls `POST /api/jobs/dispatch`,
-  which publishes every scheduled job due in that hour as a QStash message
+  which publishes jobs without a native schedule as QStash messages
   delivered at the job's own cron minute. Each job route receives the same
-  signed, bodyless `POST` a schedule of its own would send. The two opt-in
-  invoice-portal jobs (`invoice-outbox`, `invoice-staff-roster`) keep their own
-  schedules and are not dispatched.
+  signed, bodyless `POST` a schedule of its own would send. The production
+  URL group owns appointment reminders, invoice outbox, and invoice staff roster.
 </Info>
 
 <Tabs>

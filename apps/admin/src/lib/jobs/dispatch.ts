@@ -8,7 +8,7 @@
  *
  * Description  : The QStash Free plan allows 10 active schedules, fewer than
  *                the admin jobs. One hourly schedule calls the dispatcher,
- *                which publishes every default job due in that hour as a
+ *                which publishes eligible jobs due in that hour as a
  *                QStash message timed to the minute the job's cron names. The
  *                crons in schedules.ts stay the source of truth, and each job
  *                route is called exactly as a schedule of its own would call it.
@@ -51,20 +51,6 @@ export type DispatchWindow = { readonly start: Date; readonly end: Date }
 export function dispatchWindow(now: Date): DispatchWindow {
   const start = Math.floor((now.getTime() + EARLY_TICK_MS) / HOUR_MS) * HOUR_MS
   return { start: new Date(start), end: new Date(start + HOUR_MS) }
-}
-
-/** The end of the clock hour containing `now`: when the next tick fires. */
-export function nextTick(now: Date): Date {
-  return new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS + HOUR_MS)
-}
-
-/**
- * Whether a tick at `lastTick` (Unix ms, as QStash reports a schedule's last
- * trigger) already published the runs due in the rest of `now`'s hour.
- */
-export function hourDispatched(lastTick: number | undefined, now: Date): boolean {
-  if (lastTick === undefined) return false
-  return dispatchWindow(new Date(lastTick)).end.getTime() >= nextTick(now).getTime()
 }
 
 export type PlannedRun = { readonly job: JobSchedule; readonly runAt: Date }

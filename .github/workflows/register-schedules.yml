@@ -16,14 +16,12 @@ run-name: Production QStash (${{ inputs.operation == 'register' && (inputs.dry_r
 #
 # The QStash Free plan allows 10 active schedules, fewer than the jobs. One
 # hourly schedule, job-dispatcher, POSTs /api/jobs/dispatch, which publishes
-# every default job due in that hour at the job's own cron minute. Only the
-# opt-in invoice-portal jobs keep schedules of their own.
+# jobs due in that hour when they have no native schedule.
 #
 # A dry run is the default and shows the plan. Apply requires explicit job
-# keys: job-dispatcher, or an opt-in job. Applying job-dispatcher creates it
-# and deletes the per-job schedules it replaces, which would otherwise run
-# twice; it also publishes their runs due before the first hourly tick. Resolve
-# paused, duplicate, or mismatched schedules explicitly. Verify checks the
+# keys. Applying job-dispatcher validates the production URL group and keeps
+# existing schedules. Arrange additional capacity if creation reaches the cap.
+# Resolve paused, duplicate, or mismatched schedules explicitly. Verify checks the
 # whole production inventory without changing it. The signed canary sends only
 # a probe with no invoice ID and never registers schedules.
 #

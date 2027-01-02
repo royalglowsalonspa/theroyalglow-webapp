@@ -53,14 +53,15 @@ which manipulates a Neon branch rather than running in-DB SQL.
 
 ---
 
-## The Job Dispatcher — One Schedule for Every Scheduled Job
+## The Hourly Job Dispatcher
 
 The QStash Free plan allows **10 active schedules**, and there are 21 scheduled
 jobs. Registering one schedule per job stopped at the tenth with HTTP 412. So
-QStash holds **one** schedule, `job-dispatcher`, which POSTs
+QStash can add one schedule, `job-dispatcher`, which POSTs
 `/api/jobs/dispatch` every hour on the hour (`0 * * * *` UTC).
 
-Each tick publishes every scheduled job whose cron falls in that hour as a
+Each tick reads the schedule inventory and publishes jobs without a native
+schedule whose cron falls in that hour as a
 QStash message with `notBefore` set to the job's own cron minute. A job route
 receives the same signed, bodyless `POST` a schedule of its own would send, at
 the same time, so the routes are unchanged. The crons in
@@ -69,13 +70,13 @@ edited cron takes effect at the first tick after the admin deployment.
 
 | Concern | Behaviour |
 |---|---|
-| Which hour a tick covers | The hour starting at `floor(now + 5 min)`: a tick a few minutes early covers the coming hour, a retry later in the hour still covers its own hour. |
+| Which hour a tick covers | The hour containing the original QStash message creation time, with a five-minute allowance for early ticks. Retries use the original hour even after the wall clock has moved on. |
 | Duplicates | Each run is published under the deduplication ID `rgss-<job>-<unix seconds>-<destination hash>`. QStash drops a repeat of an ID for 10 minutes, so a retried tick republishes the same runs without sending them twice. |
 | A failed publish | The tick answers `500` with `Retry-After: 60`. QStash retries after a minute, inside the deduplication window, and only the missing runs are sent. |
 | A tick that never answers | QStash retries on its own backoff (12 s, 2.5 min, then 30 min). The 30-minute retry can resend a run the failed attempt had already published; the jobs are idempotent for QStash's at-least-once delivery, which covers this too. |
 | A run whose minute has passed | Delivered at once (for example after a retried tick). |
-| Opt-in jobs | `invoice-outbox` and `invoice-staff-roster` are never dispatched. Each keeps a schedule of its own, registered only by naming it. |
-| Monitoring | `BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` is pinged only when every run of the hour was published. Every scheduled job stops if the dispatcher stops, so alert on this monitor first. |
+| Native schedules | Paused and active schedules both retain ownership. The production URL group owns appointment reminders, invoice roster, and invoice outbox. |
+| Monitoring | `BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` is pinged when all assigned runs have been accepted. Native schedules continue independently. |
 
 **Message budget (Free plan, 1,000 a day).** Each delivery attempt counts. The
 dispatcher adds its 24 ticks to the job runs themselves: 96 appointment-reminder
@@ -85,16 +86,14 @@ both opt-in invoice jobs adds 192.
 ### Registering and verifying
 
 `register-schedules` (from `apps/admin`, or the GitHub workflow with
-`jobs=job-dispatcher`) creates the dispatcher and **deletes the per-job
-schedules it replaces** at the same origin, which would otherwise run twice. At
-the Free plan's limit it deletes one replaced schedule first to make room. Until
-the dispatcher's first tick, it publishes the replaced jobs' remaining runs of
-the current hour under the IDs the tick uses, so the hour of the change skips
-nothing. A dry run (`--dry`, the workflow default) only prints the plan.
+`jobs=job-dispatcher`) validates the production group and creates the dispatcher
+after its route is deployed. It leaves native schedules in place. When QStash
+returns a capacity error, arrange extra capacity before retrying. The workflow's
+default dry run prints the plan without writing to QStash.
 
 The workflow's `verify` operation passes when exactly one active dispatcher
-matches its definition, no scheduled job has a schedule of its own, and each
-opt-in job is either unregistered or matches its definition.
+matches its definition, each detected native schedule matches its job, and the
+three production group members have exactly one schedule each.
 
 ---
 

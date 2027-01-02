@@ -33,8 +33,8 @@
  * Notes        : Crons are UTC. India observes no DST, so IST = UTC + 5:30
  *                always. Each entry documents its IST intent.
  *              - The QStash Free plan allows 10 active schedules, fewer than
- *                these jobs. QStash therefore calls only JOB_DISPATCHER, every
- *                hour, and the dispatcher publishes each default job due in
+ *                these jobs. QStash calls JOB_DISPATCHER every hour, and it
+ *                publishes default jobs without a native schedule that are due in
  *                that hour at the minute its cron names. A cron edited here
  *                takes effect from the next hourly tick after deployment.
  *              - Opt-in jobs keep a QStash schedule of their own, registered
@@ -55,8 +55,8 @@ export interface JobSchedule {
 }
 
 /**
- * The one QStash schedule for the default jobs. Each hourly tick publishes
- * every default job due in that hour, timed to the job's own cron minute.
+ * Each hourly tick publishes unscheduled default jobs due in that hour,
+ * timed to the job's own cron minute.
  */
 export const JOB_DISPATCHER: JobSchedule = {
   key: 'job-dispatcher',
@@ -241,5 +241,5 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
   },
 ] as const
 
-/** The jobs the dispatcher runs: every job except the opt-in ones. */
+/** Jobs eligible for the dispatcher when they have no schedule of their own. */
 export const DISPATCHED_JOBS: readonly JobSchedule[] = JOB_SCHEDULES.filter(({ optIn }) => !optIn)

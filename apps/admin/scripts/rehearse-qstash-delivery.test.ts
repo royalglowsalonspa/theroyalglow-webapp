@@ -30,6 +30,8 @@ const fixtureSchedule = (job: JobSchedule) => ({
 })
 const optInJobs = JOB_SCHEDULES.filter(({ optIn }) => optIn)
 const defaultJobs = JOB_SCHEDULES.filter(({ optIn }) => !optIn)
+const groupName = 'rgss-production-quarter-hour-jobs'
+const groupJobs = ['appointment-reminders', 'invoice-staff-roster', 'invoice-outbox']
 // The converged inventory: the dispatcher plus the opt-in jobs' own schedules.
 const fixtureSchedules = [JOB_DISPATCHER, ...optInJobs].map(fixtureSchedule)
 
@@ -191,13 +193,26 @@ it.each([
     provider: fixtureEnv.QSTASH_URL,
   },
 ])('verifies $origin through the read-only schedule list', async ({ args, origin, provider }) => {
+  const production = origin === productionOrigin
+  const group = {
+    name: groupName,
+    endpoints: groupJobs.map((name) => ({ name, url: `${origin}/api/jobs/${name}` })),
+  }
   const transport = stubTransport(
     Response.json(
-      fixtureSchedules.map((schedule) => ({
-        ...schedule,
-        destination: schedule.destination.replace(rehearsalOrigin, origin),
-      })),
+      production
+        ? [
+            { ...fixtureSchedule(JOB_DISPATCHER), destination: `${origin}${JOB_DISPATCHER.path}` },
+            {
+              ...fixtureSchedule(JOB_DISPATCHER),
+              scheduleId: 'production-group',
+              destination: groupName,
+              cron: '*/15 * * * *',
+            },
+          ]
+        : fixtureSchedules,
     ),
+    ...(production ? [Response.json(group)] : []),
   )
   const result = await runQStashCheck(args, fixtureEnv)
   expect(result).toMatchObject({ origin, verified: true })
@@ -209,10 +224,21 @@ it.each([
     status: 'verified',
   })
   expect(result.checks).toContainEqual({ job: 'settlement-close', status: 'dispatched' })
-  expect(transport).toHaveBeenCalledExactlyOnceWith(
+  expect(transport).toHaveBeenNthCalledWith(
+    1,
     `${provider}/v2/schedules`,
     expect.objectContaining({ method: 'GET' }),
   )
+  expect(transport).toHaveBeenCalledTimes(production ? 2 : 1)
+  if (production) {
+    for (const job of groupJobs) {
+      expect(result.checks).toContainEqual({
+        job,
+        status: 'verified',
+        scheduleId: 'production-group',
+      })
+    }
+  }
 })
 
 it('reports a missing dispatcher, duplicate or differing opt-in jobs and unexpected schedules', async () => {
@@ -245,17 +271,17 @@ it('reports a missing dispatcher, duplicate or differing opt-in jobs and unexpec
   expect(result.unexpected).toEqual([{ scheduleId: 'unexpected', path: '/api/jobs/invoice-pdf' }])
 })
 
-it('fails a default job that still has a schedule of its own, which would run it twice', async () => {
+it('verifies a default job that still has its own native schedule', async () => {
   const [job] = defaultJobs
   if (!job) throw new Error('Expected a default job')
   stubTransport(Response.json([...fixtureSchedules, fixtureSchedule(job)]))
   const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
-  expect(result.verified).toBe(false)
+  expect(result.verified).toBe(true)
   expect(result.checks).toContainEqual({
     job: job.key,
-    status: 'scheduled-directly',
-    scheduleIds: [`schedule-${job.key}`],
+    status: 'verified',
+    scheduleId: `schedule-${job.key}`,
   })
   expect(result.unexpected).toEqual([])
 })

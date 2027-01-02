@@ -15,8 +15,6 @@ import {
   adminOrigin,
   dispatchDueJobs,
   dispatchWindow,
-  hourDispatched,
-  nextTick,
   planDispatch,
   publishRuns,
   type RunPublisher,
@@ -185,24 +183,6 @@ describe('dispatchDueJobs', () => {
       failed: [],
     })
     expect(retry.publish.mock.calls).toEqual(first.publish.mock.calls)
-  })
-})
-
-describe('nextTick and hourDispatched', () => {
-  const now = at('2026-12-01T18:20:00Z')
-
-  it('finds the end of the current clock hour', () => {
-    expect(nextTick(now).toISOString()).toBe('2026-12-01T19:00:00.000Z')
-    expect(nextTick(at('2026-12-01T18:00:00Z')).toISOString()).toBe('2026-12-01T19:00:00.000Z')
-  })
-
-  it.each([
-    [undefined, false, 'a dispatcher that never ticked'],
-    [Date.parse('2026-12-01T18:00:00.400Z'), true, 'a tick this hour'],
-    [Date.parse('2026-12-01T17:59:58.000Z'), true, 'a slightly early tick for this hour'],
-    [Date.parse('2026-12-01T17:00:00.400Z'), false, 'a tick last hour'],
-  ])('reads a last tick of %s as %s (%s)', (lastTick, expected, _case) => {
-    expect(hourDispatched(lastTick, now)).toBe(expected)
   })
 })
 
