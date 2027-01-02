@@ -160,6 +160,96 @@ const groupJobs = ['appointment-reminders', 'invoice-staff-roster', 'invoice-out
 const groupSchedule = schedule('appointment-reminders', { destination: groupName })
 const endpoints = groupJobs.map((name) => ({ name, url: `${prod}/api/jobs/${name}` }))
 
+const handoffArgs = ['--jobs', 'job-dispatcher', '--reuse-slot', 'lead-followups']
+const handoffTime = Date.parse('2027-01-02T06:14:00Z')
+const nextFollowup = Date.parse('2027-01-03T05:30:00Z')
+function productionInventory() {
+  return [
+    groupSchedule,
+    ...registeredDirectly.slice(1).map((key) =>
+      schedule(key, {
+        destination: `${prod}/api/jobs/${key}`,
+        ...(key === 'lead-followups' ? { nextScheduleTime: nextFollowup } : {}),
+      }),
+    ),
+  ]
+}
+
+function productionGroup({ path }: Call) {
+  if (path === `/v2/topics/${groupName}`) return Response.json({ name: groupName, endpoints })
+}
+
+it('previews and transfers just the lead slot at capacity without a delete or bridge publish', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
+  const { calls } = stubProvider(productionInventory(), productionGroup)
+  const report = vi.fn()
+  await registerSchedules(['--dry', ...handoffArgs], prodEnv, report)
+  expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+  expect(report).toHaveBeenCalledWith(expect.stringContaining('Reuse the lead-followups schedule ID'))
+  await registerSchedules(handoffArgs, prodEnv, report)
+  const writes = calls.filter(({ method }) => method !== 'GET')
+  expect(writes.map(summary)).toEqual([`POST /v2/schedules/${prod}${JOB_DISPATCHER.path}`])
+  expect(writes[0]?.headers.get('Upstash-Schedule-Id')).toBe('existing-lead-followups')
+  expect(writes[0]?.headers.get('Upstash-Cron')).toBe(JOB_DISPATCHER.cron)
+  expect(report).toHaveBeenCalledWith('job-dispatcher updated')
+})
+
+it('keeps an already transferred dispatcher when retrying after a lost response', async () => {
+  const inventory = productionInventory().filter(({ destination }) => !destination.endsWith('/lead-followups'))
+  inventory.push(schedule('job-dispatcher', {
+    destination: `${prod}${JOB_DISPATCHER.path}`,
+    scheduleId: 'existing-lead-followups',
+  }))
+  const { calls } = stubProvider(inventory, productionGroup)
+  await registerSchedules(handoffArgs, prodEnv, vi.fn())
+  expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+})
+
+it.each([
+  { isPaused: true },
+  { cron: '* * * * *' },
+  { nextScheduleTime: 0 },
+  { nextScheduleTime: Date.parse('2027-01-02T06:30:00Z') },
+  { callback: 'https://example.com/callback' },
+  { body: 'custom payload' },
+])('blocks a handoff with an unsafe lead schedule %o', async (changes) => {
+  vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
+  const inventory = productionInventory()
+  const lead = inventory.find(({ destination }) => destination.endsWith('/lead-followups'))
+  if (!lead) throw new Error('Expected the lead schedule')
+  Object.assign(lead, changes)
+  const { calls } = stubProvider(inventory, productionGroup)
+  await expect(registerSchedules(handoffArgs, prodEnv, vi.fn())).rejects.toThrow()
+  expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+})
+
+it('rechecks ownership immediately before the handoff and blocks a changed inventory', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
+  const inventory = productionInventory()
+  let reads = 0
+  const { calls } = stubProvider(inventory, (call) => {
+    if (call.path === '/v2/schedules' && ++reads === 2) {
+      return Response.json([...inventory, schedule('job-dispatcher', {
+        destination: `${prod}${JOB_DISPATCHER.path}`,
+      })])
+    }
+    return productionGroup(call)
+  })
+  await expect(registerSchedules(handoffArgs, prodEnv, vi.fn())).rejects.toThrow('inventory changed')
+  expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+})
+
+it.each([
+  { args: handoffArgs, target: env },
+  { args: [...handoffArgs, '--reuse-slot', 'lead-followups'], target: prodEnv },
+  { args: ['--jobs', 'job-dispatcher', '--reuse-slot', 'invoice-outbox'], target: prodEnv },
+  { args: ['--jobs', 'job-dispatcher,invoice-outbox', '--reuse-slot', 'lead-followups'], target: prodEnv },
+])('refuses an unscoped or non-production handoff before contacting QStash', async ({ args, target }) => {
+  const { transport } = stubProvider([])
+  await expect(registerSchedules(args, target, vi.fn())).rejects.toThrow()
+  expect(transport).not.toHaveBeenCalled()
+})
+
 it('preserves the actual production group when registering the dispatcher and its members', async () => {
   const { calls } = stubProvider([groupSchedule], ({ path }) =>
     path === `/v2/topics/${groupName}` ? Response.json({ name: groupName, endpoints }) : undefined,

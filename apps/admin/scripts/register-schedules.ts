@@ -15,7 +15,8 @@
  *   and changes nothing.
  * - The dispatcher is registered only once the admin origin serves its route:
  *   a GET must answer 405, which the POST-only route does without any work.
- * - At the provider's schedule cap, leave every existing schedule in place.
+ * - At capacity, an explicit production handoff can reuse the lead follow-up
+ *   slot. The dispatcher then runs follow-ups at the original cron minute.
  * - Paused, duplicate or differing selected schedules block the whole plan
  *   before any change, except that a run without --jobs updates a differing
  *   active schedule in place.
@@ -47,19 +48,30 @@ class ScheduleRegistrationError extends Error {}
 
 // QStash's answer to a new schedule beyond the plan's limit of active schedules.
 const SCHEDULE_LIMIT_STATUS = 412
+const HANDOFF_JOB = 'lead-followups'
+const HOUR_MS = 60 * 60 * 1000
 
 function selectJobs(args: string[], production: boolean) {
-  let parsed: { dry?: boolean; jobs?: string[] }
+  let parsed: { dry?: boolean; jobs?: string[]; 'reuse-slot'?: string }
   try {
     parsed = parseArgs({
       args,
-      options: { dry: { type: 'boolean' }, jobs: { type: 'string', multiple: true } },
+      options: {
+        dry: { type: 'boolean' },
+        jobs: { type: 'string', multiple: true },
+        'reuse-slot': { type: 'string' },
+      },
     }).values
   } catch {
-    throw new ScheduleRegistrationError('Use register-schedules [--dry] [--jobs key1,key2]')
+    throw new ScheduleRegistrationError('Use register-schedules [--dry] [--jobs key1,key2] [--reuse-slot lead-followups]')
   }
   const dry = parsed.dry ?? false
-  if (!parsed.jobs) return { jobs: [JOB_DISPATCHER], dry, scoped: false }
+  const reuseSlot = parsed['reuse-slot'] !== undefined
+  if (reuseSlot && (!production || parsed['reuse-slot'] !== HANDOFF_JOB ||
+    parsed.jobs?.length !== 1 || parsed.jobs[0] !== JOB_DISPATCHER.key)) {
+    throw new ScheduleRegistrationError('Slot reuse requires production, --jobs job-dispatcher and --reuse-slot lead-followups')
+  }
+  if (!parsed.jobs) return { jobs: [JOB_DISPATCHER], dry, scoped: false, reuseSlot }
 
   const keys = parsed.jobs[0]?.split(',').map((key) => key.trim()) ?? []
   const selectable = [
@@ -83,7 +95,34 @@ function selectJobs(args: string[], production: boolean) {
       'Select unique canonical job keys as one comma-separated list',
     )
   }
-  return { jobs, dry, scoped: true }
+  return { jobs, dry, scoped: true, reuseSlot }
+}
+
+/** QStash updates the destination and cron together when given an existing ID. */
+function handoffSchedule(current: Schedule[], targets: ScheduleTarget[]) {
+  const job = JOB_SCHEDULES.find(({ key }) => key === HANDOFF_JOB)
+  const matches = targets.filter(({ path }) => path === job?.path)
+  const [target] = matches
+  if (!job || !target || matches.length !== 1 || target.grouped || scheduleIssues(job, target).length) {
+    throw new ScheduleRegistrationError('Slot reuse requires one matching active direct lead-followups schedule')
+  }
+  const { schedule } = target
+  if (!schedule.scheduleId || current.filter(({ scheduleId }) => scheduleId === schedule.scheduleId).length !== 1 ||
+    schedule.body || schedule.bodyBase64 || schedule.delay || schedule.callback || schedule.failureCallback ||
+    schedule.queueName || schedule.flowControlKey || schedule.retryDelayExpression || schedule.labels?.length ||
+    schedule.label || Object.keys(schedule.header ?? {}).length) {
+    throw new ScheduleRegistrationError('Refusing to replace a customized or ambiguous lead-followups schedule')
+  }
+  // Allow the first hourly tick to start before the next native delivery.
+  // A missed lead follow-up would otherwise be invisible after the overwrite.
+  const now = Date.now()
+  const firstTick = Math.floor(now / HOUR_MS + 1) * HOUR_MS
+  const next = schedule.nextScheduleTime
+  if (!next || !Number.isSafeInteger(next) || next <= firstTick + 5 * 60_000 ||
+    next > now + 24 * HOUR_MS || next % HOUR_MS !== 30 * 60_000) {
+    throw new ScheduleRegistrationError('Wait until the next lead-followups delivery is safely after the first dispatcher tick')
+  }
+  return schedule
 }
 
 function planSchedule(
@@ -158,7 +197,7 @@ export async function registerSchedules(
     )
   }
   const production = url.origin === PRODUCTION_ADMIN_ORIGIN
-  const { jobs, dry, scoped } = selectJobs(args, production)
+  const { jobs, dry, scoped, reuseSlot } = selectJobs(args, production)
   const token = env.token?.trim()
   if (!token) throw new ScheduleRegistrationError('QSTASH_TOKEN is required')
   let baseUrl: string
@@ -207,7 +246,12 @@ export async function registerSchedules(
   if (plan.some((item) => item.action === 'blocked')) {
     throw new ScheduleRegistrationError('Resolve the blocked schedules before applying the plan')
   }
-  if (dispatcher) {
+  const handoff = reuseSlot && dispatcher?.action === 'create'
+    ? handoffSchedule(current, targets)
+    : undefined
+  if (handoff) {
+    report('Reuse the lead-followups schedule ID for job-dispatcher. The dispatcher takes over lead follow-ups at their existing time.')
+  } else if (dispatcher) {
     report('Existing job schedules keep their destinations')
     if (dispatcher.action === 'create') {
       report('New dispatcher jobs begin with the first hourly tick')
@@ -225,21 +269,32 @@ export async function registerSchedules(
 
   for (const item of plan) {
     if (item.action !== 'create' && item.action !== 'update') continue
+    const id = handoff?.scheduleId ?? item.scheduleId
     try {
+      if (handoff) {
+        const latest = await client.schedules.list()
+        const updated = await readScheduleTargets(url.origin, client, latest)
+        if (updated.some(({ path }) => path === JOB_DISPATCHER.path) ||
+          handoffSchedule(latest, updated).scheduleId !== id ||
+          selected.some((job) => PRODUCTION_GROUP_JOBS.includes(job.key) &&
+            planSchedule(url.origin, job, latest, updated, true, true).action !== 'keep')) {
+          throw new ScheduleRegistrationError('Production inventory changed during the handoff. Run a fresh dry run.')
+        }
+      }
       const { scheduleId } = await client.schedules.create({
-        scheduleId: item.scheduleId,
+        scheduleId: id,
         destination: item.destination,
         cron: item.job.cron,
         method: 'POST',
       })
-      if (scheduleId !== item.scheduleId) {
+      if (scheduleId !== id) {
         throw new ScheduleRegistrationError(`QStash returned an unexpected ID for ${item.job.key}`)
       }
-      report(`${item.job.key} ${item.action === 'create' ? 'created' : 'updated'}`)
+      report(`${item.job.key} ${handoff || item.action === 'update' ? 'updated' : 'created'}`)
     } catch (error) {
       if (httpStatus(error) !== SCHEDULE_LIMIT_STATUS) throw error
       throw new ScheduleRegistrationError(
-        'QStash schedule capacity reached. Make capacity available before retrying. Existing schedules were kept.',
+        'QStash schedule capacity reached. Existing schedules were kept. Review capacity or the explicit production handoff.',
       )
     }
   }

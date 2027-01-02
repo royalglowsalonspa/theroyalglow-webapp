@@ -87,9 +87,22 @@ both opt-in invoice jobs adds 192.
 
 `register-schedules` (from `apps/admin`, or the GitHub workflow with
 `jobs=job-dispatcher`) validates the production group and creates the dispatcher
-after its route is deployed. It leaves native schedules in place. When QStash
-returns a capacity error, arrange extra capacity before retrying. The workflow's
-default dry run prints the plan without writing to QStash.
+after its route is deployed. The default dry run prints the plan without writing
+to QStash. The default apply preserves native schedules and stops on a capacity
+error.
+
+At the ten-schedule limit, preview `jobs=job-dispatcher` with
+`reuse_slot=lead-followups`. The registrar requires an active, unmodified direct
+lead schedule and checks that its next run falls safely after the first hourly
+tick. It checks the production URL group again before applying. With the same
+inputs and `dry_run=false`, QStash updates the existing lead schedule ID in one
+request. The dispatcher takes over lead follow-ups at 11:00 AM IST. All other
+native schedules and the three-job group retain their destinations.
+
+After the transfer, run `operation=verify` with the default inputs. Check the
+first hourly dispatch and the next lead delivery in QStash logs. If the
+registration response is lost, verify the inventory before retrying. An
+existing matching dispatcher is kept.
 
 The workflow's `verify` operation passes when exactly one active dispatcher
 matches its definition, each detected native schedule matches its job, and the

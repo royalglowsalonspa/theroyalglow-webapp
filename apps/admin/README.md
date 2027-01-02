@@ -226,9 +226,10 @@ bun run register-schedules --dry --jobs invoice-staff-roster
 ```
 
 The dry run reads remote schedules and prints the plan. Apply after the admin
-deployment exposes the dispatcher route. If QStash rejects the creation at its
-schedule cap, arrange additional capacity and retry. Existing schedules stay
-in place and continue to own their destinations. A missing, changed, paused, or
+deployment exposes the dispatcher route. The default plan preserves all native
+schedules. At capacity, the production workflow supports an explicit transfer
+of the direct lead follow-up slot to the dispatcher. See the [cutover steps](../../knowledge-base/background-jobs.md#registering-and-verifying).
+A missing, changed, paused, or
 duplicated production group blocks dispatcher registration. A scoped registration
 also refuses a mismatched existing dispatcher. GitHub Actions defaults to a dry run and takes the same
 comma-separated keys through its `jobs` input. QStash must be able to reach the

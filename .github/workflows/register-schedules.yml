@@ -20,7 +20,8 @@ run-name: Production QStash (${{ inputs.operation == 'register' && (inputs.dry_r
 #
 # A dry run is the default and shows the plan. Apply requires explicit job
 # keys. Applying job-dispatcher validates the production URL group and keeps
-# existing schedules. Arrange additional capacity if creation reaches the cap.
+# existing schedules. At capacity, explicitly select reuse_slot=lead-followups
+# to transfer that single direct schedule to the dispatcher without deleting it.
 # Resolve paused, duplicate, or mismatched schedules explicitly. Verify checks the
 # whole production inventory without changing it. The signed canary sends only
 # a probe with no invoice ID and never registers schedules.
@@ -54,6 +55,11 @@ on:
       jobs:
         description: 'Comma-separated keys: job-dispatcher and/or opt-in jobs. Required to apply. Leave blank to preview the dispatcher.'
         type: string
+      reuse_slot:
+        description: 'At capacity, reuse the direct lead-followups slot for job-dispatcher only'
+        type: choice
+        default: none
+        options: [none, lead-followups]
 
 concurrency:
   group: register-qstash-schedules
@@ -102,6 +108,7 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           DRY_RUN: ${{ inputs.dry_run }}
           QSTASH_JOB_KEYS: ${{ inputs.jobs }}
+          REUSE_SLOT: ${{ inputs.reuse_slot }}
         shell: bash
         run: |
           if [ -z "$QSTASH_TOKEN" ]; then
@@ -115,7 +122,7 @@ jobs:
           case "$OPERATION" in
             register) ;;
             verify|signed-canary)
-              if [ "$DRY_RUN" != "true" ] || [ -n "$QSTASH_JOB_KEYS" ]; then
+              if [ "$DRY_RUN" != "true" ] || [ -n "$QSTASH_JOB_KEYS" ] || [ "$REUSE_SLOT" != "none" ]; then
                 echo '::error title=Conflicting inputs::Leave dry run enabled and job selection empty for production checks.'
                 exit 1
               fi
@@ -138,4 +145,5 @@ jobs:
             *) echo '::error title=Invalid mode::Select dry run or explicitly turn it off to apply.'; exit 1 ;;
           esac
           if [ -n "$QSTASH_JOB_KEYS" ]; then args+=(--jobs "$QSTASH_JOB_KEYS"); fi
+          if [ "$REUSE_SLOT" != "none" ]; then args+=(--reuse-slot "$REUSE_SLOT"); fi
           bun run register-schedules "${args[@]}"

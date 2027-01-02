@@ -110,6 +110,12 @@ describe('planDispatch', () => {
       '19:30 monthly-gst-summary',
     )
   })
+
+  it('runs lead follow-ups once at 11:00 IST after their native slot moves to the dispatcher', () => {
+    const window = dispatchWindow(at('2027-01-03T05:00:00Z'))
+    const runs = planDispatch(window).filter(({ job }) => job.key === 'lead-followups')
+    expect(runList(runs)).toEqual(['05:30 lead-followups'])
+  })
 })
 
 describe('runDeduplicationId', () => {
