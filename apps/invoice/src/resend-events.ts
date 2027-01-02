@@ -1,11 +1,5 @@
 export type ResendStatus =
-  | 'sent'
-  | 'delayed'
-  | 'delivered'
-  | 'bounced'
-  | 'failed'
-  | 'suppressed'
-  | 'complained'
+  'sent' | 'delayed' | 'delivered' | 'bounced' | 'failed' | 'suppressed' | 'complained'
 
 type ResendEvent = {
   eventId: string

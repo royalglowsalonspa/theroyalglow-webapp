@@ -56,7 +56,6 @@
     "@vitest/coverage-v8": "5.1.2",
     "checkly": "^10.15.2",
     "fast-xml-parser": "^5.12.2",
-    "glob": "^14.0.9",
     "husky": "^9.1.7",
     "joi": "^18.3.2",
     "lint-staged": "^17.7.1",
@@ -90,14 +89,15 @@
     "fflate": "0.8.4",
     "follow-redirects": "1.16.3",
     "fast-xml-parser@<=5.11.2": "$fast-xml-parser",
-    "glob@>=9.0.0 <=14.0.1": "$glob",
     "joi@>=18.0.0 <18.3.1": "$joi",
-    "minimatch@>=7.0.0 <11.0.10": "$minimatch",
     "zod@^3.25.50": "$zod",
     "json-schema-to-zod": "2.8.1",
     "body-parser@>=2.0.0 <2.4.0": "$body-parser",
     "cross-spawn": "7.1.2",
-    "ws": "8.23.4"
+    "ws": "8.23.4",
+    "axios@>=1.0.0 <1.22.0": "1.23.0",
+    "glob@>=9.2.0 <15.0.14": "15.0.19",
+    "minimatch@>=7.0.0 <11.0.31": "$minimatch"
   },
   "lint-staged": {
     "*.{ts,tsx,json,css}": [
