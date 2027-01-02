@@ -45,7 +45,8 @@ describe('job schedules', () => {
       JOB_SCHEDULES.filter(({ optIn }) => !optIn).map(({ key }) => key),
     )
     expect(DISPATCHED_JOBS.some(({ optIn }) => optIn)).toBe(false)
-    expect(DISPATCHED_JOBS).toHaveLength(21)
+    expect(DISPATCHED_JOBS).toHaveLength(20)
+    expect(DISPATCHED_JOBS.map(({ key }) => key)).not.toContain('pending-booking-closeout')
   })
 })
 

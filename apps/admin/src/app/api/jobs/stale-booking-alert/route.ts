@@ -27,11 +27,7 @@
  *
  * Notes        :
  * - The branch comes from the booking row, not the payload.
- * - Alert only. Closing a booking nobody actioned is owned by the scheduled
- *   pending-booking-closeout job (pending → no_show once the appointment has
- *   ended). The former ">24h → auto-reject" branch was removed: it could only
- *   run on a delayed retry (this job is enqueued once, at +2h) and it
- *   contradicted the end-of-day closeout rule.
+ * - Alert only. The midnight job cancels overdue bookings still pending.
  ************************************************************/
 
 import { formatDateIN } from '@rgss/business'

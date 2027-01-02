@@ -296,11 +296,13 @@ it('fails a paused dispatcher', async () => {
   expect(result.checks[0]).toMatchObject({ status: 'mismatch', issues: ['paused'] })
 })
 
-it('verifies the dispatcher alone when no opt-in publisher is registered', async () => {
+it('covers midnight closeout through membership expiry without a standalone schedule', async () => {
   stubTransport(Response.json(fixtureSchedules.slice(0, 1)))
   const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
   expect(result).toMatchObject({ verified: true })
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
+  expect(result.checks).toContainEqual({ job: 'membership-auto-expire', status: 'dispatched' })
+  expect(result.checks).toContainEqual({ job: 'pending-booking-closeout', status: 'not-configured' })
   for (const { key } of optInJobs) {
     expect(result.checks).toContainEqual({ job: key, status: 'not-configured' })
   }

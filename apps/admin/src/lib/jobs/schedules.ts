@@ -12,15 +12,15 @@
  *                (lib/jobs/dispatch.ts) and the registration script
  *                (scripts/register-schedules.ts) both read this single source
  *                of truth, so the crons and the route handlers can never drift
- *                apart. 21 default jobs: 8 original + 6 migrated from pg_cron
+ *                apart. 20 default jobs: 8 original + 6 migrated from pg_cron
  *                + the service-catalogue drift reconciliation + the
- *                pending-booking closeout + the customer-stats reconcile + the
+ *                customer-stats reconcile + the
  *                missing-Manager reminder + the realtime-revocation sweep + the
  *                cross-branch settlement close + the staff overrun check.
  *
  * Responsibilities :
  * - Declare each job's route path + UTC cron + human description
- * - Declare the one QStash schedule that runs the default jobs
+ * - Declare the hourly dispatcher for jobs without native schedules
  *
  * Features / Functionality :
  * - JOB_SCHEDULES, JOB_DISPATCHER, DISPATCHED_JOBS
@@ -62,12 +62,11 @@ export const JOB_DISPATCHER: JobSchedule = {
   key: 'job-dispatcher',
   path: '/api/jobs/dispatch',
   cron: '0 * * * *',
-  description: 'Hourly — publish each default job due in the hour at its own cron minute.',
+  description: 'Hourly — publish due default jobs without native schedules at their cron minutes.',
 }
 
-// The QStash scheduled jobs (8 original + 6 migrated from pg_cron + 1 drift
-// reconciliation safety net + 2 booking/CRM housekeeping jobs + 4 multi-branch
-// jobs). Crons are UTC; the comment gives the IST intent.
+// The 20 default jobs and three opt-in routes. Midnight membership expiry
+// runs pending booking closeout. Its separate catch-up route is opt-in.
 export const JOB_SCHEDULES: readonly JobSchedule[] = [
   {
     key: 'appointment-reminders',
@@ -133,7 +132,8 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
     key: 'membership-auto-expire',
     path: '/api/jobs/membership-auto-expire',
     cron: '30 18 * * *',
-    description: 'Daily 00:00 IST — membership auto-expire (was pg_cron).',
+    description:
+      'Daily 00:00 IST — membership auto-expire and overdue pending booking cancellation.',
   },
   {
     key: 'offer-auto-expire',
@@ -171,15 +171,14 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
     description: 'Daily 00:15 IST — CMS ↔ public service catalogue drift reconciliation.',
   },
   // ── Booking + CRM housekeeping ───────────────────────────────────────────
-  // The closeout runs after the 21:00 close and BEFORE daily-sales-report
-  // (22:30 IST) and nightly-sales-summary (23:30 IST), so both count the
-  // bookings it closes. The KPI reconcile follows the nightly maintenance block.
+  // The midnight schedule owns closeout. Keep the dedicated route available
+  // for signed catch-up and retain the original cron for existing schedules.
   {
     key: 'pending-booking-closeout',
     path: '/api/jobs/pending-booking-closeout',
     cron: '30 16 * * *',
-    description:
-      'Daily 22:00 IST — close bookings still pending after their appointment (→ no_show).',
+    description: 'Optional 22:00 IST catch-up — cancel ended pending bookings from earlier days.',
+    optIn: true,
   },
   {
     key: 'customer-stats-reconcile',

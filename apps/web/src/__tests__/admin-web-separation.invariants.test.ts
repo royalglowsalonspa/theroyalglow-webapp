@@ -244,7 +244,7 @@ describe('admin-web-separation: web booking enqueue targets the admin origin (Re
  *             harness above (design §F): after the relocation/de-duplication
  *             fix, no `apps/web` source references a moved/deleted job lib, the
  *             dead web libs are gone, the kept customer libs/routes remain, and
- *             the canonical 21-job surface + schedule registration resolve on
+ *             the canonical job routes and schedule registration resolve on
  *             the admin side against the admin origin.
  *
  * Validates: Requirements 2.1, 2.2, 2.3, 2.4, 3.6
@@ -297,8 +297,12 @@ const TRIGGERED_JOB_NAMES = [
   'stale-booking-alert',
 ] as const
 
-const OPT_IN_JOB_KEYS = ['invoice-outbox', 'invoice-staff-roster'] as const
-// The hourly QStash schedule's target: it publishes the scheduled jobs above.
+const OPT_IN_JOB_KEYS = [
+  'invoice-outbox',
+  'invoice-staff-roster',
+  'pending-booking-closeout',
+] as const
+// The dispatcher publishes default jobs that lack a native schedule.
 const DISPATCHER_ROUTE = 'dispatch'
 const ALL_CANONICAL_JOB_ROUTES = [
   ...SCHEDULED_JOB_KEYS,

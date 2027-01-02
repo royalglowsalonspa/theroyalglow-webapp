@@ -31,6 +31,7 @@ import {
   getUpcomingConfirmedBookings,
   getWeeklyBranchReports,
   hasNotificationSince,
+  PENDING_CLOSEOUT_REASON,
 } from './jobs'
 import { createNotificationOnce } from './notifications'
 
@@ -347,7 +348,7 @@ describe.skipIf(!LIVE)('branch context for background jobs against a live databa
         { gstin: FIRST_ISSUER_GSTIN, name: 'ZZ Bjob IT A', totalPaise: 50_000 },
         { gstin: SECOND_ISSUER_GSTIN, name: 'ZZ Bjob IT A', totalPaise: 20_000 },
       ],
-      bookings: { completed: 2, noShows: 0, cancelled: 0, walkIns: 0 },
+      bookings: { completed: 2, noShows: 0, cancelled: 0, pending: 0, walkIns: 0 },
       creditNotes: { count: 0, totalPaise: 0 },
       customers: { newCount: 1, returning: 0 },
       membershipSessions: 0,
@@ -356,7 +357,7 @@ describe.skipIf(!LIVE)('branch context for background jobs against a live databa
       services: [{ name: 'ZZ IT ravi_b', qty: 1, revenuePaise: 80_000 }],
       revenue: { salonPaise: 0, spaPaise: 80_000, membershipPaise: 0, totalPaise: 80_000 },
       issuerRevenue: [{ gstin: null, name: 'ZZ Bjob IT B', totalPaise: 80_000 }],
-      bookings: { completed: 1, noShows: 0, cancelled: 1, walkIns: 1 },
+      bookings: { completed: 1, noShows: 0, cancelled: 1, pending: 0, walkIns: 1 },
       creditNotes: { count: 0, totalPaise: 0 },
       customers: { newCount: 0, returning: 1 },
       membershipSessions: 0,
@@ -427,29 +428,79 @@ describe.skipIf(!LIVE)('branch context for background jobs against a live databa
     expect(await hasNotificationSince(RAVI, 'lead_follow_up_due', anHourAgo)).toBe(false)
   })
 
-  it.runIf(SYNTHETIC)('closes an overnight pending booking at its next-day IST end', async () => {
-    // Earlier than the other integration fixtures, so the global job only sees
-    // this appointment and leaves parallel suites' fixtures alone.
-    const id = await book({
-      key: 'overnight_closeout',
-      branchId: BRANCH_A,
-      customerId: ASHA,
-      status: 'pending',
-      serviceType: 'salon',
-      day: '2021-02-01',
-      startTime: '23:15',
-      endTime: '00:15',
-      totalAmountPaise: 0,
-    })
-    const end = new Date('2021-02-01T18:45:00.000Z')
-    const before = await closeLapsedPendingBookings(new Date(end.getTime() - 1))
-    expect(before.some((booking) => booking.id === id)).toBe(false)
-    const closed = await closeLapsedPendingBookings(end)
-    expect(closed).toEqual(expect.arrayContaining([expect.objectContaining({ id })]))
-    expect(await queryRow(sql`select status from booking where id = ${id}`)).toEqual({
-      status: 'no_show',
-    })
-  })
+  it.runIf(SYNTHETIC)(
+    'cancels overdue pending requests at midnight IST or the later slot end',
+    async () => {
+      // Keep the global sweep earlier than the other suites' fixtures.
+      const pending = {
+        branchId: BRANCH_A,
+        customerId: ASHA,
+        status: 'pending' as const,
+        serviceType: 'salon' as const,
+        day: '2021-02-01',
+        totalAmountPaise: 0,
+      }
+      const sameDay = await book({ ...pending, key: 'daytime' })
+      const backlog = await book({
+        ...pending,
+        key: 'backlog',
+        branchId: BRANCH_B,
+        customerId: RAVI,
+        day: '2021-01-31',
+        serviceType: 'spa',
+      })
+      const confirmed = await book({
+        ...pending,
+        key: 'confirmed',
+        status: 'confirmed',
+        customerId: RAVI,
+      })
+      const overnight = await book({
+        ...pending,
+        key: 'overnight_closeout',
+        startTime: '23:15',
+        endTime: '00:15',
+      })
+      const tomorrow = await book({ ...pending, key: 'tomorrow', day: '2021-02-02' })
+      const midnight = new Date('2021-02-01T18:30:00.000Z')
+      const report = await getDailyBranchReports('2021-02-01')
+      expect(report.branches.get(BRANCH_A)?.bookings).toMatchObject({
+        cancelled: 0,
+        noShows: 0,
+        pending: 2,
+      })
+      const before = await closeLapsedPendingBookings(new Date(midnight.getTime() - 1))
+      expect(before.map((row) => row.id)).toContain(backlog)
+      expect(before.map((row) => row.id)).not.toContain(sameDay)
+
+      const closed = await closeLapsedPendingBookings(midnight)
+      expect(closed.map((row) => row.id)).toEqual([sameDay])
+      expect(
+        await queryRow(sql`
+      select status, cancellation_reason, cancelled_at = ${midnight.toISOString()}::timestamptz as on_time
+      from booking where id = ${sameDay}
+    `),
+      ).toEqual({
+        status: 'cancelled',
+        cancellation_reason: PENDING_CLOSEOUT_REASON,
+        on_time: true,
+      })
+      expect(await closeLapsedPendingBookings(midnight)).toEqual([])
+
+      const end = new Date('2021-02-01T18:45:00.000Z')
+      expect(await closeLapsedPendingBookings(new Date(end.getTime() - 1))).toEqual([])
+      expect((await closeLapsedPendingBookings(end)).map((row) => row.id)).toEqual([overnight])
+      expect(await queryRow(sql`select status from booking where id = ${overnight}`)).toEqual({
+        status: 'cancelled',
+      })
+      expect(await queryRow(sql`select status from booking where id = ${confirmed}`)).toEqual({
+        status: 'confirmed',
+      })
+      expect(await queryRow(sql`select status from booking where id = ${tomorrow}`)).toEqual({
+        status: 'pending',
+      })
+    },
+  )
 
   it('claims one notification for simultaneous checks of the same booking slot', async () => {
     const booking = await queryRow<{ id: string }>(
