@@ -163,13 +163,22 @@ const endpoints = groupJobs.map((name) => ({ name, url: `${prod}/api/jobs/${name
 const handoffArgs = ['--jobs', 'job-dispatcher', '--reuse-slot', 'lead-followups']
 const handoffTime = Date.parse('2027-01-02T06:14:00Z')
 const nextFollowup = Date.parse('2027-01-03T05:30:00Z')
-function productionInventory() {
+function productionInventory(
+  leadHeaders: NonNullable<Schedule['header']> | null = {
+    'Content-Type': ['application/json'],
+  },
+) {
   return [
     groupSchedule,
     ...registeredDirectly.slice(1).map((key) =>
       schedule(key, {
         destination: `${prod}/api/jobs/${key}`,
-        ...(key === 'lead-followups' ? { nextScheduleTime: nextFollowup } : {}),
+        ...(key === 'lead-followups'
+          ? {
+              ...(leadHeaders === null ? {} : { header: leadHeaders }),
+              nextScheduleTime: nextFollowup,
+            }
+          : {}),
       }),
     ),
   ]
@@ -179,22 +188,32 @@ function productionGroup({ path }: Call) {
   if (path === `/v2/topics/${groupName}`) return Response.json({ name: groupName, endpoints })
 }
 
-it('previews and transfers just the lead slot at capacity without a delete or bridge publish', async () => {
-  vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
-  const { calls } = stubProvider(productionInventory(), productionGroup)
-  const report = vi.fn()
-  await registerSchedules(['--dry', ...handoffArgs], prodEnv, report)
-  expect(calls.every(({ method }) => method === 'GET')).toBe(true)
-  expect(report).toHaveBeenCalledWith(
-    expect.stringContaining('Reuse the lead-followups schedule ID'),
-  )
-  await registerSchedules(handoffArgs, prodEnv, report)
-  const writes = calls.filter(({ method }) => method !== 'GET')
-  expect(writes.map(summary)).toEqual([`POST /v2/schedules/${prod}${JOB_DISPATCHER.path}`])
-  expect(writes[0]?.headers.get('Upstash-Schedule-Id')).toBe('existing-lead-followups')
-  expect(writes[0]?.headers.get('Upstash-Cron')).toBe(JOB_DISPATCHER.cron)
-  expect(report).toHaveBeenCalledWith('job-dispatcher updated')
-})
+const legacyLeadHeaders = [
+  { header: { 'Content-Type': ['application/json'] } },
+  { header: { 'content-type': ['Application/JSON'] } },
+  { header: {} },
+  { header: null },
+] satisfies { header: NonNullable<Schedule['header']> | null }[]
+
+it.each(legacyLeadHeaders)(
+  'previews and transfers just the lead slot at capacity with headers %o',
+  async ({ header }) => {
+    vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
+    const { calls } = stubProvider(productionInventory(header), productionGroup)
+    const report = vi.fn()
+    await registerSchedules(['--dry', ...handoffArgs], prodEnv, report)
+    expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+    expect(report).toHaveBeenCalledWith(
+      expect.stringContaining('Reuse the lead-followups schedule ID'),
+    )
+    await registerSchedules(handoffArgs, prodEnv, report)
+    const writes = calls.filter(({ method }) => method !== 'GET')
+    expect(writes.map(summary)).toEqual([`POST /v2/schedules/${prod}${JOB_DISPATCHER.path}`])
+    expect(writes[0]?.headers.get('Upstash-Schedule-Id')).toBe('existing-lead-followups')
+    expect(writes[0]?.headers.get('Upstash-Cron')).toBe(JOB_DISPATCHER.cron)
+    expect(report).toHaveBeenCalledWith('job-dispatcher updated')
+  },
+)
 
 it('keeps an already transferred dispatcher when retrying after a lost response', async () => {
   const inventory = productionInventory().filter(
@@ -218,6 +237,12 @@ it.each([
   { nextScheduleTime: Date.parse('2027-01-02T06:30:00Z') },
   { callback: 'https://example.com/callback' },
   { body: 'custom payload' },
+  { bodyBase64: 'Y3VzdG9tIHBheWxvYWQ=' },
+  { header: { 'Content-Type': ['text/plain'] } },
+  { header: { 'Content-Type': ['application/json', 'text/plain'] } },
+  { header: { 'Content-Type': ['application/json'], 'X-Custom': ['fixture'] } },
+  { header: { 'Content-Type': ['application/json'], 'content-type': ['application/json'] } },
+  { header: { 'Content-Type': ['application/json'] }, body: '{}' },
 ])('blocks a handoff with an unsafe lead schedule %o', async (changes) => {
   vi.spyOn(Date, 'now').mockReturnValue(handoffTime)
   const inventory = productionInventory()
