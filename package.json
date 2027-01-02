@@ -66,6 +66,7 @@
     "sass": "^1.109.0",
     "semver": "^7.8.6",
     "sst": "^4.17.2",
+    "terser": "^5.51.4",
     "turbo": "2.11.18",
     "typescript": "7.1.2",
     "vite": "8.4.6",
@@ -101,7 +102,7 @@
     "axios@>=1.0.0 <1.22.0": "$axios",
     "glob@>=9.2.0 <15.0.14": "$glob",
     "minimatch@>=7.0.0 <11.0.31": "$minimatch",
-    "terser@>=5.0.0 <5.51.3": "5.51.4"
+    "terser@>=5.0.0 <5.51.3": "$terser"
   },
   "lint-staged": {
     "*.{ts,tsx,json,css}": [
