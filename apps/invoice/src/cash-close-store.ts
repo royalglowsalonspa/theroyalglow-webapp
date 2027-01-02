@@ -36,22 +36,10 @@ type DraftRow = Omit<CashCloseDraft, 'amounts' | 'observedAt' | 'createdAt' | 'a
   }
 
 type SaveStatus =
-  | 'saved'
-  | 'replay'
-  | 'stale'
-  | 'forbidden'
-  | 'conflict'
-  | 'note-required'
-  | 'invalid-amounts'
+  'saved' | 'replay' | 'stale' | 'forbidden' | 'conflict' | 'note-required' | 'invalid-amounts'
 
 type ApprovalStatus =
-  | 'approved'
-  | 'replay'
-  | 'forbidden'
-  | 'missing'
-  | 'stale'
-  | 'conflict'
-  | 'note-required'
+  'approved' | 'replay' | 'forbidden' | 'missing' | 'stale' | 'conflict' | 'note-required'
 
 const branchGrant = `SELECT 1 FROM invoice_effective_grant WHERE email = ?1 AND branch_id = ?2`
 const canEdit = `EXISTS (${branchGrant} AND role IN ('owner', 'manager'))`
