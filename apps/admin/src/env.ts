@@ -30,8 +30,12 @@
  * Notes        :
  * - Never use process.env directly — always import from this file
  * - Admin shares DATABASE_URL(_UNPOOLED) and BETTER_AUTH_SECRET with web
- * - Customer-only tracking vars (Meta Pixel, PostHog, Clarity, VAPID) are
+ * - Customer-only tracking vars (Meta Pixel, PostHog, Clarity) are
  *   intentionally EXCLUDED — they are exclusive to apps/web (Req 12.5)
+ * - Web Push is sent from admin: VAPID_PRIVATE_KEY, VAPID_SUBJECT and
+ *   NEXT_PUBLIC_VAPID_PUBLIC_KEY reach it through sst.config.ts and are read
+ *   with guarded process.env in lib/notifications/providers/webpush.ts, so
+ *   they are not validated here (push degrades to off when they are unset)
  ************************************************************/
 import { createEnv } from '@t3-oss/env-nextjs'
 import { z } from 'zod'
