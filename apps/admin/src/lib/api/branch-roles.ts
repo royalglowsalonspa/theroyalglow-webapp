@@ -35,6 +35,7 @@ import {
 } from '@rgss/business'
 import { applyBranchRolePlan, type BranchRoleSnapshot, getRoleSnapshot } from '@rgss/db/queries'
 import { AppError, badRequest, conflict, ERROR_CODES, forbidden, notFound } from '@rgss/errors'
+import { queueInvoiceAccessSync } from '@/lib/invoices/staff-roster'
 import { type LiveUpdatesStatus, revokeLiveUpdates } from '@/lib/realtime/revocation'
 
 const STALE_MESSAGE = 'Someone changed this branch just now. Reload and try again.'
@@ -138,6 +139,10 @@ export async function changeBranchRole(
   })
   if (!result.ok) {
     throw conflict(ERROR_CODES.CONFLICT, STALE_MESSAGE)
+  }
+  // Owners and Managers use the invoice portal: tell it now, not in 15 minutes.
+  if (plan.writes.some((w) => w.kind === 'branch_owner' || w.kind === 'branch_manager')) {
+    await queueInvoiceAccessSync()
   }
   const liveUpdates = await revokeLiveUpdates(result.realtimeRevocationUserIds)
   return {

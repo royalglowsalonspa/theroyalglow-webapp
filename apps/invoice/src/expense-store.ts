@@ -41,7 +41,11 @@ export interface ExpenseBill extends BillInput, RecordedExpense {
   evidenceBytes: number | null
 }
 
-export interface SupplierPayment extends PaymentInput, RecordedExpense {}
+export interface SupplierPayment extends PaymentInput, RecordedExpense {
+  /** The bank statement line it is matched to (SM-11); a matched payment can't be voided. */
+  statementAccount: string | null
+  statementReference: string | null
+}
 
 const grant = 'SELECT 1 FROM invoice_effective_grant WHERE email = ?1 AND branch_id = ?2'
 const canRead = `EXISTS (${grant} AND role IN ('owner', 'manager', 'accountant'))`
@@ -120,8 +124,11 @@ export async function listSupplierPayments(
   const { results } = await env.DB.prepare(`
     SELECT p.id, p.bill_id AS billId, p.paid_on AS paidOn, p.method, p.reference,
       p.amount_paise AS amountPaise, p.recorded_by AS recordedBy, p.recorded_at AS recordedAt,
-      p.voided_by AS voidedBy, p.voided_at AS voidedAt, p.void_reason AS voidReason
+      p.voided_by AS voidedBy, p.voided_at AS voidedAt, p.void_reason AS voidReason,
+      m.account AS statementAccount, m.reference AS statementReference
     FROM invoice_supplier_payment AS p JOIN invoice_supplier_bill AS b ON b.id = p.bill_id
+    LEFT JOIN invoice_statement_match AS m ON m.target_kind = 'supplier_payment'
+      AND m.target_id = p.id AND m.unmatched_at IS NULL
     WHERE ${branchScope} AND b.id = ?4 AND ${canRead}
     ORDER BY p.paid_on DESC, p.id DESC LIMIT ?5 OFFSET ?6
   `)

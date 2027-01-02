@@ -7,10 +7,9 @@ import {
   type INVOICE_RECONCILIATION_PATH,
   type INVOICE_RECOVERY_PATH,
   type INVOICE_SOURCE_COVERAGE_PATH,
-  invoiceEventIdSchema,
-  invoicePdfPayloadSchema,
 } from '@rgss/types'
 import { z } from 'zod'
+import { enqueueJob } from '@/lib/jobs/enqueue'
 
 const credentials = z.object({
   source: z.string().trim().min(1).max(32),
@@ -48,28 +47,25 @@ export type InvoiceEventsConfig = Extract<
   { status: 'ready' }
 >
 
-export function selectAutomaticInvoiceDelivery(
-  branchId: string,
-  issuedAt: Date,
-  customerEmail: string | null,
-) {
-  const branch = invoiceEventIdSchema.safeParse(process.env.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID)
-  const start = z.iso.datetime().safeParse(process.env.INVOICE_AUTOMATIC_EMAIL_START_AT)
-  const recipient = invoicePdfPayloadSchema.shape.customer.shape.email.safeParse(customerEmail)
-  if (
-    !branch.success ||
-    branch.data !== branchId ||
-    !start.success ||
-    !recipient.success ||
-    !recipient.data
-  )
-    return undefined
-  const cutoff = new Date(start.data)
-  if (!(issuedAt >= cutoff)) return undefined
+/**
+ * Lets the issuing statement hand the invoice email to the invoice portal.
+ * The statement checks the branch's own setting (Users & Roles → Invoice
+ * portal, Developer only); without a configured publisher, Admin keeps
+ * emailing every invoice.
+ */
+export function selectAutomaticInvoiceDelivery(): { source: string } | undefined {
   const config = readInvoiceEventsConfig()
-  return config.status === 'ready'
-    ? { branchId, cutoff, source: config.source, recipient: recipient.data }
-    : undefined
+  return config.status === 'ready' ? { source: config.source } : undefined
+}
+
+/**
+ * Ask for an immediate push of newly issued invoices to the invoice portal.
+ * Best-effort: QStash runs the signed job and retries it, and the 15-minute
+ * schedule covers a lost request.
+ */
+export async function queueInvoicePublish(): Promise<void> {
+  if (readInvoiceEventsConfig().status !== 'ready') return
+  await enqueueJob('/api/jobs/invoice-outbox', { reason: 'issued' }, 0)
 }
 
 export async function requestInvoiceWorker(

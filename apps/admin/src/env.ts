@@ -84,11 +84,10 @@ export const env = createEnv({
     INVOICE_EVENTS_SECRET: z.string().min(32).optional(),
     INVOICE_EVENTS_ACCESS_CLIENT_ID: z.string().min(1).optional(),
     INVOICE_EVENTS_ACCESS_CLIENT_SECRET: z.string().min(1).optional(),
-    INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: z
-      .string()
-      .regex(/^[a-zA-Z0-9_-]{1,80}$/)
-      .optional(),
-    INVOICE_AUTOMATIC_EMAIL_START_AT: z.iso.datetime().optional(),
+    // Signed credit-note requests from the invoice portal (finance-platform
+    // SM-5). The source must equal the portal's BILLING_SOURCE.
+    INVOICE_COMMANDS_SOURCE: z.string().trim().min(1).max(32).optional(),
+    INVOICE_COMMANDS_SECRET: z.string().min(32).optional(),
   },
   client: {
     // Admin origin (https://admin.theroyalglow.in in prod — Req 12.3)
@@ -130,8 +129,8 @@ export const env = createEnv({
     INVOICE_EVENTS_SECRET: process.env.INVOICE_EVENTS_SECRET,
     INVOICE_EVENTS_ACCESS_CLIENT_ID: process.env.INVOICE_EVENTS_ACCESS_CLIENT_ID,
     INVOICE_EVENTS_ACCESS_CLIENT_SECRET: process.env.INVOICE_EVENTS_ACCESS_CLIENT_SECRET,
-    INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: process.env.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID,
-    INVOICE_AUTOMATIC_EMAIL_START_AT: process.env.INVOICE_AUTOMATIC_EMAIL_START_AT,
+    INVOICE_COMMANDS_SOURCE: process.env.INVOICE_COMMANDS_SOURCE,
+    INVOICE_COMMANDS_SECRET: process.env.INVOICE_COMMANDS_SECRET,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_ADMIN_SENTRY_DSN: process.env.NEXT_PUBLIC_ADMIN_SENTRY_DSN,
     NEXT_PUBLIC_GOOGLE_CLIENT_ID: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID,

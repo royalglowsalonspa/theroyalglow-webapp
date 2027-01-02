@@ -1,0 +1,140 @@
+name: Invoice Portal Backup
+
+# Nightly backup of the invoice portal's financial records, outside the
+# portal's own Cloudflare resources: a D1 snapshot (read through the D1 query
+# API with a read-only token) restored and checked twice, before upload and
+# from the stored copy, and a mirror of the R2 records. GST law keeps these
+# records for 72 months, so the first snapshot of each month is never removed.
+# Enable with the INVOICE_BACKUP_ENABLED variable once production is live.
+
+on:
+  schedule:
+    - cron: '45 20 * * *' # 02:15 IST, after the salon day's work
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: invoice-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: vars.INVOICE_BACKUP_ENABLED == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+
+      - name: Verify private R2 backup storage access
+        shell: bash
+        env:
+          R2_BACKUP_ACCOUNT_ID: ${{ vars.R2_BACKUP_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_WRITE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: bash scripts/backup/verify-r2-backup-access.sh
+
+      - name: Take the D1 snapshot
+        env:
+          INVOICE_D1_ACCOUNT_ID: ${{ vars.INVOICE_D1_ACCOUNT_ID }}
+          INVOICE_D1_DATABASE_ID: ${{ vars.INVOICE_D1_DATABASE_ID }}
+          INVOICE_BACKUP_D1_TOKEN: ${{ secrets.INVOICE_BACKUP_D1_TOKEN }}
+          OUT_DIR: ${{ runner.temp }}/invoice-d1
+        run: node scripts/backup/invoice-d1-snapshot.ts
+
+      - name: Check that the snapshot restores
+        run: node scripts/backup/invoice-d1-restore-check.ts "$RUNNER_TEMP/invoice-d1"
+
+      - name: Upload the snapshot and check the stored copy restores
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_WRITE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          set -euo pipefail
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          key="invoice/d1/$(date -u +%Y/%m/%d)/rgss-invoice-$stamp.tar.gz"
+          archive="$RUNNER_TEMP/invoice-d1.tar.gz"
+          tar -C "$RUNNER_TEMP/invoice-d1" -czf "$archive" schema.json rows.jsonl counts.json
+          sha="$(sha256sum "$archive" | cut -d' ' -f1)"
+          aws s3 cp "$archive" "s3://$R2_BACKUP_BUCKET/$key" --endpoint-url "$R2_BACKUP_ENDPOINT" --only-show-errors
+          aws s3 cp "s3://$R2_BACKUP_BUCKET/$key" "$RUNNER_TEMP/stored.tar.gz" --endpoint-url "$R2_BACKUP_ENDPOINT" --only-show-errors
+          test "$(sha256sum "$RUNNER_TEMP/stored.tar.gz" | cut -d' ' -f1)" = "$sha"
+          mkdir -p "$RUNNER_TEMP/stored"
+          tar -C "$RUNNER_TEMP/stored" -xzf "$RUNNER_TEMP/stored.tar.gz"
+          node scripts/backup/invoice-d1-restore-check.ts "$RUNNER_TEMP/stored"
+          node -e '
+            const [key, sha, bytes, commit] = process.argv.slice(1)
+            const counts = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/invoice-d1/counts.json", "utf8"))
+            process.stdout.write(JSON.stringify({ version: 1, key, sha256: sha, bytes: Number(bytes), takenAt: new Date().toISOString(), commit, counts }, null, 2) + "\n")
+          ' "$key" "$sha" "$(stat -c %s "$archive")" "$GITHUB_SHA" > "$RUNNER_TEMP/manifest.json"
+          aws s3 cp "$RUNNER_TEMP/manifest.json" "s3://$R2_BACKUP_BUCKET/$key.manifest.json" --endpoint-url "$R2_BACKUP_ENDPOINT" --only-show-errors
+          echo "Stored $key ($sha)."
+
+      - name: Mirror the invoice records
+        shell: bash
+        env:
+          INVOICE_R2_ACCOUNT_ID: ${{ vars.INVOICE_R2_ACCOUNT_ID }}
+          INVOICE_R2_BUCKET: ${{ vars.INVOICE_R2_BUCKET || 'rgss-invoices' }}
+          R2_INVOICE_READ_ACCESS_KEY_ID: ${{ secrets.R2_INVOICE_READ_ACCESS_KEY_ID }}
+          R2_INVOICE_READ_SECRET_ACCESS_KEY: ${{ secrets.R2_INVOICE_READ_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_WRITE_SECRET_ACCESS_KEY }}
+          MIRROR_SUMMARY: ${{ runner.temp }}/mirror.json
+        run: bash scripts/backup/invoice-r2-mirror.sh
+
+      - name: Keep 35 nightly snapshots and the first of every month
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_WRITE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_WRITE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          aws s3api list-objects-v2 --bucket "$R2_BACKUP_BUCKET" --prefix invoice/d1/ \
+            --endpoint-url "$R2_BACKUP_ENDPOINT" --query 'Contents[].Key' --output text |
+            tr '\t' '\n' | { grep -E '\.tar\.gz\.manifest\.json$' || true; } | sort -r > "$RUNNER_TEMP/manifests"
+          tail -n +36 "$RUNNER_TEMP/manifests" | while read -r manifest; do
+            # invoice/d1/YYYY/MM/DD/...: monthly archives (day 01) are kept for good.
+            day="$(cut -d/ -f5 <<<"$manifest")"
+            [[ "$day" == "01" ]] && continue
+            aws s3 rm "s3://$R2_BACKUP_BUCKET/${manifest%.manifest.json}" --endpoint-url "$R2_BACKUP_ENDPOINT" --only-show-errors
+            aws s3 rm "s3://$R2_BACKUP_BUCKET/$manifest" --endpoint-url "$R2_BACKUP_ENDPOINT" --only-show-errors
+          done
+
+      - name: Remove local copies
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/invoice-d1" "$RUNNER_TEMP/stored" "$RUNNER_TEMP"/*.tar.gz
+
+      - name: Ping BetterStack heartbeat
+        env:
+          BACKUP_HEARTBEAT: ${{ secrets.BETTER_STACK_HEARTBEAT_INVOICE_BACKUP }}
+        run: |
+          if [[ -z "$BACKUP_HEARTBEAT" ]]; then
+            echo '::warning title=Backup heartbeat unavailable::No Better Stack invoice backup heartbeat is configured.'
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 10 "$BACKUP_HEARTBEAT"
+
+      - name: Notify on failure
+        if: failure()
+        env:
+          INCIDENT_WEBHOOK: ${{ secrets.BETTER_STACK_INCIDENT_WEBHOOK }}
+        run: |
+          if [[ -z "$INCIDENT_WEBHOOK" ]]; then
+            echo '::warning title=Notification unavailable::The invoice backup failed and no Better Stack incident webhook is configured.'
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error --max-time 10 "$INCIDENT_WEBHOOK" \
+            -H 'Content-Type: application/json' \
+            -d '{"title":"Invoice portal backup failed","severity":"critical"}'
