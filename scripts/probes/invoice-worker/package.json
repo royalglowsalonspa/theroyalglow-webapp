@@ -2,7 +2,7 @@
   "name": "rgss-invoice-worker-probe",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "dev": "wrangler dev --ip 127.0.0.1",
     "bundle": "wrangler deploy --dry-run --outdir dist/bundle",
