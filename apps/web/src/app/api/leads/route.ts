@@ -37,17 +37,17 @@ import { createLead, getPublicBranches } from '@rgss/db/queries'
 import { badRequest, conflict, ERROR_CODES } from '@rgss/errors'
 import { createLeadSchema } from '@rgss/types'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
-import { enforceRateLimit, getClientIp } from '@/lib/api/rate-limit'
+import { enforceClientRateLimit } from '@/lib/api/rate-limit'
 
 // Public, unauthenticated lead capture from the /book ad-landing page.
 // This is the ONLY unauthenticated write endpoint in this phase, so it is
 // rate-limited per-IP and strictly Zod-validated. No PII is echoed back beyond
 // the created leadId.
 export const POST = withErrorHandler(async (req: Request) => {
-  // Anonymous rate-limit guard. All callers share `unknown` until the SST
-  // topology supplies a protected, non-spoofable viewer identity. Distributed
-  // via Upstash when configured, with in-memory fallback (see rate-limit.ts).
-  await enforceRateLimit(`leads:${getClientIp(req)}`)
+  // Anonymous rate-limit guard, per CloudFront-verified client; unverified
+  // callers share one bucket. Distributed via Upstash when configured, with
+  // in-memory fallback (see rate-limit.ts).
+  await enforceClientRateLimit('leads', req)
 
   const body = await req.json().catch(() => null)
   const parsed = createLeadSchema.safeParse(body)

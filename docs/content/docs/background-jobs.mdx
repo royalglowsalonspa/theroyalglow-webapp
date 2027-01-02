@@ -78,6 +78,7 @@ Aggregate the day's invoices into `daily_sales_summary`. Runs on QStash.
 </Accordion>
 <Accordion title="Job 2 — Membership auto-expire · 30 18 * * * UTC · 12:00 AM IST">
 Flip `spa_membership` from `active` to `expired` past `expires_at`. Runs on QStash.
+The same request runs Job 21 to cancel overdue pending bookings.
 </Accordion>
 <Accordion title="Job 3 — Offer auto-expire · 35 18 * * * UTC · 12:05 AM IST">
 Deactivate offers whose `end_date` has passed. Runs on QStash.
@@ -127,10 +128,11 @@ Endpoint `/api/jobs/weekly-report`. External calls: Slack + Resend.
 <Accordion title="Job 15 — Gems expiry reminder · daily 10:30 AM IST">
 Endpoint `/api/jobs/gems-expiry-reminder`. External calls: web-push only.
 </Accordion>
-<Accordion title="Job 21 — Pending-booking closeout · daily 10:00 PM IST">
-Endpoint `/api/jobs/pending-booking-closeout`. Closes every booking still `pending`
-after its appointment has ended as `no_show`, before the 10:30 PM sales report. Does
-not change the customer's no-show count.
+<Accordion title="Job 21 — Pending-booking closeout · daily midnight IST">
+Job 2 cancels each still-pending request from an earlier day once its scheduled
+slot has ended. It records the cancellation time and reason, returns reserved
+gems and leaves the customer's no-show count unchanged. The signed endpoint
+`/api/jobs/pending-booking-closeout` also supports an optional 10:00 PM IST catch-up.
 </Accordion>
 <Accordion title="Job 22 — Customer KPI reconcile · daily 12:20 AM IST">
 Endpoint `/api/jobs/customer-stats-reconcile`. Recomputes CRM visits, LTV, and
@@ -155,9 +157,8 @@ occurs, not on a fixed schedule.
 Endpoint `/api/jobs/post-service-followup`. External calls: Brevo.
 </Accordion>
 <Accordion title="Job 17 — Stale pending booking alert · trigger booking created pending · +2h">
-Endpoint `/api/jobs/stale-booking-alert`. External calls: web-push. Alert only: a
-booking nobody actions is closed by the nightly pending-booking closeout (pending →
-`no_show` once its appointment has ended).
+Endpoint `/api/jobs/stale-booking-alert`. The alert sends a web push to reception.
+The midnight job cancels requests still pending after the booking day and slot end.
 </Accordion>
 <Accordion title="Job 18 — No-show check · trigger booking end_time reached · +15min">
 Endpoint `/api/jobs/noshow-check`. External calls: web-push. Never auto-marks a

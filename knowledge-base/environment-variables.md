@@ -74,7 +74,7 @@ Required server values currently cover:
 
 `INVOICE_COMMANDS_SOURCE` and `INVOICE_COMMANDS_SECRET` are optional together. They let the invoice portal ask Admin for credit notes (`POST /api/invoice-portal/credit-notes`): the source is the Worker's `BILLING_SOURCE` (`production` in production; SST refuses any other value there) and the secret, at least 32 characters, matches the Worker's `INVOICE_COMMANDS_SECRET`. Without both, the route answers 503 and approved refunds wait in the portal. In AWS the source is a GitHub Actions variable and the secret is the SST stage secret `InvoiceCommandsSecret`.
 
-Report jobs read guarded optional values. `SLACK_WEBHOOK_URL` receives the Developer's summary across all branches, so it must post to a channel only the Developer reads. `DAILY_REPORT_EMAIL_RECIPIENTS` is retired: each branch's report goes to that branch's Owner and Manager, read from branch roles (multi-branch R7.4). Heartbeats are `BETTER_STACK_HEARTBEAT_<NAME>`; the missing-Manager reminder uses `BETTER_STACK_HEARTBEAT_MISSING_MANAGER` and the staff overrun check (every 15 minutes in the salon day) `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN`.
+Report jobs read guarded optional values. `SLACK_WEBHOOK_URL` receives the Developer's summary across all branches, so it must post to a channel only the Developer reads. `DAILY_REPORT_EMAIL_RECIPIENTS` is retired: each branch's report goes to that branch's Owner and Manager, read from branch roles (multi-branch R7.4). Heartbeats are `BETTER_STACK_HEARTBEAT_<NAME>`; the missing-Manager reminder uses `BETTER_STACK_HEARTBEAT_MISSING_MANAGER` and the staff overrun check (every 15 minutes in the salon day) `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN`. The hourly job dispatcher, which publishes jobs without native schedules, pings `BETTER_STACK_HEARTBEAT_JOB_DISPATCHER` (SST secret `BetterStackHeartbeatJobDispatcher`) only after publishing every assigned run of the hour. The dispatcher also needs `QSTASH_TOKEN`, `QSTASH_URL` for a regional QStash, and `NEXT_PUBLIC_APP_URL` set to the admin origin.
 
 ### Invoice renderer (`apps/invoicing`)
 
@@ -118,6 +118,8 @@ Use distinct values for `dev`, `test`, `pprd`, and `prod`. Migration order remai
 ### Better Auth
 
 `BETTER_AUTH_SECRET` must be byte-identical between web and admin in the same environment so the `.theroyalglow.in` session cookie validates across both apps. Each app uses its own public origin in `BETTER_AUTH_URL`.
+
+`RGSS_EDGE_SECRET` is not set by hand. `sst.config.ts` derives it from `BETTER_AUTH_SECRET` with HMAC-SHA256 and gives it both to each app's Lambda and to its CloudFront viewer-request function. That function overwrites `x-rgss-client-ip` with the viewer's address and adds the secret as `x-rgss-edge`. The apps trust the address only when the secret matches, because the Lambda function URLs are also reachable directly. Public API rate limits, Better Auth's Redis-backed rate limits (keyed by the same header) and the admin audit IP all use it. Without it, as in local development, every caller is `unknown`. Rotating `BETTER_AUTH_SECRET` rotates it at the next deploy.
 
 ### Invoice PDF integration
 

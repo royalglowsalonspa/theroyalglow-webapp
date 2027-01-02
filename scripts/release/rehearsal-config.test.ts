@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readRehearsalConfig, rehearsalAblyKey, rehearsalDatabaseUrl } from './rehearsal-config'
 
+class FixtureOutput<T> {
+  constructor(readonly value: T) {}
+
+  apply<U>(convert: (input: T) => U): FixtureOutput<U> {
+    return new FixtureOutput(convert(this.value))
+  }
+}
+
 const stage = 'rehearsal-multi-branch'
 const neonHost = 'ep-rehearsal-fixture.c-2.ap-southeast-1.aws.neon.tech'
 const cert = 'arn:aws:acm:us-east-1:012345678901:certificate/00000000-0000-0000-0000-000000000001'
@@ -162,6 +170,11 @@ it('uses independent rehearsal settings and preserves production domains and sec
 
       constructor(name: string) {
         secrets.add(name)
+        if (name === 'BetterAuthSecret' || name === 'RehearsalBetterAuthSecret') {
+          this.value = new FixtureOutput(`synthetic-${name}`)
+          return
+        }
+
         const values: Record<string, string> = {
           RehearsalDatabaseUrl: `postgresql://fixture@${neonHost.replace('.', '-pooler.')}/test`,
           RehearsalAblyPrivateKey: 'staging-app.fixture:synthetic',
@@ -198,6 +211,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(secrets.size).toBeGreaterThan(0)
   expect([...secrets].every((name) => name.startsWith('Rehearsal'))).toBe(true)
   expect(sites.get('Web')).toMatchObject({
+    buildCommand: 'bun run open-next build',
     domain: { name: 'web.staging.example.com', dns: false, cert },
     environment: {
       BETTER_AUTH_URL: 'https://web.staging.example.com',
@@ -209,6 +223,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
     },
   })
   expect(sites.get('Admin')).toMatchObject({
+    buildCommand: 'bun run open-next build',
     domain: { name: 'admin.staging.example.com', dns: false, cert },
     environment: {
       BETTER_AUTH_URL: 'https://admin.staging.example.com',

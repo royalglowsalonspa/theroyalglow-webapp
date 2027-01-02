@@ -41,7 +41,7 @@ import { createLogger } from '@rgss/logger'
 import { contactFormSchema } from '@rgss/types'
 import { z } from 'zod'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
-import { enforceRateLimit, getClientIp } from '@/lib/api/rate-limit'
+import { enforceClientRateLimit } from '@/lib/api/rate-limit'
 import { sendEmail } from '@/lib/notifications/providers/email'
 import { BUSINESS } from '@/lib/seo/business'
 
@@ -121,10 +121,10 @@ function buildEnquiryEmail(input: {
 // per-IP and strictly Zod-validated (this endpoint is a trust boundary). No PII
 // is echoed back — the response is a bare success acknowledgement.
 export const POST = withErrorHandler(async (req: Request) => {
-  // Anonymous rate-limit guard. All callers share `unknown` until the SST
-  // topology supplies a protected, non-spoofable viewer identity. Distributed
-  // via Upstash when configured, with in-memory fallback (see rate-limit.ts).
-  await enforceRateLimit(`contact:${getClientIp(req)}`)
+  // Anonymous rate-limit guard, per CloudFront-verified client; unverified
+  // callers share one bucket. Distributed via Upstash when configured, with
+  // in-memory fallback (see rate-limit.ts).
+  await enforceClientRateLimit('contact', req)
 
   const body = await req.json().catch(() => null)
   const parsed = contactFormSchema.safeParse(body)
@@ -167,6 +167,12 @@ export const POST = withErrorHandler(async (req: Request) => {
     logger.error('contact enquiry email threw unexpectedly')
   }
   if (!delivered) {
+    // The visitor sees a retryable 503; this is the operator's signal. It says
+    // whether email is configured at all, and carries no personal data.
+    logger.error('Contact enquiry was not delivered; the visitor was asked to retry', {
+      emailConfigured: Boolean(process.env.RESEND_API_KEY),
+      branchRouted: branch !== null,
+    })
     throw new AppError({
       code: ERROR_CODES.SERVICE_UNAVAILABLE,
       message: 'We could not send your message right now. Please try again or call us directly.',

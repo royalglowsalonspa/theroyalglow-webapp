@@ -19,7 +19,6 @@ file conventions — no manual `<link>` wiring required:
 | File | Emits |
 |------|-------|
 | `app/favicon.ico` | `<link rel="icon">` (legacy/tab) |
-| `app/icon0.svg` | `<link rel="icon" type="image/svg+xml">` |
 | `app/icon1.png` | `<link rel="icon" type="image/png">` |
 | `app/apple-icon.png` | `<link rel="apple-touch-icon">` |
 
@@ -39,6 +38,8 @@ file conventions — no manual `<link>` wiring required:
 
 - The OG image should be 1.91:1 (1200×630) for correct rendering on Facebook,
   WhatsApp, X, and LinkedIn.
-- `app/icon0.svg` is a large vector (~2 MB). Optional optimisation: minify/flatten
-  it, or drop it and keep only `icon1.png` + `favicon.ico` if tab-icon payload
-  matters.
+- There is no SVG tab icon. The former `app/icon0.svg` (2.2 MB) held no vector
+  shapes, only an embedded PNG, and browsers that support SVG icons downloaded
+  it on every first visit (#338). Add one back only as a real, small vector.
+- `public/logo.png` is 1024×1024 (1.6 MB) for the JSON-LD `logo`. Show it
+  through `next/image` at its display size, never as a plain `<img>`.

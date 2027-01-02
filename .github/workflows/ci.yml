@@ -37,6 +37,8 @@ jobs:
               - 'apps/admin/**'
               - 'packages/**'
               - 'package.json'
+              - 'sst.config.ts'
+              - '.github/workflows/deploy-aws.yml'
               - 'tsconfig.json'
               - 'bun.lock'
               - 'bunfig.toml'
@@ -45,6 +47,8 @@ jobs:
               - 'apps/web/**'
               - 'packages/**'
               - 'package.json'
+              - 'sst.config.ts'
+              - '.github/workflows/deploy-aws.yml'
               - 'tsconfig.json'
               - 'bun.lock'
               - 'bunfig.toml'
@@ -86,8 +90,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - name: Lint, typecheck, test, build (admin)
-        run: bunx turbo run lint typecheck test build --filter=@rgss/admin
+      - name: Build the Admin Lambda bundle
+        working-directory: apps/admin
+        run: bun run open-next build
         env:
           SKIP_ENV_VALIDATION: '1'
           # Build-time-only placeholder. `next build` collects page data for
@@ -102,12 +107,18 @@ jobs:
           # admin app (recharts + react-table across ~40 routes). Harmless if
           # memory was never the issue.
           NODE_OPTIONS: '--max-old-space-size=4096'
+      - name: Lint, typecheck and test Admin
+        run: bunx turbo run lint typecheck test --filter=@rgss/admin
+        env:
+          SKIP_ENV_VALIDATION: '1'
+          BETTER_AUTH_SECRET: 'ci-build-only-placeholder-not-used-at-runtime-000'
       - name: Upload admin build artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: admin-build-output
-          path: apps/admin/.next/
+          name: admin-open-next-manifest
+          path: apps/admin/.open-next/open-next.output.json
+          include-hidden-files: true
           retention-days: 1
 
   web-ci:
@@ -119,8 +130,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - name: Lint, typecheck, test, build (web)
-        run: bunx turbo run lint typecheck test build --filter=@rgss/web
+      - name: Build the Web Lambda bundle
+        working-directory: apps/web
+        run: bun run open-next build
         env:
           SKIP_ENV_VALIDATION: '1'
           # Build-time-only placeholder — same rationale as admin-ci: keeps
@@ -131,12 +143,18 @@ jobs:
           # Raise the Node heap for `next build` — guards against an OOM
           # (exit 137) on the ~7 GB ubuntu-latest runner. Harmless otherwise.
           NODE_OPTIONS: '--max-old-space-size=4096'
+      - name: Lint, typecheck and test Web
+        run: bunx turbo run lint typecheck test --filter=@rgss/web
+        env:
+          SKIP_ENV_VALIDATION: '1'
+          BETTER_AUTH_SECRET: 'ci-build-only-placeholder-not-used-at-runtime-000'
       - name: Upload web build artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: web-build-output
-          path: apps/web/.next/
+          name: web-open-next-manifest
+          path: apps/web/.open-next/open-next.output.json
+          include-hidden-files: true
           retention-days: 1
 
   # ---------------------------------------------------------------------------

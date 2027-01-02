@@ -8,9 +8,9 @@
  *
  * Feature      : gems-redemption
  * Task         : 7.4 — Integration happy-path test (real DB)
- * Validates    : Requirements 1.5, 4.4
+ * Validates    : Requirement 4.4
  *
- * Description  : Exercises `redeemServiceWithGems` and `getRedeemableServices`
+ * Description  : Exercises `redeemServiceWithGems`
  *                against a live Postgres, which is the ONLY way to verify the
  *                guarantees that depend on the database itself:
  *                  - Req 4.4 atomicity: the single guarded data-modifying CTE
@@ -20,16 +20,14 @@
  *                    after a forced guard failure
  *                  - the `booking_redemption_key_uidx` partial unique index
  *                    really de-dupes a replayed idempotency key
- *                  - Req 1.5 ordering: `ORDER BY gems_catalogue_order ASC NULLS
- *                    LAST` as executed by Postgres, not by a JS mirror
+ *                Catalogue ordering (Req 1.5) is verified in the same read as
+ *                branch visibility in catalogue-availability.integration.test.ts.
  *
- * Skip behaviour : CI has no Neon branch and no `packages/db/.env`, so
- *                `isLiveDbAvailable()` is false there and this whole suite SKIPS
- *                cleanly rather than failing the pipeline. Run it locally with
- *                `bun run test:integration`.
+ * Skip behaviour : Requires an explicit integration run with a database.
+ *                  CI supplies a disposable PostgreSQL instance.
  *
  * Data hygiene : The dev catalogue has NO gems-redeemable services, so the suite
- *                seeds three throwaway ones. Every row it creates carries the
+ *                seeds two throwaway ones. Every row it creates carries the
  *                `gems_it_` id prefix (plus a per-run suffix) and is deleted in
  *                `afterAll`, which then PROVES the end state: the dev baseline of
  *                57 public.service / 10 public.service_category rows is restored
@@ -57,7 +55,6 @@ import {
 } from '../test/live-db'
 import { createBookingWithServices } from './bookings'
 import { countUpcomingBookingsAtBranch } from './branch-settings'
-import { getRedeemableServices } from './loyalty'
 import { redeemServiceWithGems } from './redemptions'
 
 const LIVE = isLiveDbAvailable()
@@ -71,7 +68,6 @@ const ACCOUNT_ID = `${PREFIX}_account`
 const BATCH_ID = `${PREFIX}_batch`
 const SERVICE_A = `${PREFIX}_svc_a`
 const SERVICE_B = `${PREFIX}_svc_b`
-const SERVICE_UNORDERED = `${PREFIX}_svc_unordered`
 const REDEMPTION_KEY = `${PREFIX}-idem-key`
 
 const START_BALANCE = 900
@@ -96,13 +92,13 @@ let staffId: string
 /** booking ids this suite created, so cleanup can be precise. */
 const createdBookingIds: string[] = []
 
-async function seedService(id: string, gemsRequired: number, order: number | null): Promise<void> {
+async function seedService(id: string, gemsRequired: number): Promise<void> {
   await queryRows(sql`
     INSERT INTO public.service
       (id, category_id, name, slug, duration_minutes, buffer_minutes, price_paise,
-       is_active, display_order, gems_redeemable, gems_required, gems_catalogue_order)
+       is_active, display_order, gems_redeemable, gems_required)
     VALUES (${id}, ${categoryId}, ${`ZZ Gems IT ${id}`}, ${id}, 30, 0, 100000,
-            true, 999, true, ${gemsRequired}, ${order})
+            true, 999, true, ${gemsRequired})
   `)
 }
 
@@ -151,9 +147,8 @@ describe.skipIf(!LIVE)('gems redemption against a live database (Task 7.4)', () 
               'ZZ Gems IT batch', now() + interval '300 days')
     `)
 
-    await seedService(SERVICE_A, COST_A, 1)
-    await seedService(SERVICE_B, 400, 2)
-    await seedService(SERVICE_UNORDERED, 500, null)
+    await seedService(SERVICE_A, COST_A)
+    await seedService(SERVICE_B, 400)
   })
 
   afterAll(async () => {
@@ -178,9 +173,7 @@ describe.skipIf(!LIVE)('gems redemption against a live database (Task 7.4)', () 
     await queryRows(sql`DELETE FROM public.booking WHERE customer_id = ${USER_ID}`)
     await queryRows(sql`DELETE FROM public.loyalty_account WHERE customer_id = ${USER_ID}`)
     await queryRows(sql`DELETE FROM public."user" WHERE id = ${USER_ID}`)
-    await queryRows(
-      sql`DELETE FROM public.service WHERE id IN (${SERVICE_A}, ${SERVICE_B}, ${SERVICE_UNORDERED})`,
-    )
+    await queryRows(sql`DELETE FROM public.service WHERE id IN (${SERVICE_A}, ${SERVICE_B})`)
     // Belt-and-braces: the seeded ids are authored ONLY in `public.service`, but
     // sweep the CMS-side table for the same prefix too so no path can leave the
     // two schemas divergent (the drift gate treats a CMS-only row as drift).
@@ -487,14 +480,5 @@ describe.skipIf(!LIVE)('gems redemption against a live database (Task 7.4)', () 
     `)
     const expectedSpend = results[1]?.status === 'fulfilled' ? COST_A : 0
     expect(after?.gems_balance).toBe(Number(before?.gems_balance) - expectedSpend)
-  })
-
-  it('returns the catalogue ordered by gemsCatalogueOrder ascending, nulls last (Req 1.5)', async () => {
-    const catalogue = await getRedeemableServices()
-
-    // The application query must put the two ordered fixtures first, followed
-    // by the unordered fixture. Other catalogue entries do not affect the test.
-    const seeded = catalogue.filter((s) => s.id.startsWith(PREFIX)).map((s) => s.id)
-    expect(seeded).toEqual([SERVICE_A, SERVICE_B, SERVICE_UNORDERED])
   })
 })
