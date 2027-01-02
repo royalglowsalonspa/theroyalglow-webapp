@@ -71,9 +71,13 @@ Run these from the **repository root**, using the existing workspace install:
   legacy `account.issuer` column or the obsolete issuer-based identity index.
 - Use `withErrorHandler`, `apiSuccess`, and typed errors for application APIs.
   Better Auth, health, and revalidation endpoints deliberately use their own contracts.
-- Await `enforceRateLimit`. The current deployment has no trustworthy viewer-IP
-  header: `getClientIp` deliberately returns `unknown`. Do not trust forwarded
-  headers without matching edge/origin security changes.
+- Await `enforceClientRateLimit(scope, req)` on public routes (`enforceRateLimit`
+  for other keys). `getClientIp` returns only the viewer IP that CloudFront's
+  viewer-request function overwrote alongside the edge secret (`x-rgss-client-ip`
+  and `x-rgss-edge`; see `@rgss/business` security/client-ip). Anything else,
+  including every request that skipped CloudFront, reads as `unknown`. Never
+  trust `X-Forwarded-For`: CloudFront appends to the viewer's value. Better Auth
+  reads the same header, and its route strips an unverified one.
 - CORS uses exact origins where needed, not wildcard credentialed access.
 
 ## Booking and external integrations

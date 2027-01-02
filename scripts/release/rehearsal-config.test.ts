@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readRehearsalConfig, rehearsalAblyKey, rehearsalDatabaseUrl } from './rehearsal-config'
 
+class FixtureOutput<T> {
+  constructor(readonly value: T) {}
+
+  apply<U>(convert: (input: T) => U): FixtureOutput<U> {
+    return new FixtureOutput(convert(this.value))
+  }
+}
+
 const stage = 'rehearsal-multi-branch'
 const neonHost = 'ep-rehearsal-fixture.c-2.ap-southeast-1.aws.neon.tech'
 const cert = 'arn:aws:acm:us-east-1:012345678901:certificate/00000000-0000-0000-0000-000000000001'
@@ -162,6 +170,11 @@ it('uses independent rehearsal settings and preserves production domains and sec
 
       constructor(name: string) {
         secrets.add(name)
+        if (name === 'BetterAuthSecret' || name === 'RehearsalBetterAuthSecret') {
+          this.value = new FixtureOutput(`synthetic-${name}`)
+          return
+        }
+
         const values: Record<string, string> = {
           RehearsalDatabaseUrl: `postgresql://fixture@${neonHost.replace('.', '-pooler.')}/test`,
           RehearsalAblyPrivateKey: 'staging-app.fixture:synthetic',
