@@ -273,9 +273,13 @@ export default $config({
           })),
     }
 
+    // Use the workspace's locked OpenNext adapter for AWS and CI packaging.
+    const buildCommand = 'bun run open-next build'
+
     // ── Customer site — theroyalglow.in ───────────────────────────────────
     const web = new sst.aws.Nextjs('Web', {
       path: 'apps/web',
+      buildCommand,
       edge,
       ...(dns && {
         domain: {
@@ -314,6 +318,7 @@ export default $config({
     // Also the background-job target: QStash POSTs to /api/jobs/* here.
     const admin = new sst.aws.Nextjs('Admin', {
       path: 'apps/admin',
+      buildCommand,
       edge,
       // Separate distribution, separate certificate — but sessions still work
       // across both because the auth cookie is scoped to `.theroyalglow.in`,

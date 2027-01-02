@@ -156,10 +156,13 @@ jobs:
         if: vars.AWS_DOMAINS_LIVE == 'true'
         run: |
           for i in 1 2 3 4 5 6; do
-            web=$(curl -sf -o /dev/null -w '%{http_code}' https://theroyalglow.in/api/health || echo 000)
-            adm=$(curl -sf -o /dev/null -w '%{http_code}' https://admin.theroyalglow.in/api/health || echo 000)
-            echo "attempt $i: web=$web admin=$adm"
-            if [ "$web" = 200 ] && [ "$adm" = 200 ]; then exit 0; fi
+            web=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://theroyalglow.in/api/health || true)
+            adm=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://admin.theroyalglow.in/api/health || true)
+            path='/_next/image?url=%2Flogo.png&w=256&q=75'
+            web_image=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{content_type}' -H 'Accept: image/webp' "https://theroyalglow.in$path" || true)
+            adm_image=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{content_type}' -H 'Accept: image/webp' "https://admin.theroyalglow.in$path" || true)
+            echo "attempt $i: web=$web admin=$adm web_image=$web_image admin_image=$adm_image"
+            if [[ "$web" == 200 && "$adm" == 200 && "$web_image" == '200 image/'* && "$adm_image" == '200 image/'* ]]; then exit 0; fi
             sleep 15
           done
           echo "health check failed — consider redeploying a previous ref (see header)"

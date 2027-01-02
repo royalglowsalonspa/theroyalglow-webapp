@@ -211,6 +211,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect(secrets.size).toBeGreaterThan(0)
   expect([...secrets].every((name) => name.startsWith('Rehearsal'))).toBe(true)
   expect(sites.get('Web')).toMatchObject({
+    buildCommand: 'bun run open-next build',
     domain: { name: 'web.staging.example.com', dns: false, cert },
     environment: {
       BETTER_AUTH_URL: 'https://web.staging.example.com',
@@ -222,6 +223,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
     },
   })
   expect(sites.get('Admin')).toMatchObject({
+    buildCommand: 'bun run open-next build',
     domain: { name: 'admin.staging.example.com', dns: false, cert },
     environment: {
       BETTER_AUTH_URL: 'https://admin.staging.example.com',

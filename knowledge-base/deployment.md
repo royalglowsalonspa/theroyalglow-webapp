@@ -134,13 +134,20 @@ curl -s -H 'accept: application/dns-json' \
 
 ### Deployment verification
 
+Web and Admin share the lockfile's `@opennextjs/aws` adapter. SST and CI
+both run `bun run open-next build` in the app directory. CI packages the
+Lambda bundles without AWS credentials before a commit can be promoted.
+Keep the adapter compatible with Next.js when upgrading either dependency.
+The [OpenNext 4.2.2 release](https://github.com/opennextjs/opennextjs-aws/releases/tag/v4.2.2)
+introduced the image optimizer changes required by Next.js 16.5.
+
 After each production deployment:
 
 1. Confirm the workflow completed for both Next.js applications.
 2. Check `https://theroyalglow.in/api/health`.
 3. Check `https://admin.theroyalglow.in/api/health`.
 4. Smoke-test the homepage, services, booking deep link, sign-in, and admin login.
-5. Confirm CloudFront serves current static assets and no old asset hashes return errors.
+5. Verify a local image through `/_next/image?url=%2Flogo.png&w=256&q=75` on both AWS origins, then check the current static assets.
 6. Check Sentry, BetterStack, and AWS logs for new failures.
 7. Confirm scheduled endpoints and external callbacks still use production domains.
 
