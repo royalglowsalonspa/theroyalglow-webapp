@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { classifyAdminChange } from './path-allowlist-scope.mjs'
+import { classifyAdminChange, isAdminPresentationSource } from './path-allowlist-scope.mjs'
 
 const feature = 'feat/branch-calendar'
 const requirements = '.kiro/specs/branch-calendar/requirements.md'
@@ -13,6 +13,18 @@ const files = [
   'packages/db/src/schema/calendar.ts',
 ]
 const isPresent = (path) => files.includes(path)
+
+test('recognizes shipped admin UI while excluding tests and API files', () => {
+  assert.equal(isAdminPresentationSource('apps/admin/src/app/schedule/closures-panel.tsx'), true)
+  for (const path of [
+    'apps/admin/src/app/schedule/closures-panel.test.tsx',
+    'apps/admin/src/components/ui/sidebar.spec.tsx',
+    'apps/admin/src/app/schedule/__tests__/fixtures.ts',
+    'apps/admin/src/app/api/jobs/pending-booking-closeout/route.ts',
+  ]) {
+    assert.equal(isAdminPresentationSource(path), false, path)
+  }
+})
 
 test('identifies a mixed change with a matching feature branch, requirements and design', () => {
   assert.equal(classifyAdminChange(feature, files, isPresent), 'feature')

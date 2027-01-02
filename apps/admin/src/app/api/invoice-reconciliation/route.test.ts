@@ -78,7 +78,7 @@ beforeEach(() => {
   mocks.getBranchById.mockReset().mockResolvedValue({ id: 'branch-a' })
   mocks.getBranchMembershipBalances.mockReset()
   mocks.getBranchSettlementReport.mockReset()
-  mocks.readCheckoutCollections.mockReset().mockResolvedValue([])
+  mocks.readCheckoutCollections.mockReset().mockResolvedValue({ rows: [], settlementReceipts: [] })
   mocks.readInvoiceSourceCoverage.mockReset().mockResolvedValue(coverageRows)
   mocks.readInvoiceReconciliation.mockReset().mockResolvedValue([
     {
@@ -465,7 +465,11 @@ it('finds exact invoice differences when Neon and Cloudflare totals agree', asyn
 it('publishes current-month collections through the signed branch snapshot endpoint', async () => {
   vi.setSystemTime(new Date('2026-12-01T09:30:00.000Z'))
   const rows = [{ day: '2026-12-01', method: 'upi', receiptCount: 2, totalPaise: 220099 }]
-  mocks.readCheckoutCollections.mockResolvedValueOnce(rows)
+  const settlementReceipts = [
+    { id: 'payment-1', receivedOn: '2026-12-01', method: 'upi', amountPaise: 120099 },
+    { id: 'payment-2', receivedOn: '2026-12-01', method: 'upi', amountPaise: 100000 },
+  ]
+  mocks.readCheckoutCollections.mockResolvedValueOnce({ rows, settlementReceipts })
   fetchInvoice.mockResolvedValueOnce(new Response(null, { status: 201 }))
   const response = await POST(
     publishRequest('{"month":"2026-12","branchId":"branch-a","report":"checkout_collections"}'),
@@ -498,7 +502,20 @@ it('publishes current-month collections through the signed branch snapshot endpo
     branchId: 'branch-a',
     observedAt: '2026-12-01T09:30:00.000Z',
     rows,
+    settlementReceipts,
   })
+})
+
+it('rejects an electronic receipt projection that does not cover the full aggregate', async () => {
+  mocks.readCheckoutCollections.mockResolvedValueOnce({
+    rows: [{ day: '2026-11-01', method: 'card', receiptCount: 1, totalPaise: 260000 }],
+    settlementReceipts: [],
+  })
+  const response = await POST(
+    publishRequest('{"month":"2026-11","branchId":"branch-a","report":"checkout_collections"}'),
+  )
+  expect(response.status).toBe(503)
+  expect(fetchInvoice).not.toHaveBeenCalled()
 })
 
 it.each([

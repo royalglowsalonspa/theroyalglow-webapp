@@ -22,6 +22,7 @@
  * Notes        : None
  ************************************************************/
 export * from './catalogue-resync'
+export * from './cron'
 export * from './idempotency'
 export * from './offer-drift'
 export * from './report'

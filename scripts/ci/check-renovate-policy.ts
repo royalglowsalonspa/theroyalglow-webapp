@@ -20,6 +20,8 @@ const updateTypes = [
   'rollback',
 ] as const
 type UpdateType = (typeof updateTypes)[number]
+
+declare const Bun: { TOML: { parse(source: string): unknown } } | undefined
 type Dependency = { name: string; depName?: string; kind: string; file: string; manager: string }
 type Route = {
   enabled: boolean
@@ -242,18 +244,22 @@ export function checkBunReleaseAgePolicy(
       continue
     }
     try {
-      // The guard also runs in Node-based Vitest. Parse with the installed Bun
-      // runtime through stdin, without evaluating repository content as code.
-      const config: unknown = JSON.parse(
-        execFileSync(
-          'bun',
-          [
-            '--eval',
-            'try { console.log(JSON.stringify(Bun.TOML.parse(await Bun.stdin.text()))) } catch { process.exit(1) }',
-          ],
-          { input: readFileSync(absolutePath, 'utf8'), encoding: 'utf8', timeout: 10000 },
-        ),
-      )
+      const input = readFileSync(absolutePath, 'utf8')
+      // The CLI already runs in Bun. Node-based tests use the same parser
+      // through stdin without evaluating the TOML contents as code.
+      const config: unknown =
+        typeof Bun !== 'undefined'
+          ? Bun.TOML.parse(input)
+          : JSON.parse(
+              execFileSync(
+                'bun',
+                [
+                  '--eval',
+                  'try { console.log(JSON.stringify(Bun.TOML.parse(await Bun.stdin.text()))) } catch { process.exit(1) }',
+                ],
+                { input, encoding: 'utf8', timeout: 10000 },
+              ),
+            )
       configs.push({ file, config })
     } catch {
       problems.push(

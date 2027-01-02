@@ -26,14 +26,20 @@ They are hosted in `apps/admin` and served from
 
 ## Job summary
 
-All 28 routes are `POST`. Schedules come from `JOB_SCHEDULES` in
-`apps/admin/src/lib/jobs/schedules.ts` (cron in UTC; IST shown).
+All job routes accept `POST`. Schedules come from `JOB_DISPATCHER` and
+`JOB_SCHEDULES` in `apps/admin/src/lib/jobs/schedules.ts`. Cron expressions
+are in UTC and the corresponding local times are in IST.
+
+The hourly dispatcher publishes due jobs that have no native schedule.
+Production uses one shared QStash schedule for appointment reminders, invoice
+outbox, and invoice staff roster. That schedule delivers directly to each job.
 
 <Tabs>
 <Tab title="Scheduled">
 
 | Route | Schedule | What it does |
 | --- | --- | --- |
+| `POST /api/jobs/dispatch` | Hourly on the hour (`0 * * * *`) | Publishes due jobs at their cron minutes. If a publish fails, returns HTTP 500 with `Retry-After: 60`. QStash deduplicates repeated publishes within ten minutes. |
 | `POST /api/jobs/appointment-reminders` | Every 15 min (`*/15 * * * *`) | Notifies customers of `confirmed` bookings entering the 24h or 1h window (push + email, with branch details). One send per booking and window. |
 | `POST /api/jobs/membership-expiry` | Daily 09:00 IST (`30 3 * * *`) | Alerts members whose membership expires in exactly 30, 7, or 1 days (membership alerts on). |
 | `POST /api/jobs/birthday-emails` | Daily 08:00 IST (`30 2 * * *`) | Birthday offer (email + in-app) for customers whose DOB is today and who have marketing consent. |
@@ -43,9 +49,8 @@ All 28 routes are `POST`. Schedules come from `JOB_SCHEDULES` in
 | `POST /api/jobs/missing-manager-reminder` | Daily 10:00 IST (`30 4 * * *`) | Emails each Owner, once a day, the operational branches they own that have no Manager. |
 | `POST /api/jobs/daily-sales-report` | Daily 22:30 IST (`0 17 * * *`) | Per-branch report (by issuer GSTIN) to each branch's Owner and Manager; all-branch summary to the Developer by email and Slack. |
 | `POST /api/jobs/weekly-report` | Monday 08:00 IST (`30 2 * * 1`) | The same over the last 7 IST days, with week-over-week comparisons. |
-| `POST /api/jobs/pending-booking-closeout` | Daily 22:00 IST (`30 16 * * *`) | Sets every booking still `pending` after its IST end to `no_show`; doesn't touch the no-show count. Returns `{ success, closed }`. |
 | `POST /api/jobs/nightly-sales-summary` | Daily 23:30 IST (`0 18 * * *`) | Upserts one `daily_sales_summary` row per branch for the IST day. |
-| `POST /api/jobs/membership-auto-expire` | Daily 00:00 IST (`30 18 * * *`) | Cancels unstarted sessions of lapsed memberships, then marks them `expired`. Returns `{ expired, cancelledSessions }`. |
+| `POST /api/jobs/membership-auto-expire` | Daily 00:00 IST (`30 18 * * *`) | Expires lapsed memberships, cancels their unstarted sessions, and independently cancels overdue pending bookings. A failure in either task returns HTTP 500 for retry. |
 | `POST /api/jobs/offer-auto-expire` | Daily 00:05 IST (`35 18 * * *`) | Deactivates legacy admin-made offers (`cms_id IS NULL`) past their end date. |
 | `POST /api/jobs/gems-auto-expire` | Daily 00:10 IST (`40 18 * * *`) | Returns gems of redemptions that didn't happen, then expires only each lapsed batch's unspent gems. Returns `{ success, batches, gems, returned }`. |
 | `POST /api/jobs/service-drift-reconcile` | Daily 00:15 IST (`45 18 * * *`) | Compares Payload's catalogue and offer rules with the application tables. Read-only; heartbeat only on a clean run. |
@@ -59,11 +64,12 @@ All 28 routes are `POST`. Schedules come from `JOB_SCHEDULES` in
 </Tab>
 <Tab title="Opt-in scheduled">
 
-Marked `optIn: true`: a full registration skips them; register with
-`--jobs invoice-outbox,invoice-staff-roster` after staged delivery succeeds.
+The dispatcher skips opt-in jobs. Production's shared URL group owns the
+two invoice jobs. The standalone closeout endpoint is available for signed catch-up.
 
 | Route | Schedule | What it does |
 | --- | --- | --- |
+| `POST /api/jobs/pending-booking-closeout` | Optional 22:00 IST catch-up (`30 16 * * *`) | Cancels requests still pending after both their IST booking day and scheduled slot have ended. Returns `{ success, closed }`. The midnight job runs the same operation. |
 | `POST /api/jobs/invoice-outbox` | Every 15 min (`*/15 * * * *`) | Publishes pending issued-invoice snapshots from `invoice_issue_outbox` to the invoice portal Worker, HMAC-signed, with a byte-stable body for exact replays. No-ops until `INVOICE_EVENTS_*` is configured. |
 | `POST /api/jobs/invoice-staff-roster` | Every 15 min (`*/15 * * * *`) | Publishes the verified branch Owner and Manager assignments to `/internal/v1/staff-roster`. No-ops until `INVOICE_ROSTER_URL` is set. |
 

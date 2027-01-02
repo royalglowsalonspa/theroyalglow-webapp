@@ -17,11 +17,11 @@ or onboarding someone new, and check the linked workflows for anything newer.
 
 <Columns cols={2}>
   <Card title="Latest release">
-  **0.4.0** (24 November 2026) added multi-branch support. Fixes and the invoice
-  portal integration followed on `dev`.
+  [**0.5.2**](https://github.com/royalglowsalonspa/theroyalglow-webapp/releases/tag/v0.5.2) (2 January 2027)
+  includes the QStash dispatcher registrar correction.
 </Card>
   <Card title="Branches">
-  `dev`, `test`, `pprd`, and `prod` pointed to the same commit, `c3ad1c1`.
+  The 0.5.2 promotion advanced `dev`, `test`, `pprd`, and `prod` to `c13d819`.
 </Card>
   <Card title="Production">
   Web and Admin run on AWS. The CMS runs on Render. All four Neon branches
@@ -62,7 +62,7 @@ the staff self-service pages — all scoped to one active branch at a time.
 
 <Step title="Platform">
 Payload CMS (`apps/cms`) as the catalogue and offer authority, the invoice portal
-and PDF renderer (`apps/invoice`), **28 signed background-job routes**, CI,
+and PDF renderer (`apps/invoice`), signed background jobs, CI,
 promotion and deployment workflows, backup and restore drills, and the unit,
 property, integration and browser test suites.
 
@@ -74,7 +74,7 @@ property, integration and browser test suites.
 
 | Component | Verified source |
 | --- | --- |
-| Git branches | All four permanent branches pointed to `c3ad1c1` at the January check. |
+| Git branches | [Promotion of `c13d819`](https://github.com/royalglowsalonspa/theroyalglow-webapp/actions/runs/53300973185) passed all four branches. |
 | Neon databases | All four migration ledgers reached the committed invoice migration `0053` at the January check. |
 | Web and Admin on AWS | Use the [Deploy AWS run history](https://github.com/royalglowsalonspa/theroyalglow-webapp/actions/workflows/deploy-aws.yml) and the runtime health checks. |
 | Payload CMS on Render | Check the Render deployment and catalogue verification records. |

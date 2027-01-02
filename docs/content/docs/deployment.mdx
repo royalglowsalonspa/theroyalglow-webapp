@@ -87,10 +87,10 @@ certificates and skip Cloudflare.
 <Warning>
   A push to `prod` made by the promotion workflow doesn't start the push trigger
   of Deploy AWS, because it uses `GITHUB_TOKEN`; only the explicit dispatch
-  deploys. The 29 November 2026 promotion to `prod` was run with
-  `defer_production_deploy`, and no deploy has followed it, so on 1 December
-  production AWS still served the 27 November build (`3a829dd`). To see what is
-  deployed, compare the `headSha` of the latest Deploy AWS run with `prod`.
+  deploys. To see what is deployed, compare the commit of the latest
+  successful Deploy AWS run with `prod`. The
+  [0.5.2 deployment](https://github.com/royalglowsalonspa/theroyalglow-webapp/actions/runs/53302493106)
+  deployed `c13d819` on 2 January 2027.
 </Warning>
 
 To undo a promotion, land a revert on `dev` and promote it. Never force-push an
@@ -107,7 +107,7 @@ environment branch.
 | Guards | Fails when `NEXT_PUBLIC_ABLY_KEY` is anything but empty or `enabled`. `sst.config.ts` refuses mismatched invoice portal settings |
 | Build values | `NEXT_PUBLIC_*` and the other non-secret settings come from GitHub variables; server secrets from SST Secrets. See [Environment Variables](/content/docs/environment-variables#production-wiring-for-web-and-admin) |
 | Deploy | `bunx sst deploy --stage production` |
-| Health gate | When `AWS_DOMAINS_LIVE` is `true`, both `/api/health` endpoints must answer 200 within six tries, 15 seconds apart |
+| Health gate | When `AWS_DOMAINS_LIVE` is `true`, Web and Admin health must return HTTP 200 and both Next.js image optimizers must return an image with HTTP 200 |
 | On failure | Posts to the Better Stack incident webhook when one is configured |
 
 Database migrations never run in this workflow.

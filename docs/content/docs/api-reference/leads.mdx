@@ -41,10 +41,8 @@ reaches a branch. `source` defaults to `meta_ad`. Nothing is sent to Meta: the
 endpoint has no verified marketing consent for the submitter.
 
 <Warning>
-  The rate limit is 5 requests per 60 seconds per key, and every anonymous caller
-  shares one key (`leads:unknown`), because the AWS setup has no trusted viewer-IP
-  header yet. Five submissions in a minute from anyone block the next visitor
-  until the window resets.
+  The rate limit is five requests per minute per CloudFront-verified visitor.
+  Requests with no verified viewer address share the fallback budget.
 </Warning>
 
 ### Request body

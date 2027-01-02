@@ -710,9 +710,110 @@ describe('Closed days (R1.8)', () => {
       message: 'Rayasandra is closed on 08/11/2099 (Diwali).',
     })
     expect(dbMocks.getClosureOn).toHaveBeenCalledWith('br_1', '2099-11-08')
-    expect(dbMocks.getServicesByIds).not.toHaveBeenCalled()
+    // The services were read in the same round trip, but nothing after the
+    // closure check ran.
+    expect(dbMocks.getDefaultStaffForService).not.toHaveBeenCalled()
     expect(dbMocks.createBookingWithServices).not.toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+})
+
+// ===========================================================================
+// #339 — the checks' reads share one round trip, and refuse in the same order
+// ===========================================================================
+describe('Round trips (#339)', () => {
+  const body = {
+    branchId: 'br_1',
+    serviceType: 'salon',
+    bookingDate: '2026-06-10',
+    startTime: '11:00',
+    serviceIds: ['svc_1'],
+  }
+
+  beforeEach(() => {
+    setServices([
+      {
+        id: 'svc_1',
+        name: 'Cut',
+        pricePaise: 50000,
+        durationMinutes: 30,
+        serviceType: 'salon',
+        isActive: true,
+      },
+    ])
+  })
+
+  it('starts every read the checks need before any of them answers', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    dbMocks.getBranchById.mockImplementationOnce(async () => {
+      await gate
+      return fakeBranch
+    })
+
+    const pending = POST(postRequest(body), ROUTE_CTX)
+    await vi.waitFor(() => {
+      expect(dbMocks.getClosureOn).toHaveBeenCalledWith('br_1', '2026-06-10')
+      expect(dbMocks.getBranchPolicy).toHaveBeenCalledWith('br_1')
+      expect(dbMocks.getServicesByIds).toHaveBeenCalledWith(['svc_1'])
+      expect(dbMocks.countUpcomingBookingsAtBranch).toHaveBeenCalledWith(
+        'cust_1',
+        'br_1',
+        '2026-06-01',
+      )
+    })
+    release()
+
+    expect((await pending).status).toBe(201)
+  })
+
+  it('still refuses an unknown branch first, whatever the later reads found', async () => {
+    fakeBranch = null
+    dbMocks.getBranchPolicy.mockRejectedValue(
+      conflict(ERROR_CODES.BRANCH_SETTINGS_INCOMPLETE, 'No valid booking settings.'),
+    )
+
+    const res = await POST(postRequest(body), ROUTE_CTX)
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toBe('Branch not found.')
+  })
+
+  it('still refuses a branch that is not taking bookings before reading its settings', async () => {
+    fakeBranch = { id: 'br_1', code: 'MH', status: 'opens_soon', name: 'Marathahalli' }
+    dbMocks.getBranchPolicy.mockRejectedValue(
+      conflict(ERROR_CODES.BRANCH_SETTINGS_INCOMPLETE, 'No valid booking settings.'),
+    )
+
+    const res = await POST(postRequest(body), ROUTE_CTX)
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toBe('Selected branch is not accepting bookings.')
+  })
+
+  it('sends the follow-up jobs together, after the write', async () => {
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    enqueueMock.mockImplementationOnce(async () => {
+      await gate
+    })
+
+    const pending = POST(postRequest(body), ROUTE_CTX)
+    await vi.waitFor(() => {
+      expect(enqueueMock).toHaveBeenCalledTimes(2)
+    })
+    expect(dbMocks.createBookingWithServices).toHaveBeenCalledTimes(1)
+    expect(enqueueMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/jobs/stale-booking-alert',
+      '/api/jobs/noshow-check',
+    ])
+    release()
+
+    expect((await pending).status).toBe(201)
   })
 })
 

@@ -1,13 +1,12 @@
 ---
 title: Background Jobs
-description: The scheduled and event-driven jobs that keep Royal Glow running — 28 signed QStash routes in the admin app plus one GitHub Actions workflow.
+description: The dispatcher, scheduled jobs and event-driven automations in the Admin app.
 icon: timer
 ---
 
 <Info>
-  **28 job routes** in `apps/admin`, served from `admin.theroyalglow.in/api/jobs/*`:
-  **21** run on fixed QStash schedules, **2** more are opt-in schedules for the
-  invoice portal, and **5** are queued by application events.
+  The hourly dispatcher, scheduled jobs, optional jobs and event-triggered
+  jobs are served from `admin.theroyalglow.in/api/jobs/*`.
   `realtime-revocations` is both queued and swept daily. The `pprd` branch reset
   runs as a **GitHub Actions** workflow. The schedules live in one array,
   `JOB_SCHEDULES` in `apps/admin/src/lib/jobs/schedules.ts`.
@@ -43,14 +42,17 @@ alerts only to that branch's people.
 `apps/admin`) reads `JOB_SCHEDULES` and the admin origin:
 
 - `--dry` reads the remote schedules and prints the plan without writing;
-- a full registration creates missing schedules and updates mismatches by their
-  QStash ID, but **skips opt-in schedules**;
-- `--jobs a,b` registers only the named jobs, and is the only way to register an
-  opt-in schedule; a mismatch in a scoped run fails before writing;
-- paused or duplicate schedules need explicit resolution, and removed
-  definitions are never deleted automatically.
+- the default plan covers the hourly dispatcher. It publishes due jobs that
+  have no native schedule and preserves the jobs already scheduled in QStash;
+- production keeps the shared URL group for appointment reminders, invoice
+  staff roster, and invoice outbox. The registrar checks the group before
+  registering the dispatcher;
+- a scoped apply uses `--jobs`. Paused, duplicate, or mismatched selected
+  schedules require review before applying.
 
-The workflow defaults to a dry run. Cron expressions are UTC; IST = UTC + 5:30.
+The workflow defaults to a dry run. Its `verify` operation reads the whole
+production inventory. Cron expressions use UTC, which is 5 hours and 30 minutes
+behind IST.
 
 </Tab>
 <Tab title="GitHub Actions">
@@ -126,16 +128,16 @@ The same over the last 7 IST days, with week-over-week comparisons.
 <Tab title="Data maintenance">
 
 <AccordionGroup>
-<Accordion title="pending-booking-closeout · daily 22:00 IST (30 16 * * *)">
-Closes every booking still `pending` after its appointment ended as `no_show`,
-before the sales report and summary run. Doesn't count against the customer.
+<Accordion title="pending-booking-closeout · optional 22:00 IST catch-up (30 16 * * *)">
+Cancels requests still pending after both their IST booking day and their
+scheduled slot have ended. The midnight job normally performs this operation.
 </Accordion>
 <Accordion title="nightly-sales-summary · daily 23:30 IST (0 18 * * *)">
 Upserts one `daily_sales_summary` row per branch for the IST day.
 </Accordion>
 <Accordion title="membership-auto-expire · daily 00:00 IST (30 18 * * *)">
-Cancels the unstarted sessions of lapsed memberships (releasing their minutes),
-then marks the memberships `expired`.
+Cancels unstarted sessions of lapsed memberships, releases their minutes, and
+marks those memberships `expired`. Independently cancels overdue pending bookings.
 </Accordion>
 <Accordion title="offer-auto-expire · daily 00:05 IST (35 18 * * *)">
 Deactivates legacy admin-made offers whose end date has passed; CMS offers end by
@@ -173,8 +175,8 @@ Deletes expired Better Auth `session` rows.
 </Tab>
 <Tab title="Invoice portal (opt-in)">
 
-Both run every 15 minutes (`*/15 * * * *`) once registered with `--jobs`, and do
-nothing until their configuration is set.
+Both run every 15 minutes (`*/15 * * * *`) through the production shared URL
+group. Each needs its own publisher configuration to deliver data.
 
 <AccordionGroup>
 <Accordion title="invoice-outbox">

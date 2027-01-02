@@ -235,14 +235,15 @@ branch.
 <Tab title="Background Jobs">
 
 QStash signature required. Hosted in `@rgss/admin` at `admin.theroyalglow.in/api/jobs/*`:
-**28 routes** — 21 on fixed schedules, 2 opt-in schedules, and 5 queued by events.
-`realtime-revocations` is both queued and swept daily. The GitHub Actions
+The dispatcher runs hourly. Native schedules and the dispatcher cover recurring
+jobs. `realtime-revocations` is both queued and swept daily. The GitHub Actions
 workflow `replicate-prod-to-pprd.yml` resets `pprd` from `prod`.
 
 | Kind | Routes |
 | --- | --- |
-| Scheduled | `appointment-reminders`, `membership-expiry`, `birthday-emails`, `membership-usage-nudges`, `lead-followups`, `daily-sales-report`, `weekly-report`, `gems-expiry-reminder`, `nightly-sales-summary`, `membership-auto-expire`, `offer-auto-expire`, `gems-auto-expire`, `session-cleanup`, `monthly-gst-summary`, `service-drift-reconcile`, `pending-booking-closeout`, `customer-stats-reconcile`, `missing-manager-reminder`, `realtime-revocations`, `settlement-close`, `staff-overrun-check` |
-| Opt-in scheduled | `invoice-staff-roster`, `invoice-outbox` |
+| Hourly dispatcher | `dispatch` |
+| Recurring | `appointment-reminders`, `membership-expiry`, `birthday-emails`, `membership-usage-nudges`, `lead-followups`, `daily-sales-report`, `weekly-report`, `gems-expiry-reminder`, `nightly-sales-summary`, `membership-auto-expire`, `offer-auto-expire`, `gems-auto-expire`, `session-cleanup`, `monthly-gst-summary`, `service-drift-reconcile`, `customer-stats-reconcile`, `missing-manager-reminder`, `realtime-revocations`, `settlement-close`, `staff-overrun-check` |
+| Opt-in scheduled | `invoice-staff-roster`, `invoice-outbox`, `pending-booking-closeout` |
 | Event-triggered | `post-service-followup`, `stale-booking-alert`, `noshow-check`, `membership-expired-notice`, `invoice-pdf` |
 
 Schedules and behaviour: [Background jobs](/content/docs/background-jobs).

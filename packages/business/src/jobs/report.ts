@@ -54,6 +54,7 @@ export type BookingCounts = {
   completed: number
   noShows: number
   cancelled: number
+  pending?: number
   walkIns: number
 }
 
@@ -159,6 +160,7 @@ function formatBookings(bookings: BookingCounts): string {
     labelLine('Completed:', String(bookings.completed)),
     labelLine('No-shows:', String(bookings.noShows)),
     labelLine('Cancelled:', String(bookings.cancelled)),
+    ...(bookings.pending ? [labelLine('Pending approval:', String(bookings.pending))] : []),
     labelLine('Walk-ins:', String(bookings.walkIns)),
   ].join('\n')
 }
@@ -308,6 +310,7 @@ function sumFigures(lines: readonly ReportFigures[]): ReportFigures {
     total.bookings.completed += f.bookings.completed
     total.bookings.noShows += f.bookings.noShows
     total.bookings.cancelled += f.bookings.cancelled
+    total.bookings.pending = (total.bookings.pending ?? 0) + (f.bookings.pending ?? 0)
     total.bookings.walkIns += f.bookings.walkIns
     total.customers.newCount += f.customers.newCount
     total.customers.returning += f.customers.returning
@@ -330,6 +333,9 @@ function summaryBlock(title: string, figures: ReportFigures, previous?: ReportFi
     labelLine('Completed:', String(figures.bookings.completed)),
     labelLine('No-shows:', String(figures.bookings.noShows)),
     labelLine('Cancelled:', String(figures.bookings.cancelled)),
+    ...(figures.bookings.pending
+      ? [labelLine('Pending approval:', String(figures.bookings.pending))]
+      : []),
     labelLine('New customers:', String(figures.customers.newCount)),
   ]
   if (previous) {

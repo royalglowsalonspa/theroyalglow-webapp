@@ -23,6 +23,12 @@
  * Notes        : Polymorphic via a STATIC tag map (`motion.div`/`motion.section`
  *                /`motion.ul`/`motion.li`). Dynamic `motion(tag)` / per-render
  *                `motion.create()` are intentionally avoided.
+ *              : Only for content below the first viewport. The server renders
+ *                a Reveal at opacity 0, and it stays hidden until the client
+ *                JavaScript hydrates (forever if a script fails to load). In
+ *                the first viewport that delays Largest Contentful Paint by
+ *                seconds on mobile (#338), so render page headings, heroes and
+ *                the first row of cards without one.
  ************************************************************/
 
 'use client'

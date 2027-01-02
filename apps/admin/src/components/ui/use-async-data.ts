@@ -46,9 +46,7 @@ import { useCallback, useEffect, useReducer, useRef } from 'react'
  * (carrying the resolved data) or `error` (carrying a human-readable message).
  */
 export type AdminAsyncState<T> =
-  | { status: 'loading' }
-  | { status: 'success'; data: T }
-  | { status: 'error'; message: string }
+  { status: 'loading' } | { status: 'success'; data: T } | { status: 'error'; message: string }
 
 /** Default timeout deadline for general admin data requests (30 seconds). */
 export const DEFAULT_ASYNC_TIMEOUT_MS = 30_000
@@ -69,9 +67,7 @@ export const ASYNC_ERROR_MESSAGE = 'Something went wrong. Please try again.'
  * successful data; `reject` carries an error/timeout message.
  */
 export type AsyncAction<T> =
-  | { type: 'request' }
-  | { type: 'resolve'; data: T }
-  | { type: 'reject'; message: string }
+  { type: 'request' } | { type: 'resolve'; data: T } | { type: 'reject'; message: string }
 
 /** The initial state for every request: `loading` (Req 12.5). */
 export function initialAsyncState<T>(): AdminAsyncState<T> {

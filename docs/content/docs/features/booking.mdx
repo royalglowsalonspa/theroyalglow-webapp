@@ -29,8 +29,9 @@ salon confirms each request and assigns the person who will do it.
 
 <Steps>
 <Step title="Branch, date and time">
-The customer picks a branch first. Only operational branches can be chosen; the
-others show as "Opening soon", "Temporarily closed" or "Closed". The dialog
+The customer picks a branch first. Only operational branches can be chosen.
+Upcoming and temporarily closed branches have separate labels. Shut-down
+branches are omitted. The dialog
 preselects the default branch, then shows the next days and that branch's
 30-minute start times, with its hours for the day. Times sooner than the
 branch's lead time are unavailable, and a holiday, closed weekday or a date
@@ -90,8 +91,7 @@ pending ──→ confirmed ──→ in_progress ──→ completed
    │            ├─→ cancelled  (by the customer or the salon)
    │            └─→ no_show    (marked by reception after the appointment ends)
    ├─→ rejected  (with a reason)
-   ├─→ cancelled
-   └─→ no_show   (pending bookings nobody actioned, closed at 22:00 IST)
+   └─→ cancelled  (includes overdue pending requests closed at midnight IST)
 ```
 
 <Steps>
@@ -123,8 +123,8 @@ customer sees), `cancelled` (from `pending` or `confirmed`, by the customer or
 the salon), and `no_show`. Reception marks a confirmed booking as a no-show
 only after its scheduled end; a check job alerts the branch 15 minutes after the
 end if the booking is still confirmed. A pending booking nobody confirmed,
-rejected or cancelled is closed as `no_show` by the nightly closeout once its
-appointment has ended, without counting against the customer.
+rejected or cancelled is cancelled by the midnight closeout after both its
+IST booking day and scheduled slot have ended.
 
 <Info>
   **Rescheduling moves the booking in place.** The booking keeps its number and
