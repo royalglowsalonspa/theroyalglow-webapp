@@ -35,8 +35,24 @@ On the free plan, Google OAuth callback runs through `*.supabase.co` — so Goog
 1. Create OAuth 2.0 credentials in **Google Cloud Console**
 2. Set app name: `Royal Glow Salon & Spa`
 3. Upload logo
-4. Set authorized callback URL: `https://theroyalglow.in/api/auth/callback/google`
-5. This ensures the Google consent screen shows your brand name and domain
+4. Under **APIs & Services → Credentials**, open the production OAuth 2.0 web client. Register both apps using the exact values below.
+
+| App | Authorized JavaScript origin | Authorized redirect URI |
+| --- | --- | --- |
+| Customer website | `https://theroyalglow.in` | `https://theroyalglow.in/api/auth/callback/google` |
+| Admin portal | `https://admin.theroyalglow.in` | `https://admin.theroyalglow.in/api/auth/callback/google` |
+
+Better Auth derives each callback from the app's `BETTER_AUTH_URL`. Register
+both redirect URIs on the same client and retain the existing customer entry.
+The JavaScript origin is used by browser-based Google sign-in integrations
+such as One Tap.
+
+After a settings change, complete Google sign-in in a private browser window
+on each origin. On Admin, use a Manager or Owner account and confirm that
+`/bookings` loads with an authenticated session. Requesting Google's authorize
+URL alone only verifies that the handshake can start. Track the production
+configuration and browser evidence in
+[issue #196](https://github.com/royalglowsalonspa/theroyalglow-webapp/issues/196).
 
 **Sign-in method: Google OAuth only** — no password auth, no magic links, no email/password.
 

@@ -14,6 +14,20 @@ database branch and `BETTER_AUTH_SECRET`, so one session works on both. In
 production the cookie is scoped to `.theroyalglow.in` (`COOKIE_DOMAIN`); local
 development omits a domain.
 
+### Google OAuth configuration
+
+Register the exact redirect URI for each production app on the Google Cloud
+OAuth web client. Its JavaScript origins are used by integrations such as
+Google One Tap.
+
+| App | Authorized JavaScript origin | Authorized redirect URI |
+| --- | --- | --- |
+| Customer website | `https://theroyalglow.in` | `https://theroyalglow.in/api/auth/callback/google` |
+| Admin portal | `https://admin.theroyalglow.in` | `https://admin.theroyalglow.in/api/auth/callback/google` |
+
+Verify the configuration by completing a browser sign-in on both sites.
+For Admin, confirm a Manager or Owner can open `/bookings` after signing in.
+
 The admin middleware first checks the signed session-cache cookie and falls back
 to the admin's own session endpoint. Unauthenticated requests are sent back to
 the web origin; signed-in people without enough access get 403. The cached role
