@@ -127,6 +127,10 @@ describe('isolated rehearsal settings', () => {
 
 it('uses independent rehearsal settings and preserves production domains and secrets', async () => {
   for (const [name, value] of Object.entries(inputs)) vi.stubEnv(name, value)
+  const webSentryDsn = 'https://web-fixture@sentry.example.com/1'
+  const adminSentryDsn = 'https://admin-fixture@sentry.example.com/2'
+  vi.stubEnv('NEXT_PUBLIC_SENTRY_DSN', webSentryDsn)
+  vi.stubEnv('NEXT_PUBLIC_ADMIN_SENTRY_DSN', adminSentryDsn)
   vi.stubEnv('DATABASE_URL_UNPOOLED', 'postgresql://production.invalid/db')
   vi.stubEnv('REHEARSAL_INVOICING_ORIGIN', invoiceStagingOrigin)
   vi.stubEnv('INVOICE_ROSTER_URL', 'https://invoice.theroyalglow.in/internal/v1/staff-roster')
@@ -219,6 +223,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
       NEXT_PUBLIC_ADMIN_URL: 'https://admin.staging.example.com',
       NEXT_PUBLIC_CMS_URL: inputs.REHEARSAL_CMS_ORIGIN,
       CONTACT_INBOX_EMAIL: 'rehearsal@staging.example.com',
+      NEXT_PUBLIC_SENTRY_DSN: '',
       R2_BUCKET_NAME: 'staging-assets',
     },
   })
@@ -232,6 +237,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
       ABLY_PRIVATE_KEY: 'staging-app.fixture:synthetic',
       QSTASH_URL: inputs.REHEARSAL_QSTASH_URL,
       INVOICING_SERVICE_URL: invoiceStagingOrigin,
+      NEXT_PUBLIC_ADMIN_SENTRY_DSN: '',
       INVOICE_PDF_ACCESS_CLIENT_ID: 'synthetic',
       INVOICE_PDF_ACCESS_CLIENT_SECRET: 'synthetic',
       INVOICE_ROSTER_URL: `${invoiceStagingOrigin}/internal/v1/staff-roster`,
@@ -292,6 +298,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
       BETTER_AUTH_URL: 'https://theroyalglow.in',
       R2_BUCKET_NAME: 'production-assets',
       QSTASH_URL: 'https://qstash-us-east-1.upstash.io',
+      NEXT_PUBLIC_SENTRY_DSN: webSentryDsn,
     },
   })
   expect(sites.get('Admin')).toMatchObject({
@@ -301,6 +308,7 @@ it('uses independent rehearsal settings and preserves production domains and sec
       QSTASH_URL: 'https://qstash-us-east-1.upstash.io',
       INVOICE_ROSTER_URL: 'https://invoice.theroyalglow.in/internal/v1/staff-roster',
       INVOICING_SERVICE_URL: 'https://invoice.theroyalglow.in',
+      NEXT_PUBLIC_ADMIN_SENTRY_DSN: adminSentryDsn,
       INVOICE_PDF_ACCESS_CLIENT_ID: 'synthetic',
       INVOICE_PDF_ACCESS_CLIENT_SECRET: 'synthetic',
       INVOICE_ROSTER_SOURCE: 'production',
@@ -313,6 +321,8 @@ it('uses independent rehearsal settings and preserves production domains and sec
     },
   })
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
+  expect(sites.get('Web')).not.toHaveProperty('environment.NEXT_PUBLIC_ADMIN_SENTRY_DSN')
+  expect(sites.get('Admin')).not.toHaveProperty('environment.NEXT_PUBLIC_SENTRY_DSN')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_SECRET')
   expect(secrets).toContain('InvoiceRosterSecret')
@@ -332,6 +342,8 @@ it('uses independent rehearsal settings and preserves production domains and sec
   expect([...secrets].filter((name) => /^Invoice(?:Roster|Events)/.test(name))).toEqual([])
 
   vi.stubGlobal('$app', { stage: 'production' })
+  vi.stubEnv('NEXT_PUBLIC_SENTRY_DSN', '')
+  vi.stubEnv('NEXT_PUBLIC_ADMIN_SENTRY_DSN', undefined)
   vi.stubEnv('INVOICING_SERVICE_URL', 'https://renderer.example.test')
   vi.stubEnv('INVOICE_ROSTER_URL', undefined)
   vi.stubEnv('INVOICE_ROSTER_SOURCE', undefined)
@@ -339,6 +351,8 @@ it('uses independent rehearsal settings and preserves production domains and sec
   vi.stubEnv('INVOICE_EVENTS_SOURCE', undefined)
   secrets.clear()
   await sstConfig.run?.()
+  expect(sites.get('Web')).not.toHaveProperty('environment.NEXT_PUBLIC_SENTRY_DSN')
+  expect(sites.get('Admin')).not.toHaveProperty('environment.NEXT_PUBLIC_ADMIN_SENTRY_DSN')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_ROSTER_URL')
   expect(secrets).not.toContain('InvoiceRosterSecret')
   expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')

@@ -254,8 +254,6 @@ export default $config({
             NEXT_PUBLIC_VAPID_PUBLIC_KEY: rehearsal.vapidPublicKey,
             NEXT_PUBLIC_POSTHOG_KEY: rehearsal.posthogKey,
             NEXT_PUBLIC_POSTHOG_HOST: rehearsal.posthogHost,
-            NEXT_PUBLIC_SENTRY_DSN: '',
-            NEXT_PUBLIC_ADMIN_SENTRY_DSN: '',
             NEXT_PUBLIC_META_PIXEL_ID: '',
             NEXT_PUBLIC_CLARITY_ID: '',
             QSTASH_URL: rehearsal.qstashOrigin,
@@ -295,6 +293,10 @@ export default $config({
       }),
       environment: {
         ...sharedEnv,
+        // The server SDK needs the DSN at runtime as well as during the build.
+        ...(rehearsal
+          ? { NEXT_PUBLIC_SENTRY_DSN: '' }
+          : passthrough({ NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN?.trim() })),
         // NEXT_PUBLIC_APP_URL differs per app and cannot be a single repo
         // variable — it must be set here so each build gets the right value.
         NEXT_PUBLIC_APP_URL: rehearsal?.web.origin ?? 'https://theroyalglow.in',
@@ -334,6 +336,11 @@ export default $config({
       }),
       environment: {
         ...sharedEnv,
+        ...(rehearsal
+          ? { NEXT_PUBLIC_ADMIN_SENTRY_DSN: '' }
+          : passthrough({
+              NEXT_PUBLIC_ADMIN_SENTRY_DSN: process.env.NEXT_PUBLIC_ADMIN_SENTRY_DSN?.trim(),
+            })),
         // NEXT_PUBLIC_APP_URL for the admin app is its own subdomain, not the
         // customer site — must be set here so the build gets the right value.
         NEXT_PUBLIC_APP_URL: rehearsal?.admin.origin ?? 'https://admin.theroyalglow.in',
