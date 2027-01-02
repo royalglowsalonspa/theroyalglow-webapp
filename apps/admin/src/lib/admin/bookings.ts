@@ -44,11 +44,7 @@ export interface AdminBookingServiceRow {
 }
 /** Why a booking lost its assignee (multi-branch R1.7, MS-09). */
 export type ReassignmentReason =
-  | 'left_branch'
-  | 'unavailable'
-  | 'overrun'
-  | 'off_schedule'
-  | 'designation_changed'
+  'left_branch' | 'unavailable' | 'overrun' | 'off_schedule' | 'designation_changed'
 /** A booking waiting for someone else to take it. */
 export interface AdminBookingReassignment {
   reason: ReassignmentReason
