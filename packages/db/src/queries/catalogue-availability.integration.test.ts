@@ -7,14 +7,16 @@
  *                - `service_available_at` offers a service at a branch only
  *                  when its own and its category's availability include it,
  *                  and "all branches" includes a branch added later;
- *                - the catalogue reads report each service's branches;
+ *                - catalogue reads report each service's branches and order
+ *                  the Gems catalogue by gems_catalogue_order ASC NULLS LAST;
  *                - a new booking line for a service its booking's branch
  *                  doesn't offer is refused, as is changing a line to one,
  *                  while existing lines keep their service (R4.4);
  *                - the dashboard lists the branch's bookings still to come
  *                  with a service it no longer offers.
  *
- * Skip behaviour : Skips without packages/db/.env (CI).
+ * Skip behaviour : Requires an explicit integration run with a database.
+ *                  CI supplies a disposable PostgreSQL instance.
  *
  * Data hygiene : Prefixed `cav_it_<run>` rows (two test branches, a category,
  *                services, users, bookings dated 2099), deleted in one
@@ -268,11 +270,19 @@ describe.skipIf(!LIVE)('catalogue branch availability against a live database', 
       [SVC_B, [BRANCH_B]],
       [SVC_A, [BRANCH_A]],
     ])
+    // Verify ordering and branch visibility in one real catalogue read.
+    // The display order is ALL, B, A, deliberately different from Gems order.
     await db.execute(sql`
-      update service set gems_redeemable = true, gems_required = 10
-       where id = ${SVC_B}`)
-    const redeemable = (await getRedeemableServices()).find((s) => s.id === SVC_B)
-    expect(redeemable?.availableBranchIds).toEqual([BRANCH_B])
+      update service
+         set gems_redeemable = true, gems_required = 10,
+             gems_catalogue_order = case id when ${SVC_A} then 1 when ${SVC_B} then 2 end
+       where id in (${SVC_ALL}, ${SVC_B}, ${SVC_A})`)
+    const redeemable = (await getRedeemableServices()).filter((s) => s.id.startsWith(PREFIX))
+    expect(redeemable.map((s) => [s.id, s.availableBranchIds])).toEqual([
+      [SVC_A, [BRANCH_A]],
+      [SVC_B, [BRANCH_B]],
+      [SVC_ALL, [BRANCH_A, BRANCH_B]],
+    ])
   })
 
   it(

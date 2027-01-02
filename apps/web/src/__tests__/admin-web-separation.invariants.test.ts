@@ -244,7 +244,7 @@ describe('admin-web-separation: web booking enqueue targets the admin origin (Re
  *             harness above (design §F): after the relocation/de-duplication
  *             fix, no `apps/web` source references a moved/deleted job lib, the
  *             dead web libs are gone, the kept customer libs/routes remain, and
- *             the canonical 21-job surface + schedule registration resolve on
+ *             the canonical job routes and schedule registration resolve on
  *             the admin side against the admin origin.
  *
  * Validates: Requirements 2.1, 2.2, 2.3, 2.4, 3.6
@@ -298,7 +298,14 @@ const OPT_IN_JOB_KEYS = [
   'invoice-staff-roster',
   'pending-booking-closeout',
 ] as const
-const ALL_CANONICAL_JOB_ROUTES = [...SCHEDULED_JOB_KEYS, ...OPT_IN_JOB_KEYS, ...TRIGGERED_JOB_NAMES]
+// The dispatcher publishes default jobs that lack a native schedule.
+const DISPATCHER_ROUTE = 'dispatch'
+const ALL_CANONICAL_JOB_ROUTES = [
+  ...SCHEDULED_JOB_KEYS,
+  ...OPT_IN_JOB_KEYS,
+  ...TRIGGERED_JOB_NAMES,
+  DISPATCHER_ROUTE,
+]
 
 describe('admin-web-separation: no references to moved/deleted job libs in apps/web (Req 2.1, 2.3) [Expected Behavior]', () => {
   // Import/module markers for the moved (schedules, reports/slack) or deleted
@@ -400,7 +407,14 @@ describe('admin-web-separation: register-schedules + JOB_SCHEDULES resolve in ad
     // no side effects, so it loads cleanly from the web test project.
     const mod = (await import(pathToFileURL(ADMIN_SCHEDULES).href)) as {
       JOB_SCHEDULES: ReadonlyArray<{ key: string; path: string; cron: string; optIn?: boolean }>
+      JOB_DISPATCHER: { key: string; path: string; cron: string }
     }
+    // One hourly QStash schedule publishes every default job at its own cron.
+    expect(mod.JOB_DISPATCHER).toMatchObject({
+      key: 'job-dispatcher',
+      path: `/api/jobs/${DISPATCHER_ROUTE}`,
+      cron: '0 * * * *',
+    })
     const schedules = mod.JOB_SCHEDULES
     expect(
       schedules
@@ -428,7 +442,9 @@ describe('admin-web-separation: register-schedules + JOB_SCHEDULES resolve in ad
     // registration workflow supplies the admin URL, so schedules target admin.
     expect(script).toContain('process.env.NEXT_PUBLIC_APP_URL')
     // Consumes the single schedules source of truth.
-    expect(script).toMatch(/import\s*\{\s*JOB_SCHEDULES\s*\}\s*from\s*['"][^'"]*schedules['"]/)
+    expect(script).toMatch(
+      /import\s*\{[^}]*\bJOB_DISPATCHER\b[^}]*\bJOB_SCHEDULES\b[^}]*\}\s*from\s*['"][^'"]*schedules['"]/,
+    )
     // Destination is `${base}${job.path}` and a --dry preview mode exists.
     expect(script).toContain('${base}${job.path}')
     expect(script).toContain('--dry')
@@ -470,7 +486,9 @@ describe('admin-web-separation: QStash schedule registration is wired to the adm
       /type: choice\s+default: register\s+options:\s+- register\s+- verify\s+- signed-canary/,
     )
     expect(workflow).toContain('case "$OPERATION" in')
-    expect(workflow).toContain('if [ "$DRY_RUN" != "true" ] || [ -n "$QSTASH_JOB_KEYS" ]; then')
+    expect(workflow).toContain(
+      'if [ "$DRY_RUN" != "true" ] || [ -n "$QSTASH_JOB_KEYS" ] || [ "$REUSE_SLOT" != "none" ]; then',
+    )
     expect(workflow).toMatch(
       /if \[ "\$OPERATION" = "verify" \]; then\s+exec bun scripts\/rehearse-qstash-delivery\.ts --production --verify-schedules/,
     )

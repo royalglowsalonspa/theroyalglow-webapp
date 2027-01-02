@@ -186,6 +186,8 @@ export default $config({
     const heartbeatServiceDrift = stageSecret('BetterStackHeartbeatServiceDrift', '')
     const heartbeatSettlementClose = stageSecret('BetterStackHeartbeatSettlementClose', '')
     const heartbeatStaffOverrun = stageSecret('BetterStackHeartbeatStaffOverrun', '')
+    // Monitor the dispatcher for jobs without a native schedule.
+    const heartbeatJobDispatcher = stageSecret('BetterStackHeartbeatJobDispatcher', '')
     // The Developer's report summary across branches (#200). A webhook URL is a
     // credential; unset, the report jobs skip Slack and still email.
     const slackWebhookUrl = stageSecret('SlackWebhookUrl', '')
@@ -375,6 +377,7 @@ export default $config({
         BETTER_STACK_HEARTBEAT_SERVICE_DRIFT: heartbeatServiceDrift.value,
         BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE: heartbeatSettlementClose.value,
         BETTER_STACK_HEARTBEAT_STAFF_OVERRUN: heartbeatStaffOverrun.value,
+        BETTER_STACK_HEARTBEAT_JOB_DISPATCHER: heartbeatJobDispatcher.value,
         SLACK_WEBHOOK_URL: slackWebhookUrl.value,
       },
       server: {
