@@ -127,8 +127,8 @@ it('uses independent rehearsal settings and preserves production domains and sec
   vi.stubEnv('INVOICE_EVENTS_URL', 'https://invoice.theroyalglow.in/internal/v1/invoice-events')
   vi.stubEnv('INVOICE_EVENTS_SOURCE', 'production')
   vi.stubEnv('REHEARSAL_INVOICE_EVENTS_ORIGIN', invoiceStagingOrigin)
+  // A leftover cutover variable no longer reaches the app: the setting is per branch in Admin.
   vi.stubEnv('REHEARSAL_INVOICE_AUTOMATIC_EMAIL_BRANCH_ID', 'branch-fixture')
-  vi.stubEnv('REHEARSAL_INVOICE_AUTOMATIC_EMAIL_START_AT', '2026-11-30T18:30:00Z')
 
   const sites = new Map<string, unknown>()
   const secrets = new Set<string>()
@@ -200,10 +200,9 @@ it('uses independent rehearsal settings and preserves production domains and sec
       INVOICE_EVENTS_SECRET: 'synthetic',
       INVOICE_EVENTS_ACCESS_CLIENT_ID: 'synthetic',
       INVOICE_EVENTS_ACCESS_CLIENT_SECRET: 'synthetic',
-      INVOICE_AUTOMATIC_EMAIL_BRANCH_ID: 'branch-fixture',
-      INVOICE_AUTOMATIC_EMAIL_START_AT: '2026-11-30T18:30:00Z',
     },
   })
+  expect(sites.get('Admin')).not.toHaveProperty('environment.INVOICE_AUTOMATIC_EMAIL_BRANCH_ID')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_ROSTER_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_PDF_ACCESS_CLIENT_SECRET')
   expect(sites.get('Web')).not.toHaveProperty('environment.INVOICE_EVENTS_URL')

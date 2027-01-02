@@ -175,7 +175,7 @@ describe.skipIf(!LIVE)('held-up bookings against a live database', () => {
     expect(salonServiceId).not.toBe('')
     base = new Date(services?.now ?? Date.now())
     const number = 9600 + Math.floor(Math.random() * 90)
-    const today = istAt(0).date
+    const appointmentDate = istAt(5).date
 
     // One transaction: the deferred role checks see every relationship at commit.
     await db.batch([
@@ -205,10 +205,10 @@ describe.skipIf(!LIVE)('held-up bookings against a live database', () => {
         insert into staff_service (staff_id, service_id)
         values (${P(ASHA)}, ${spaServiceId}), (${P(LATA)}, ${spaServiceId}),
                (${P(RAVI)}, ${salonServiceId})`),
-      // Meena is away today and on the far date the availability read uses.
+      // Seed the queried appointment date, which can be tomorrow in IST.
       db.execute(sql`
         insert into staff_time_off (id, staff_id, leave_type, date, approval_status)
-        values (${`${LEAVE}_1`}, ${P(MEENA)}, 'casual', ${today}, 'approved'),
+        values (${`${LEAVE}_1`}, ${P(MEENA)}, 'casual', ${appointmentDate}, 'approved'),
                (${`${LEAVE}_2`}, ${P(MEENA)}, 'casual', ${FAR}, 'approved')`),
     ])
   }, 60_000)

@@ -59,6 +59,7 @@ import { reassignmentsNotice } from '@/lib/admin/bookings'
 import { adminPagesForRole } from '@/lib/admin/role-access'
 import { toast } from '@/lib/admin/toast'
 import { liveUpdatesNotice } from '@/lib/realtime/token-lifetime'
+import { InvoicePortalAccess } from './invoice-portal-access'
 
 type Holder = 'owner' | 'manager' | 'receptionist'
 type SetKind = 'set_owner' | 'set_manager' | 'set_receptionist'
@@ -202,6 +203,7 @@ export function UsersManager() {
               onDone={done}
             />
           ) : null}
+          <InvoicePortalAccess key={state.data.branch.id} />
         </>
       )}
     </div>
