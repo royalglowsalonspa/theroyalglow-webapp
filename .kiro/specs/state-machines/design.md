@@ -1,7 +1,7 @@
 # Design: explicit lifecycle state machines
 
 Requirements: [requirements.md](requirements.md). Column-by-column rules:
-[database schema, lifecycle guards](../../../knowledge-base/database-schema.md#lifecycle-guards-migration-0046_state_transition_guards).
+[database schema, lifecycle guards](../../../knowledge-base/database-schema.md#lifecycle-guards-migration-0054_state_transition_guards).
 
 ## 1. Tables in `@rgss/business`
 
@@ -36,7 +36,7 @@ and `isWaitlistTransitionAllowed`.
 - `packages/db` can't import `@rgss/business`, so its query-level checks stay as
   compare-and-set guards; the database trigger backs them.
 
-## 3. Database (`0046_state_transition_guards`)
+## 3. Database (`0054_state_transition_guards`)
 
 - `public.state_transition_allowed(machine, from, to)`: an IMMUTABLE SQL function over
   one `VALUES` list of every allowed `(machine, from, to)` triple.

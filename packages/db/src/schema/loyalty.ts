@@ -34,8 +34,10 @@
  * Notes        : Gems cannot be combined with offers on the same booking.
  *                Redemption is against specific catalogue services, not ₹ discount.
  *                A batch's unspent gems are its amount minus its active
- *                allocations minus what has expired of it; the database refuses
- *                anything that would make that negative (migration 0022).
+ *                allocations minus what has expired or been reversed of it;
+ *                the database refuses anything that would make that negative
+ *                (migrations 0022, 0052). A credit note reverses what its
+ *                invoice no longer earns, never gems already spent (FD-4).
  ************************************************************/
 
 import { sql } from 'drizzle-orm'
@@ -54,6 +56,7 @@ import { nanoid } from 'nanoid'
 import { user } from './auth'
 import { booking } from './booking'
 import { branch } from './branch'
+import { creditNote } from './credit-note'
 import { loyaltyTxTypeEnum } from './enums'
 import { invoice } from './invoice'
 
@@ -116,6 +119,10 @@ export const loyaltyTransaction = pgTable(
     redemptionId: text('redemption_id').references((): AnyPgColumn => loyaltyTransaction.id, {
       onDelete: 'restrict',
     }),
+    // For a 'reversed' row: the credit note that reduced the batch's invoice.
+    creditNoteId: text('credit_note_id').references(() => creditNote.id, {
+      onDelete: 'restrict',
+    }),
     description: text('description'),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
@@ -132,15 +139,26 @@ export const loyaltyTransaction = pgTable(
     uniqueIndex('loyalty_transaction_returned_unique')
       .on(table.redemptionId)
       .where(sql`redemption_id IS NOT NULL`),
+    // A batch's reversals: one when its credit note is issued, and another
+    // whenever spent gems of it are given back while a credit note on its
+    // invoice still owes them (0052 checks each amount).
+    index('loyalty_transaction_credit_note_idx')
+      .on(table.creditNoteId, table.batchId)
+      .where(sql`credit_note_id IS NOT NULL`),
+    // Types compared as text: a value added in a migration transaction can't
+    // be used as an enum literal in that transaction ('returned' in 0021,
+    // 'reversed' in 0051).
     check(
       'loyalty_transaction_amount_check',
-      sql`CASE WHEN ${table.type} = 'expired' THEN ${table.gemsAmount} < 0 WHEN ${table.type} = 'adjusted' THEN ${table.gemsAmount} <> 0 ELSE ${table.gemsAmount} > 0 END`,
+      sql`CASE WHEN ${table.type}::text IN ('expired', 'reversed') THEN ${table.gemsAmount} < 0 WHEN ${table.type}::text = 'adjusted' THEN ${table.gemsAmount} <> 0 ELSE ${table.gemsAmount} > 0 END`,
     ),
-    // Compared as text: the 'returned' value is added in the same migration
-    // transaction, where it can't be used as an enum literal yet.
     check(
       'loyalty_transaction_returned_check',
       sql`(${table.type}::text = 'returned') = (${table.redemptionId} IS NOT NULL)`,
+    ),
+    check(
+      'loyalty_transaction_reversed_check',
+      sql`(${table.type}::text = 'reversed') = (${table.creditNoteId} IS NOT NULL)`,
     ),
     // Enforced once 0022 has backfilled the branches and batches (0023).
     check(
@@ -149,7 +167,7 @@ export const loyaltyTransaction = pgTable(
     ),
     check(
       'loyalty_transaction_batch_check',
-      sql`(${table.type} = 'expired') = (${table.batchId} IS NOT NULL)`,
+      sql`(${table.type}::text IN ('expired', 'reversed')) = (${table.batchId} IS NOT NULL)`,
     ),
   ],
 )

@@ -1,7 +1,9 @@
 # Requirements: explicit lifecycle state machines
 
-Status: built 01/12/2026 on `feat/state-machines` (base `dev` at `eff59a8`). Migration
-`0046_state_transition_guards` is applied on Neon `dev`.
+The lifecycle guards were first installed on Neon `dev` as
+`0046_state_transition_guards`. The canonical migration is
+`0054_state_transition_guards`, after the existing invoice migrations. It
+reapplies the same SQL on `dev` and installs the guards on the other branches.
 
 ## Background
 

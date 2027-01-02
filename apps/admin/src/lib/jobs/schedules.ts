@@ -208,14 +208,15 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
     path: '/api/jobs/invoice-staff-roster',
     cron: '*/15 * * * *',
     description:
-      'Every 15 min — sync verified owner and manager assignments to the invoice portal.',
+      'Every 15 min (and right after an access change) — send the invoice portal who may use it: branch Owners, Managers, chartered accountants and the Developer.',
     optIn: true,
   },
   {
     key: 'invoice-outbox',
     path: '/api/jobs/invoice-outbox',
     cron: '*/15 * * * *',
-    description: 'Every 15 min — publish pending issued-invoice snapshots to the invoice portal.',
+    description:
+      'Every 15 min — publish issued-invoice snapshots that the push queued at checkout missed.',
     optIn: true,
   },
 ] as const

@@ -57,6 +57,7 @@ import { db } from '../index'
 import { session, user } from '../schema/auth'
 import { booking, bookingStatusLog } from '../schema/booking'
 import { branch } from '../schema/branch'
+import { creditNote } from '../schema/credit-note'
 import { invoice, invoiceItem } from '../schema/invoice'
 import { lead } from '../schema/lead'
 import { spaMembership } from '../schema/membership'
@@ -331,26 +332,36 @@ export async function buildDailySalesSummary(dateISO: string) {
 // rows and an invoice that is no longer paid drops out. A duplicate delivery
 // running at the same time updates the rows the first one inserted instead of
 // failing on the unique key. (Property 4)
+//
+// Credit notes (CGST Act s.34) reduce the month they were issued in, at their
+// own tax point, under the SAC code of the line they credit: the amounts are
+// net, the credited_* columns show the reduction, and credit_note_count counts
+// the credit notes with a line under the code. A code with only credit notes
+// in the month gets a row with negative net amounts and invoice_count 0.
 export async function buildMonthlyGstSummary(monthKey: string) {
   const results = await db.batch([
     db.delete(monthlyGstSummary).where(eq(monthlyGstSummary.month, monthKey)),
     db.execute(sql`
       INSERT INTO monthly_gst_summary
         (id, month, branch_id, issuer_gstin, sac_code, taxable_value_paise,
-         gst_amount_paise, cgst_paise, sgst_paise, invoice_count)
+         gst_amount_paise, cgst_paise, sgst_paise, invoice_count, credit_note_count,
+         credited_taxable_value_paise, credited_gst_amount_paise)
       SELECT
         md5(${monthKey}::text || ':' || l.branch_id || ':' || coalesce(l.issuer_gstin, '') || ':' || l.sac_code),
         ${monthKey}::text,
         l.branch_id,
         l.issuer_gstin,
         l.sac_code,
-        sum(l.taxable_value_paise)::int,
-        sum(l.tax_paise)::int,
-        sum(l.cgst_paise)::int,
-        sum(l.sgst_paise)::int,
-        count(DISTINCT l.invoice_id)::int
+        sum(l.sign * l.taxable_value_paise)::int,
+        sum(l.sign * l.tax_paise)::int,
+        sum(l.sign * l.cgst_paise)::int,
+        sum(l.sign * l.sgst_paise)::int,
+        count(DISTINCT l.document_id) FILTER (WHERE l.sign = 1)::int,
+        count(DISTINCT l.document_id) FILTER (WHERE l.sign = -1)::int,
+        coalesce(sum(l.taxable_value_paise) FILTER (WHERE l.sign = -1), 0)::int,
+        coalesce(sum(l.tax_paise) FILTER (WHERE l.sign = -1), 0)::int
       FROM (
-        SELECT i.id AS invoice_id, i.branch_id, i.issuer_gstin, ii.sac_code,
+        SELECT 1 AS sign, i.id AS document_id, i.branch_id, i.issuer_gstin, ii.sac_code,
                ii.taxable_value_paise, ii.tax_paise, ii.cgst_paise, ii.sgst_paise
           FROM invoice i
           JOIN invoice_item ii ON ii.invoice_id = i.id
@@ -359,7 +370,7 @@ export async function buildMonthlyGstSummary(monthKey: string) {
            AND i.invoice_type IN ('service', 'membership_purchase')
            AND to_char(i.tax_point_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') = ${monthKey}::text
         UNION ALL
-        SELECT i.id, i.branch_id, i.issuer_gstin, '999721',
+        SELECT 1, i.id, i.branch_id, i.issuer_gstin, '999721',
                i.taxable_value_paise, i.gst_amount_paise,
                i.gst_amount_paise / 2, i.gst_amount_paise - i.gst_amount_paise / 2
           FROM invoice i
@@ -367,14 +378,23 @@ export async function buildMonthlyGstSummary(monthKey: string) {
            AND i.payment_status = 'paid'
            AND i.invoice_type IN ('service', 'membership_purchase')
            AND to_char(i.created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') = ${monthKey}::text
+        UNION ALL
+        SELECT -1, cn.id, cn.branch_id, cn.issuer_gstin, coalesce(ci.sac_code, '999721'),
+               ci.taxable_value_paise, ci.cgst_paise + ci.sgst_paise, ci.cgst_paise, ci.sgst_paise
+          FROM credit_note cn
+          JOIN credit_note_item ci ON ci.credit_note_id = cn.id
+         WHERE to_char(cn.tax_point_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') = ${monthKey}::text
       ) l
       GROUP BY l.branch_id, l.issuer_gstin, l.sac_code
       ON CONFLICT ON CONSTRAINT monthly_gst_summary_month_branch_issuer_sac_unique DO UPDATE SET
-        taxable_value_paise = EXCLUDED.taxable_value_paise,
-        gst_amount_paise    = EXCLUDED.gst_amount_paise,
-        cgst_paise          = EXCLUDED.cgst_paise,
-        sgst_paise          = EXCLUDED.sgst_paise,
-        invoice_count       = EXCLUDED.invoice_count
+        taxable_value_paise          = EXCLUDED.taxable_value_paise,
+        gst_amount_paise             = EXCLUDED.gst_amount_paise,
+        cgst_paise                   = EXCLUDED.cgst_paise,
+        sgst_paise                   = EXCLUDED.sgst_paise,
+        invoice_count                = EXCLUDED.invoice_count,
+        credit_note_count            = EXCLUDED.credit_note_count,
+        credited_taxable_value_paise = EXCLUDED.credited_taxable_value_paise,
+        credited_gst_amount_paise    = EXCLUDED.credited_gst_amount_paise
     `),
     db
       .select()
@@ -570,6 +590,8 @@ export type BranchReportFigures = {
   bookings: { completed: number; noShows: number; cancelled: number; walkIns: number }
   customers: { newCount: number; returning: number }
   membershipSessions: number
+  /** Credit notes issued in the period (refunds approved in the invoice portal). */
+  creditNotes: { count: number; totalPaise: number }
 }
 
 function emptyBranchReportFigures(): BranchReportFigures {
@@ -580,6 +602,7 @@ function emptyBranchReportFigures(): BranchReportFigures {
     bookings: { completed: 0, noShows: 0, cancelled: 0, walkIns: 0 },
     customers: { newCount: 0, returning: 0 },
     membershipSessions: 0,
+    creditNotes: { count: 0, totalPaise: 0 },
   }
 }
 
@@ -590,9 +613,10 @@ function emptyBranchReportFigures(): BranchReportFigures {
 // [bkStart, bkEnd] (inclusive), by the booking's branch. A new customer is
 // one whose first booking anywhere falls in the period, counted at that
 // booking's branch; every other customer seen at a branch is returning there.
-// Only branches with activity appear. The four reads run in one db.batch().
-// Mirrors the daily-summary mapping so report figures equal the underlying
-// invoices/invoice items. (Property 11)
+// Credit notes count in the period they were issued (their tax point), at the
+// branch that issued them. Only branches with activity appear. The five reads
+// run in one db.batch(). Mirrors the daily-summary mapping so report figures
+// equal the underlying invoices/invoice items. (Property 11)
 async function computeBranchReports(
   invStart: Date,
   invEnd: Date,
@@ -623,7 +647,7 @@ async function computeBranchReports(
     .from(booking)
     .as('fb')
 
-  const [revenueRows, serviceRows, bookingRows, newCustomerRows] = await db.batch([
+  const [revenueRows, serviceRows, bookingRows, newCustomerRows, creditRows] = await db.batch([
     db
       .select({
         branchId: invoice.branchId,
@@ -679,6 +703,15 @@ async function computeBranchReports(
         ),
       )
       .groupBy(firstBooking.branchId),
+    db
+      .select({
+        branchId: creditNote.branchId,
+        count: sql<number>`count(*)::int`,
+        totalPaise: sql<number>`coalesce(sum(${creditNote.amountPaise}), 0)::int`,
+      })
+      .from(creditNote)
+      .where(and(gte(creditNote.taxPointAt, invStart), lt(creditNote.taxPointAt, invEnd)))
+      .groupBy(creditNote.branchId),
   ])
 
   const reports = new Map<string, BranchReportFigures>()
@@ -725,6 +758,9 @@ async function computeBranchReports(
   }
   for (const row of newCustomerRows) {
     forBranch(row.branchId).customers.newCount = row.newCount
+  }
+  for (const row of creditRows) {
+    forBranch(row.branchId).creditNotes = { count: row.count, totalPaise: row.totalPaise }
   }
   for (const [branchId, figures] of reports) {
     figures.customers.returning = Math.max(
