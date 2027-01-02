@@ -173,9 +173,7 @@ export function InvoiceRecoveryPanel() {
     setNotice('')
   }
 
-  async function comparePortal() {
-    if (!inventory || pending) return
-    const { branchId, month } = inventory
+  async function comparePortal({ branchId, month }: Pick<Inventory, 'branchId' | 'month'>) {
     setPending('compare')
     setComparison(null)
     setError('')
@@ -221,9 +219,9 @@ export function InvoiceRecoveryPanel() {
       if (result.branchId !== branch || result.month !== month)
         throw new Error('The inventory does not match the selected branch and month.')
       setInventory(result)
+      await comparePortal(result)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load the invoice inventory.')
-    } finally {
       setPending(null)
     }
   }
@@ -255,7 +253,12 @@ export function InvoiceRecoveryPanel() {
       if (result.branchId !== branchId || result.invoiceId !== invoiceId)
         throw new Error('The result does not match the selected invoice.')
       setComparison(null)
-      setNotice(`${review.invoice.invoiceNumber} ${result.status}.`)
+      const { invoiceNumber } = review.invoice
+      setNotice(
+        review.action === 'archive_original'
+          ? `Original PDF for ${invoiceNumber} ${result.status}. Find it in the portal’s invoice search.`
+          : `Saved invoice ${invoiceNumber} ${result.status}.`,
+      )
       setReview(null)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not complete the invoice operation.')
@@ -301,8 +304,12 @@ export function InvoiceRecoveryPanel() {
         cell: ({ row }) => (
           <span>
             {publicationLabel[row.original.publication]}
-            {row.original.legacyPdfReference && (
-              <span className="block text-xs text-warm-gray">PDF reference recorded</span>
+            {(row.original.legacyPdfReference || row.original.publication === 'uncaptured') && (
+              <span className="block text-xs text-warm-gray">
+                {row.original.legacyPdfReference
+                  ? 'PDF reference recorded'
+                  : 'No PDF reference on file'}
+              </span>
             )}
           </span>
         ),
@@ -403,7 +410,7 @@ export function InvoiceRecoveryPanel() {
             type="button"
             variant="outline"
             disabled={pending !== null}
-            onClick={comparePortal}
+            onClick={() => comparePortal(inventory)}
           >
             {pending === 'compare' ? 'Comparing…' : 'Compare with portal'}
           </Button>
@@ -433,7 +440,7 @@ export function InvoiceRecoveryPanel() {
           <div role="status">
             <h3 className="font-medium text-cocoa-dark">{comparisonLabel[comparison.status]}</h3>
             <p className="text-sm text-warm-gray">
-              Billing: {comparison.neonCount} · Portal: {comparison.portalCount} · Checked{' '}
+              Billing: {comparison.neonCount} · Portal register: {comparison.portalCount} · Checked{' '}
               {formatDateTimeIST(comparison.checkedAt)} IST
             </p>
           </div>
@@ -459,8 +466,10 @@ export function InvoiceRecoveryPanel() {
               {actions[review.action].submit} · {review.invoice.invoiceNumber}
             </h3>
             <p className="text-sm text-warm-gray">
-              This action publishes the saved record to the invoice portal. Customer email is
-              handled separately.
+              {review.action === 'archive_original'
+                ? 'This copies the saved original PDF to the portal’s invoice search.'
+                : 'This restores the saved invoice in the portal register.'}{' '}
+              Customer email is handled separately.
             </p>
           </div>
           <label
@@ -494,6 +503,12 @@ export function InvoiceRecoveryPanel() {
         </form>
       )}
 
+      {inventory?.invoices.some(({ publication }) => publication === 'uncaptured') && (
+        <p className="max-w-prose text-sm text-warm-gray">
+          Recover historical invoices from original PDFs. Outbox retries apply to captured events.
+          Use invoice search to find archived originals.
+        </p>
+      )}
       {inventory &&
         (inventory.invoices.length ? (
           <DataTable
