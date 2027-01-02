@@ -34,10 +34,6 @@ const LIST = {
 type Call = { url: string; init: RequestInit | undefined }
 let calls: Call[] = []
 let listData: typeof LIST = LIST
-const DEFAULT_POST_RESPONSE = {
-  status: 201,
-  body: { success: true, data: { closures: [], alreadyClosed: [], affectedBookings: [] } },
-}
 let postResponse: { status: number; body: unknown }
 
 function ok(data: unknown, status = 200): Response {
@@ -45,11 +41,15 @@ function ok(data: unknown, status = 200): Response {
 }
 
 beforeEach(() => {
-  // Freeze Date only. Testing Library and axe still use real timers.
-  vi.setSystemTime(new Date('2026-12-01T06:30:00Z'))
+  // The clock is at midnight in India, with real timers for async UI assertions.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-11-06T18:30:00.000Z'))
   calls = []
   listData = LIST
-  postResponse = DEFAULT_POST_RESPONSE
+  postResponse = {
+    status: 201,
+    body: { success: true, data: { closures: [], alreadyClosed: [], affectedBookings: [] } },
+  }
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -82,6 +82,7 @@ describe('ClosuresPanel', () => {
   it('lists closures and offers Reopen only where the viewer may remove it', async () => {
     const { container } = await renderPanel()
 
+    expect(screen.getByLabelText(/First day/)).toHaveAttribute('min', '2026-11-07')
     const list = screen.getByRole('list')
     const items = within(list).getAllByRole('listitem')
     expect(items).toHaveLength(2)

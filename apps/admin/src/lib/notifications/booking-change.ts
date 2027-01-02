@@ -52,10 +52,7 @@ const logger = createLogger({
 const WEB_ORIGIN = process.env.NEXT_PUBLIC_WEB_ORIGIN ?? 'https://theroyalglow.in'
 
 export type BookingChangeType =
-  | 'booking_confirmed'
-  | 'booking_rejected'
-  | 'booking_cancelled'
-  | 'booking_rescheduled'
+  'booking_confirmed' | 'booking_rejected' | 'booking_cancelled' | 'booking_rescheduled'
 
 /** The booking as it is after the change. */
 export type ChangedBooking = {
