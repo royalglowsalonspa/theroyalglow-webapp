@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util'
 import { Client, type Schedule } from '@upstash/qstash'
 import { rehearsalQStashOrigin } from '../../../scripts/release/rehearsal-config'
 import { JOB_SCHEDULES } from '../src/lib/jobs/schedules'
+import { readScheduleTargets, type ScheduleTarget } from './qstash-schedule-targets'
 
 type Job = (typeof JOB_SCHEDULES)[number]
 type SchedulePlan = {
@@ -49,13 +50,16 @@ function selectJobs(args: string[]) {
   return { jobs, dry, scoped: true }
 }
 
-function planSchedule(base: string, job: Job, current: Schedule[], scoped: boolean): SchedulePlan {
+function planSchedule(
+  base: string,
+  job: Job,
+  current: Schedule[],
+  targets: ScheduleTarget[],
+  scoped: boolean,
+): SchedulePlan {
   const destination = `${base}${job.path}`
   const target = { job, destination }
-  const matches = current.filter((schedule) => {
-    const url = URL.parse(schedule.destination)
-    return url?.origin === base && url.pathname.replace(/\/+$/, '') === job.path
-  })
+  const matches = targets.filter(({ path }) => path === job.path)
   const [match] = matches
   if (!match) {
     // A rerun after a lost response uses the same ID for this exact destination.
@@ -66,15 +70,17 @@ function planSchedule(base: string, job: Job, current: Schedule[], scoped: boole
     return { ...target, action: 'create', scheduleId }
   }
   if (matches.length > 1) return { ...target, action: 'blocked', reason: 'duplicate schedules' }
-  if (match.isPaused !== false) {
+  const { schedule, grouped, destinationMatches } = match
+  if (schedule.isPaused !== false) {
     return { ...target, action: 'blocked', reason: 'paused schedule requires explicit review' }
   }
-  const cron = match.cron.trim().replace(/\s+/g, ' ')
-  if (match.destination === destination && cron === job.cron && match.method === 'POST') {
+  const cron = schedule.cron.trim().replace(/\s+/g, ' ')
+  if (destinationMatches && cron === job.cron && schedule.method === 'POST') {
     return { ...target, action: 'keep' }
   }
+  if (grouped) return { ...target, action: 'blocked', reason: 'production URL group differs' }
   if (scoped) return { ...target, action: 'blocked', reason: 'existing schedule differs' }
-  return { ...target, action: 'update', scheduleId: match.scheduleId }
+  return { ...target, action: 'update', scheduleId: schedule.scheduleId }
 }
 
 export async function registerSchedules(
@@ -106,7 +112,8 @@ export async function registerSchedules(
     enableTelemetry: false,
   })
   const current = await client.schedules.list()
-  const plan = jobs.map((job) => planSchedule(url.origin, job, current, scoped))
+  const targets = await readScheduleTargets(url.origin, client, current)
+  const plan = jobs.map((job) => planSchedule(url.origin, job, current, targets, scoped))
   report(`${dry ? 'Dry run' : 'Registration plan'} for ${url.origin}`)
   for (const item of plan) {
     const action = item.action === 'blocked' ? item.reason : item.action
