@@ -214,14 +214,15 @@ const SALE: Parameters<typeof createMembershipWithInvoice>[0] = {
   },
 }
 
-// Record now: booking, lines, status log, balance.
-function recordResult(total: number, used: number, reserved: number) {
-  return [[BOOKING_ROW], {}, {}, [{ total, used, reserved }]]
+// Record now: booking, lines, status log, balance. `surrendered`: minutes
+// refunded with credit notes on the purchase (FD-9).
+function recordResult(total: number, used: number, reserved: number, surrendered = 0) {
+  return [[BOOKING_ROW], {}, {}, [{ total, used, reserved, surrendered }]]
 }
 
 // Complete: guard, status log, counter, invoice, items, snapshot, entry, KPIs, booking,
 // balance.
-function completeResult(total: number, used: number, reserved: number) {
+function completeResult(total: number, used: number, reserved: number, surrendered = 0) {
   return [
     { rows: [{ ok: 1 }] },
     {},
@@ -232,7 +233,7 @@ function completeResult(total: number, used: number, reserved: number) {
     {},
     {},
     [BOOKING_ROW],
-    [{ total, used, reserved }],
+    [{ total, used, reserved, surrendered }],
   ]
 }
 
@@ -266,8 +267,12 @@ describe('getBranchMembershipBalances', () => {
       sql: '(coalesce("spa_membership"."selling_branch_id", (select "invoice"."branch_id" from "invoice" where "invoice"."id" = "spa_membership"."invoice_id")) = $1 and "spa_membership"."status" = $2 and "spa_membership"."starts_at" <= $3 and "spa_membership"."expires_at" >= $4)',
       params: [branch, 'active', observed.toISOString(), observed.toISOString()],
     })
+    // Purchased minutes are net of those refunded (FD-9), so the pool reconciles.
+    expect(render(fields.purchasedMinutes).sql).toBe(
+      'coalesce(sum("spa_membership"."total_hours_minutes" - "spa_membership"."surrendered_minutes"), 0)',
+    )
     expect(render(fields.expiringAvailableMinutes)).toEqual({
-      sql: 'coalesce(sum("spa_membership"."total_hours_minutes" - "spa_membership"."used_hours_minutes" - "spa_membership"."reserved_minutes") filter (where "spa_membership"."expires_at" <= $1), 0)',
+      sql: 'coalesce(sum("spa_membership"."total_hours_minutes" - "spa_membership"."surrendered_minutes" - "spa_membership"."used_hours_minutes" - "spa_membership"."reserved_minutes") filter (where "spa_membership"."expires_at" <= $1), 0)',
       params: ['2026-12-28T18:29:59.123Z'],
     })
   })
@@ -369,6 +374,13 @@ describe('recordMembershipSession (Record now)', () => {
       ok: true,
       booking: BOOKING_ROW,
       remainingMinutes: 300,
+    })
+  })
+
+  it('counts minutes refunded with a credit note as not free', async () => {
+    fake.state.batchResult = recordResult(600, 210, 90, 120)
+    await expect(recordMembershipSession(PARAMS)).resolves.toMatchObject({
+      remainingMinutes: 180,
     })
   })
 
@@ -574,7 +586,7 @@ describe('getMembershipSessionByKey', () => {
       [found],
       lines,
       [INVOICE_ROW],
-      [{ total: 600, used: 300, reserved: 60 }],
+      [{ total: 600, used: 300, reserved: 60, surrendered: 0 }],
       [{ fingerprint: PARAMS.requestFingerprint }],
     ]
 
@@ -599,7 +611,7 @@ describe('getMembershipSessionByKey', () => {
       [found],
       [],
       [],
-      [{ total: 600, used: 0, reserved: 90 }],
+      [{ total: 600, used: 0, reserved: 90, surrendered: 0 }],
       [],
       [
         {

@@ -19,10 +19,15 @@ it('hydrates a reduced-motion route without replacing its server-rendered conten
   const originalHeading = container.querySelector('h1')
   expect(originalHeading).not.toBeNull()
 
-  const readMediaQuery = window.matchMedia
+  const readMediaQuery = window.matchMedia.bind(window)
   vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
     const media = readMediaQuery(query)
-    return { ...media, matches: query === '(prefers-reduced-motion: reduce)' }
+    // Preserve the MediaQueryList prototype and its event listeners.
+    Object.defineProperty(media, 'matches', {
+      configurable: true,
+      value: query === '(prefers-reduced-motion: reduce)',
+    })
+    return media
   })
 
   const reportHydrationError = vi.fn()

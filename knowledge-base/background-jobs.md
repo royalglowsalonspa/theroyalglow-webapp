@@ -250,6 +250,8 @@ UPDATE "user" SET
 
 **What it does:** Rebuilds the previous IST month's `monthly_gst_summary` rows: one per branch, issuer GSTIN and SAC code (multi-branch R6.5), with taxable value, GST, CGST, SGST and the number of invoices with a line under the code. It sums the lines each invoice stored when it was issued (paid `service` and `membership_purchase` invoices whose tax point falls in the month), never today's rates. An invoice from before the issue snapshots counts under SAC 999721 with its header amounts. Code: `buildMonthlyGstSummary` in `packages/db/src/queries/jobs.ts`.
 
+Credit notes (refunds approved in the invoice portal, CGST Act s.34) reduce the month they were issued in, at their own tax point and under the SAC code of the line they credit: the amounts are **net**, and `credit_note_count`, `credited_taxable_value_paise` and `credited_gst_amount_paise` show what they took off (migration 0050). A code with only credit notes in the month gets a row with negative net amounts and `invoice_count` 0.
+
 **Why:** each branch files GST under its own GSTIN; the Owner or CA needs taxable value and tax per GSTIN and SAC code per month. A pre-aggregated table avoids recomputing at filing time.
 
 **Idempotent:** one transaction deletes the month's rows and inserts them again from the invoices, so a QStash retry gives the same rows (ids are `md5(month:branch:gstin:sac)`) and an invoice that is no longer paid drops out. A duplicate delivery running at the same time updates the first one's rows instead of failing.
@@ -283,7 +285,9 @@ ON CONFLICT ON CONSTRAINT monthly_gst_summary_month_branch_issuer_sac_unique DO 
 2. expires each lapsed batch's **unspent** gems only, never gems already spent on a free service: one `expired` row per batch naming it in `batch_id`, described "Expired: gems earned on DD/MM/YYYY", recorded at the batch's branch;
 3. takes the expired total off each balance.
 
-Unspent = earned − active allocations + earlier expiries (`loyalty_batch_unspent`). The database refuses an expiry that removes more than that (trigger `loyalty_expiry_guard`). The earning branch keeps the value of expired gems; no settlement entry is made. Answers `{ batches, gems, returned }`.
+Unspent = earned − active allocations + earlier expiries + reversals (`loyalty_batch_unspent`; expiries and reversals are negative). The database refuses an expiry that removes more than that (trigger `loyalty_expiry_guard`). The earning branch keeps the value of expired gems; no settlement entry is made. Answers `{ batches, gems, returned }`.
+
+A credit note on the invoice that earned a batch takes back the unspent gems the invoice no longer earns (`reversed` rows, migrations 0051–0052, finance-platform FD-4). When step 1 gives spent gems back to such a batch, what the credit note still owes is taken back in the same transaction, so the expiry never sees gems the invoice doesn't earn.
 
 **Why it changed:** the original job expired every earned row in full, so gems a customer had already spent were deducted a second time; with spending tracked per batch (`loyalty_allocation`) only what is left can expire. Idempotent: a rerun finds nothing unspent, so QStash retries expire nothing twice.
 
@@ -415,6 +419,8 @@ Date: DD/MM/YYYY (Weekday)
    SPA services:          ₹16,000.00
    Membership purchases:  ₹15,000.00
    Total collected:       ₹51,400.00
+   Credit notes (1):      -₹1,050.00   ← only when the branch issued any
+   Net of credit notes:   ₹50,350.00
 
 📅 Bookings
    Completed:   18
@@ -429,7 +435,9 @@ Date: DD/MM/YYYY (Weekday)
 💳 SPA Membership sessions: 3
 ```
 
-**Summary format (Developer only):** "📊 Royal Glow — Daily Summary, All Branches", then per branch: total collected, completed, no-shows, cancelled and new customers, then the same lines for all branches together.
+**Summary format (Developer only):** "📊 Royal Glow — Daily Summary, All Branches", then per branch: total collected (and its credit notes and the net, when there were any), completed, no-shows, cancelled and new customers, then the same lines for all branches together.
+
+Credit notes count in the period they were issued (their tax point), at the branch that issued them: a refund approved in the invoice portal today appears in today's report even when its invoice is older. "Total collected" stays what the day's paid invoices collected.
 
 Queries: `getDailyBranchReports` / `getWeeklyBranchReports` in `packages/db/src/queries/jobs.ts` (four grouped reads in one `db.batch()`); recipients: `getBranchPeople` (`branch-recipients.ts`) and `planReportDeliveries` (`packages/business/src/branch/recipients.ts`).
 
@@ -624,7 +632,7 @@ read uses `::text::int`.
 
 **What it does:** recomputes the CRM KPIs on `customer_profile` (`total_visits`, `total_spent_paise`, `first_visit_at`, `last_visit_at`) for every customer from the source tables, writing only rows whose values changed.
 
-**Definitions:** a visit is a `completed` booking (service, walk-in, membership session, or gems redemption); the visit instant is `booking_date + start_time` read as IST; LTV is the sum of `paid` invoice totals of every type (membership sessions are ₹0).
+**Definitions:** a visit is a `completed` booking (service, walk-in, membership session, or gems redemption); the visit instant is `booking_date + start_time` read as IST; LTV is the sum of `paid` invoice totals of every type (membership sessions are ₹0), less the customer's credit notes. Issuing a credit note refreshes it in the same transaction.
 
 **Primary maintenance is in-transaction:** booking completion, membership purchase, and membership session recording each append the same recompute (`refreshCustomerStatsStatement`, `packages/db/src/queries/customer-stats.ts`) to their atomic `db.batch()`. This job is the backfill for profiles written before the KPIs were maintained and the safety net for any drift. Recompute, never increment, so retries cannot double count. `noshow_count` is not derived here: it is a manager-adjustable counter.
 
