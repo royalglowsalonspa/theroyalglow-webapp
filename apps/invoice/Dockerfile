@@ -19,7 +19,7 @@
 # ----------------------------------------------------------------------
 
 # Use the Bun version declared in the repository's packageManager field.
-FROM oven/bun:1.4.5 AS workspace
+FROM oven/bun:1.5.0 AS workspace
 WORKDIR /repo
 COPY . .
 
