@@ -3,9 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { Client } from '@upstash/qstash'
 import { rehearsalDomain, rehearsalQStashOrigin } from '../../../scripts/release/rehearsal-config'
 import { JOB_SCHEDULES } from '../src/lib/jobs/schedules'
+import { PRODUCTION_ADMIN_ORIGIN, readScheduleTargets } from './qstash-schedule-targets'
 
 const INVOICE_JOB = '/api/jobs/invoice-pdf'
-const PRODUCTION_ADMIN_ORIGIN = 'https://admin.theroyalglow.in'
 const POLL_INTERVAL_MS = 2000
 const MAX_POLLS = 20
 const END_STATES = new Set(['FAILED', 'CANCELED', 'CANCELLED'])
@@ -15,13 +15,8 @@ type Environment = Readonly<Record<string, string | undefined>>
 
 class QStashCheckError extends Error {}
 
-async function verifySchedules(origin: string, schedules: Pick<Client['schedules'], 'list'>) {
-  const registered = (await schedules.list()).flatMap((schedule) => {
-    const url = URL.parse(schedule.destination)
-    return url?.origin === origin && url.pathname.startsWith('/api/jobs/')
-      ? [{ schedule, path: url.pathname.replace(/\/$/, '') }]
-      : []
-  })
+async function verifySchedules(origin: string, client: Client) {
+  const registered = await readScheduleTargets(origin, client, await client.schedules.list())
   const expectedPaths = new Set(JOB_SCHEDULES.map((job) => job.path))
   const unexpected = registered
     .filter(({ path }) => !expectedPaths.has(path))
@@ -37,10 +32,9 @@ async function verifySchedules(origin: string, schedules: Pick<Client['schedules
     if (matches.length !== 1) {
       return { job: job.key, status: 'duplicate' as const, count: matches.length }
     }
-    const { schedule } = match
-    const expectedDestination = `${origin}${job.path}`
+    const { schedule, destinationMatches } = match
     const issues = [
-      ...(schedule.destination !== expectedDestination ? ['destination'] : []),
+      ...(!destinationMatches ? ['destination'] : []),
       ...(schedule.cron.trim().replace(/\s+/g, ' ') !== job.cron ? ['cron'] : []),
       ...(schedule.method !== 'POST' ? ['method'] : []),
       ...(schedule.isPaused !== false ? ['paused'] : []),
@@ -158,7 +152,7 @@ export async function runQStashCheck(
     enableTelemetry: false,
   })
   return verifyOnly
-    ? verifySchedules(origin, client.schedules)
+    ? verifySchedules(origin, client)
     : verifySignedDelivery(origin, client, request)
 }
 

@@ -2,6 +2,7 @@ import type { Schedule } from '@upstash/qstash'
 import { afterEach, expect, it, vi } from 'vitest'
 import { JOB_SCHEDULES } from '../src/lib/jobs/schedules'
 import { registerSchedules } from './register-schedules'
+import { runQStashCheck } from './rehearse-qstash-delivery'
 
 const appUrl = 'https://admin.theroyalglow.in'
 const provider = 'https://qstash-us-east-1.upstash.io'
@@ -9,6 +10,10 @@ const env = { token: 'test-schedule-token', appUrl, provider }
 const reminder = 'appointment-reminders'
 const settlement = 'settlement-close'
 const roster = 'invoice-staff-roster'
+const outbox = 'invoice-outbox'
+const group = 'rgss-production-quarter-hour-jobs'
+const members = [reminder, roster, outbox]
+const endpoints = members.map((name) => ({ name, url: `${appUrl}/api/jobs/${name}` }))
 
 function schedule(key: string, patch: Partial<Schedule> = {}): Schedule {
   const job = JOB_SCHEDULES.find((candidate) => candidate.key === key)
@@ -25,8 +30,11 @@ function schedule(key: string, patch: Partial<Schedule> = {}): Schedule {
   }
 }
 
-function stubProvider(schedules: Schedule[]) {
-  const transport = vi.fn<typeof fetch>(async (_, options) => {
+function stubProvider(schedules: Schedule[], groupEndpoints = endpoints) {
+  const transport = vi.fn<typeof fetch>(async (url, options) => {
+    if (options?.method === 'GET' && String(url).endsWith(`/v2/topics/${group}`)) {
+      return Response.json({ name: group, endpoints: groupEndpoints })
+    }
     if (options?.method === 'GET') return Response.json(schedules)
     if (options?.method === 'POST') {
       const headers = new Headers(options.headers)
@@ -52,6 +60,66 @@ it('lists a scoped dry run without schedule changes', async () => {
     `Dry run for ${appUrl}`,
     `${settlement} 0 19 * * * ${appUrl}/api/jobs/${settlement} create`,
   ])
+})
+
+it('keeps the shared production schedule and verifies each destination using the same ID', async () => {
+  const shared = schedule(reminder, { destination: group })
+  const others = JOB_SCHEDULES.filter(({ key }) => !members.includes(key)).map(({ key }) =>
+    schedule(key),
+  )
+  const transport = stubProvider([shared, ...others])
+  const report = vi.fn()
+  await registerSchedules([], env, report)
+  await registerSchedules(['--jobs', members.join(',')], env, report)
+  const result = await runQStashCheck(['--production', '--verify-schedules'], {
+    QSTASH_TOKEN: env.token,
+    QSTASH_URL: provider,
+  })
+  expect(result).toMatchObject({ verified: true })
+  if (!('checks' in result)) throw new Error('Expected schedule checks')
+  for (const job of members) {
+    expect(report).toHaveBeenCalledWith(`${job} */15 * * * * ${appUrl}/api/jobs/${job} keep`)
+    expect(result.checks).toContainEqual({ job, scheduleId: shared.scheduleId, status: 'verified' })
+  }
+  expect(transport.mock.calls.map(([, options]) => options?.method)).toEqual(Array(6).fill('GET'))
+})
+
+it.each([
+  { patch: {}, groupEndpoints: endpoints.slice(0, 2), duplicate: false, issue: 'group differs' },
+  {
+    patch: { cron: '* * * * *' },
+    groupEndpoints: endpoints,
+    duplicate: false,
+    issue: 'group differs',
+  },
+  { patch: { method: 'GET' }, groupEndpoints: endpoints, duplicate: false, issue: 'group differs' },
+  {
+    patch: { isPaused: true },
+    groupEndpoints: endpoints,
+    duplicate: false,
+    issue: 'paused schedule',
+  },
+  { patch: {}, groupEndpoints: endpoints, duplicate: true, issue: 'duplicate schedules' },
+] satisfies {
+  patch: Partial<Schedule>
+  groupEndpoints: typeof endpoints
+  duplicate: boolean
+  issue: string
+}[])('blocks a production group conflict before any write ($issue)', async (testCase) => {
+  const { patch, groupEndpoints, duplicate, issue } = testCase
+  const transport = stubProvider(
+    [
+      schedule(reminder, { destination: group, ...patch }),
+      ...(duplicate ? [schedule(roster)] : []),
+    ],
+    groupEndpoints,
+  )
+  const report = vi.fn()
+  await expect(
+    registerSchedules(['--jobs', `${roster},${settlement}`], env, report),
+  ).rejects.toThrow('Resolve the blocked schedules')
+  expect(report).toHaveBeenCalledWith(expect.stringContaining(issue))
+  expect(transport.mock.calls.map(([, options]) => options?.method)).toEqual(['GET', 'GET'])
 })
 
 it.each([roster, 'invoice-outbox'])('requires explicit scope to register %s', async (jobKey) => {
