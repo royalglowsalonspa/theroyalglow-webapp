@@ -18,12 +18,15 @@
  *
  * Dependencies : None
  *
- * Notes        : Stored amounts (migration 0021): earned, redeemed and
- *                returned are positive; expired is negative; an adjustment
- *                is either. Earned, returned and positive adjustments add to
- *                the balance; redeemed, expired and negative adjustments take
- *                from it. Gems come back ("returned") when a free service
- *                booked with them doesn't go ahead (multi-branch ST-03).
+ * Notes        : Stored amounts (migrations 0021, 0051): earned, redeemed
+ *                and returned are positive; expired and reversed are
+ *                negative; an adjustment is either. Earned, returned and
+ *                positive adjustments add to the balance; redeemed, expired,
+ *                reversed and negative adjustments take from it. Gems come
+ *                back ("returned") when a free service booked with them
+ *                doesn't go ahead (multi-branch ST-03); unspent gems are
+ *                taken back ("reversed") when a credit note reduces the
+ *                invoice that earned them (finance-platform FD-4).
  ************************************************************/
 
 type Sign = '+' | '-'
@@ -33,6 +36,8 @@ const TX_META: Readonly<Record<string, { label: string; sign: Sign | null; tone:
   redeemed: { label: 'Redeemed', sign: '-', tone: 'text-gold-ink' },
   returned: { label: 'Returned', sign: '+', tone: 'text-emerald-700' },
   expired: { label: 'Expired', sign: '-', tone: 'text-dusty-gray' },
+  // Taken back because a credit note reduced the invoice that earned them.
+  reversed: { label: 'Reversed', sign: '-', tone: 'text-dusty-gray' },
   // An adjustment's direction is its amount's.
   adjusted: { label: 'Adjusted', sign: null, tone: 'text-cocoa-dark' },
 }

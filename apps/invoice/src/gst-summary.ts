@@ -256,7 +256,11 @@ export async function readGstSummary(
   return summarizeGstRows(results)
 }
 
-export function summarizeGstRows(results: readonly GstRow[]): Response | GstSummary {
+/** `groupLimit` caps the groups returned (all are counted); GSTR-1 needs every one. */
+export function summarizeGstRows(
+  results: readonly GstRow[],
+  groupLimit = 50,
+): Response | GstSummary {
   if (results.length > MAX_ROWS) {
     return new Response('This selection exceeds the 5,000-row GST summary limit.', { status: 422 })
   }
@@ -346,7 +350,7 @@ export function summarizeGstRows(results: readonly GstRow[]): Response | GstSumm
           a.rateBps - b.rateBps ||
           a.reviewStatus.localeCompare(b.reviewStatus),
       )
-      .slice(0, 50),
+      .slice(0, groupLimit),
     groupCount: groups.size,
     latestReceivedAt,
     branches: [...branches].sort(),

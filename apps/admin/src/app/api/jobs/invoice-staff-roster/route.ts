@@ -1,28 +1,20 @@
-import { signRequest } from '@rgss/business'
-import { readInvoiceStaffRoster } from '@rgss/db/queries'
-import { createLogger } from '@rgss/logger'
-import {
-  INVOICE_STAFF_ROSTER_MAX_BYTES,
-  type InvoiceStaffRoster,
-  invoiceStaffRosterEmail,
-  invoiceStaffRosterSchema,
-} from '@rgss/types'
-import { z } from 'zod'
+/************************************************************
+ * Module Name  : POST /api/jobs/invoice-staff-roster
+ * Scope        : API — Background Jobs (invoice portal access)
+ *
+ * Description  : Publishes who may use invoice.theroyalglow.in: every
+ *                branch's Owner, Manager and chartered accountants, and the
+ *                Developer at every branch. Runs every 15 minutes and right
+ *                after a role or accountant change (queueInvoiceAccessSync).
+ *
+ * Notes        : QStash retries a 5xx. A delivered or superseded roster is 200.
+ ************************************************************/
+
+import { publishInvoiceStaffRoster, readInvoiceRosterConfig } from '@/lib/invoices/staff-roster'
 import { verifyQStashSignature } from '@/lib/jobs/verify'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-
-const logger = createLogger({
-  service: 'admin:jobs:invoice-staff-roster',
-  environment: process.env.NODE_ENV ?? 'development',
-})
-const credentials = z.object({
-  source: z.string().trim().min(1).max(32),
-  secret: z.string().min(32),
-  clientId: z.string().min(1),
-  clientSecret: z.string().min(1),
-})
 
 export async function POST(req: Request): Promise<Response> {
   const jobBody = await req.text()
@@ -30,91 +22,21 @@ export async function POST(req: Request): Promise<Response> {
     return new Response('Unauthorized', { status: 401 })
   }
 
-  const target = process.env.INVOICE_ROSTER_URL?.trim()
-  if (!target) return Response.json({ success: true, skipped: true })
-  const endpoint = URL.parse(target)
-  const parsed = credentials.safeParse({
-    source: process.env.INVOICE_ROSTER_SOURCE,
-    secret: process.env.INVOICE_ROSTER_SECRET,
-    clientId: process.env.INVOICE_ROSTER_ACCESS_CLIENT_ID,
-    clientSecret: process.env.INVOICE_ROSTER_ACCESS_CLIENT_SECRET,
-  })
-  if (
-    !parsed.success ||
-    endpoint?.protocol !== 'https:' ||
-    endpoint.pathname !== '/internal/v1/staff-roster' ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.search ||
-    endpoint.hash
-  ) {
-    logger.warn('Invoice roster publisher configuration is incomplete or invalid')
+  const config = readInvoiceRosterConfig()
+  if (config.status === 'disabled') return Response.json({ success: true, skipped: true })
+  if (config.status !== 'ready') {
     return new Response('Invoice roster publisher unavailable', { status: 503 })
   }
 
-  const { source, secret, clientId, clientSecret } = parsed.data
-  try {
-    const { revision, rows } = await readInvoiceStaffRoster()
-    rows.sort((a, b) => (a.branchId < b.branchId ? -1 : Number(a.branchId > b.branchId)))
-    const branches: string[] = []
-    const assignments: InvoiceStaffRoster['assignments'] = []
-    for (const { branchId, ownerEmail, managerEmail } of rows) {
-      branches.push(branchId)
-      for (const [role, address] of [
-        ['manager', managerEmail],
-        ['owner', ownerEmail],
-      ] as const) {
-        const email = invoiceStaffRosterEmail.safeParse(address?.trim().toLowerCase())
-        if (email.success) assignments.push({ branchId, email: email.data, role })
-      }
-    }
-    const roster = invoiceStaffRosterSchema.safeParse({
-      version: 1,
-      type: 'staff.roster',
-      source,
-      revision,
-      branches,
-      assignments,
-    })
-    if (!roster.success) {
-      logger.error('Invoice roster data did not match the snapshot contract')
-      return new Response('Job failed', { status: 500 })
-    }
-    const body = JSON.stringify(roster.data)
-    if (Buffer.byteLength(body) > INVOICE_STAFF_ROSTER_MAX_BYTES) {
-      logger.error('Invoice roster exceeds the signed endpoint body limit')
-      return new Response('Job failed', { status: 500 })
-    }
-
-    const timestamp = Date.now()
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-      headers: {
-        'content-type': 'application/json',
-        'cf-access-client-id': clientId,
-        'cf-access-client-secret': clientSecret,
-        'x-rgss-timestamp': String(timestamp),
-        'x-rgss-signature': await signRequest({ secret, timestamp, body }),
-      },
-      body,
-    })
-    await response.body?.cancel()
-    if (response.status !== 201 && response.status !== 204) {
-      logger.warn('Invoice roster publisher received an unexpected response', {
-        status: response.status,
-      })
-      return new Response('Invoice roster delivery failed', { status: 502 })
-    }
+  const result = await publishInvoiceStaffRoster(config)
+  if (result.status === 'delivered') {
     return Response.json({
       success: true,
-      branches: branches.length,
-      assignments: assignments.length,
+      branches: result.branches,
+      assignments: result.assignments,
     })
-  } catch {
-    // Provider errors can contain request details. Keep identities and secrets out of job logs.
-    logger.error('Invoice roster publisher failed')
-    return new Response('Job failed', { status: 500 })
   }
+  return result.reason === 'rejected'
+    ? new Response('Invoice roster delivery failed', { status: 502 })
+    : new Response('Job failed', { status: 500 })
 }

@@ -67,11 +67,9 @@ function targetConfig(template, values, target) {
     [key('ACCESS_TEAM')]: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/),
     [key('ACCESS_AUDIENCE')]: z.string().regex(/^[a-f0-9]{64}$/),
     [key('PDF_RENDER_FROM')]: z.iso.datetime().optional(),
-    [key('DEVELOPER_EMAIL')]: z
-      .string()
-      .trim()
-      .toLowerCase()
-      .pipe(z.email().endsWith('@gmail.com')),
+    // The admin portal's Developer (katbose.dev@gmail.com), kept on the Access
+    // allowlist so they can sign in before the first staff roster arrives.
+    [key('DEVELOPER_EMAIL')]: z.string().trim().toLowerCase().max(254).pipe(z.email()),
   })
   const settings = inputs.safeParse(values)
   if (!settings.success) {
