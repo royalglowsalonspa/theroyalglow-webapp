@@ -186,6 +186,8 @@ Do not duplicate validator source in documentation. Copied schemas drift and can
 
 `NEXT_PUBLIC_*` values are compiled into browser bundles. Putting them only in a runtime secret store does not change an already-built client bundle.
 
+`ALARM_EMAIL` is an optional GitHub Actions variable that `deploy-aws.yml` passes to `sst deploy`. When it is set, the deploy subscribes that address to the production CloudWatch alarm topic `rgss-production-alarms`. AWS then mails a confirmation link, and nothing is delivered until it is clicked. See [deployment.md](./deployment.md#cloudwatch-alarms).
+
 ---
 
 ## Local Setup

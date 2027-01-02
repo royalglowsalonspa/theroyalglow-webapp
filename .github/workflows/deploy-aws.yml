@@ -117,6 +117,8 @@ jobs:
           NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}
           NEXT_PUBLIC_CLARITY_ID: ${{ vars.NEXT_PUBLIC_CLARITY_ID }}
           # Non-secret runtime config read by sst.config.ts
+          # CloudWatch alarm recipient (#197). Empty: alarms exist, nobody is mailed.
+          ALARM_EMAIL: ${{ vars.ALARM_EMAIL }}
           QSTASH_URL: ${{ vars.QSTASH_URL }}
           R2_BUCKET_NAME: ${{ vars.R2_UPLOAD_PUBLIC_URL && vars.R2_UPLOAD_BUCKET_NAME || vars.R2_BUCKET_NAME }}
           R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
