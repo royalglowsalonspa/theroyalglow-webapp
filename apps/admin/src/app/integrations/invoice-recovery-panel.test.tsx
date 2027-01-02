@@ -38,7 +38,14 @@ const failed = {
   invoiceNumber: 'RG/2526/000004',
   publication: 'failed',
 }
-const invoices = [restored, archived, pending, failed]
+const noPdfReference = {
+  ...archived,
+  invoiceId: 'invoice-no-pdf-reference',
+  invoiceNumber: 'RG/2526/000005',
+  legacyPdfReference: false,
+  nextAction: 'locate_original_evidence',
+}
+const invoices = [restored, archived, pending, failed, noPdfReference]
 
 afterEach(() => {
   cleanup()
@@ -52,6 +59,8 @@ it.each([
     submit: 'Restore invoice',
     report: 'recover_invoice',
     status: 'restored',
+    explanation: 'This restores the saved invoice in the portal register.',
+    notice: 'Saved invoice RG/2526/000001 restored.',
   },
   {
     invoice: archived,
@@ -59,6 +68,8 @@ it.each([
     submit: 'Archive original PDF',
     report: 'archive_original',
     status: 'archived',
+    explanation: 'This copies the saved original PDF to the portal’s invoice search.',
+    notice: 'Original PDF for RG/2526/000002 archived. Find it in the portal’s invoice search.',
   },
 ])('requires explicit confirmation and a reason to $submit', async (action) => {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -68,6 +79,28 @@ it.each([
       return Response.json({
         success: true,
         data: { branchId: branch.id, invoiceId: action.invoice.invoiceId, status: action.status },
+      })
+    }
+    if (url === `${endpoint}?month=${month}&branchId=${branch.id}`) {
+      return Response.json({
+        success: true,
+        data: {
+          branchId: branch.id,
+          month,
+          checkedAt: '2025-09-01T08:00:00Z',
+          status: 'different',
+          neonCount: invoices.length,
+          portalCount: 1,
+          exceptions: [
+            {
+              invoiceId: archived.invoiceId,
+              reason: 'missing_from_portal',
+              neonPaise: archived.totalPaise,
+              portalPaise: null,
+              publication: 'uncaptured',
+            },
+          ],
+        },
       })
     }
     if (url.startsWith(`${endpoint}?`)) {
@@ -93,7 +126,8 @@ it.each([
   fireEvent.change(screen.getByLabelText('Branch'), { target: { value: branch.id } })
   fireEvent.change(screen.getByLabelText('Invoice month (IST)'), { target: { value: month } })
   fireEvent.click(screen.getByRole('button', { name: 'Load inventory' }))
-  const review = await screen.findByRole('button', {
+  expect(await screen.findByText('Invoice differences found')).toBeVisible()
+  const review = screen.getByRole('button', {
     name: `${action.review} for ${action.invoice.invoiceNumber}`,
   })
   const inventoryRequest = fetchMock.mock.calls.find(([url]) => url.startsWith(`${endpoint}?`))
@@ -107,11 +141,14 @@ it.each([
   })
   expect(screen.getByText(pending.invoiceNumber)).toBeVisible()
   expect(screen.getByText(failed.invoiceNumber)).toBeVisible()
+  expect(screen.getByText('No PDF reference on file')).toBeVisible()
+  expect(screen.getByText(/Outbox retries apply to captured events/)).toBeVisible()
   expect(screen.queryByRole('button', { name: /Review.*RG\/2526\/00000[34]/ })).toBeNull()
   expect(sends()).toEqual([])
 
   fireEvent.click(review)
   expect(sends()).toEqual([])
+  expect(screen.getByText(new RegExp(action.explanation))).toBeVisible()
   const confirm = screen.getByRole('button', { name: action.submit })
   fireEvent.click(confirm)
   expect(sends()).toEqual([])
@@ -119,7 +156,7 @@ it.each([
   const reason = 'Verified saved invoice records'
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: reason } })
   fireEvent.click(confirm)
-  expect(await screen.findByText(new RegExp(action.status, 'i'))).toBeVisible()
+  expect(await screen.findByText(action.notice)).toBeVisible()
   expect(sends()).toHaveLength(1)
   expect(sends()[0]?.[0]).toBe(endpoint)
   expect(JSON.parse(String(sends()[0]?.[1]?.body))).toEqual({
@@ -128,6 +165,11 @@ it.each([
     invoiceId: action.invoice.invoiceId,
     reason,
   })
+  if (action.report === 'archive_original') {
+    fireEvent.click(screen.getByRole('button', { name: 'Compare with portal' }))
+    expect(await screen.findByText('Invoice differences found')).toBeVisible()
+    expect(screen.getByText(/Portal register: 1/)).toBeVisible()
+  }
 })
 
 it('keeps the inventory available and reports individual differences even when totals match', async () => {
@@ -185,13 +227,14 @@ it('keeps the inventory available and reports individual differences even when t
   fireEvent.change(screen.getByLabelText('Branch'), { target: { value: branch.id } })
   fireEvent.change(screen.getByLabelText('Invoice month (IST)'), { target: { value: month } })
   fireEvent.click(screen.getByRole('button', { name: 'Load inventory' }))
-  const compare = await screen.findByRole('button', { name: 'Compare with portal' })
-  expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/api/branches', inventoryUrl])
-
-  fireEvent.click(compare)
   expect(await screen.findByText('The invoice portal connection is unavailable.')).toBeVisible()
   expect(screen.getByText(restored.invoiceNumber)).toBeVisible()
-  fireEvent.click(compare)
+  expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+    '/api/branches',
+    inventoryUrl,
+    compareUrl,
+  ])
+  fireEvent.click(screen.getByRole('button', { name: 'Compare with portal' }))
 
   expect(await screen.findByText('Invoice differences found')).toBeVisible()
   expect(screen.getByRole('table', { name: `Invoice differences for ${month}` })).toBeVisible()
