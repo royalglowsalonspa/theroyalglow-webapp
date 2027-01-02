@@ -10,8 +10,12 @@ import type { InvoiceEnv, PortalEnv } from './env'
 import type { ResendStatus } from './resend-events'
 import { loadSnapshot } from './snapshot'
 
-const deliveryBlocks = `(d.state IN ('queued', 'retry', 'sending', 'uncertain')
-  OR COALESCE(d.provider_status IN ('delayed', 'suppressed', 'complained'), 0))`
+// An invoice email waits for the invoice's other open emails (its credit
+// notes' emails are separate documents, D1 0033), and for any email the
+// provider reports as suppressed or a complaint, which blocks the address.
+const deliveryBlocks = `((d.credit_note_id IS NULL AND (d.state IN ('queued', 'retry', 'sending', 'uncertain')
+    OR COALESCE(d.provider_status = 'delayed', 0)))
+  OR COALESCE(d.provider_status IN ('suppressed', 'complained'), 0))`
 const emailForm = z.strictObject({ operationId: z.uuidv4() })
 const reviewForm = z.strictObject({
   operationId: z.union([z.uuidv4(), z.string().regex(/^initial:[A-Za-z0-9_-]{1,80}$/)]),
@@ -46,6 +50,7 @@ const requestTime = new Intl.DateTimeFormat('en-IN', {
 
 type Delivery = {
   operation_id: string
+  credit_note_id: string | null
   state: keyof typeof labels
   failure: string | null
   blocked: number
@@ -124,7 +129,7 @@ resendRoutes.get('/:id/email', async (c) => {
   const recipient = manualRecipient(snapshot)
   const canReview = invoice.role === 'owner'
   const { results: deliveries } = await c.env.DB.prepare(`
-    SELECT d.operation_id, d.state, d.failure, d.requested_by, d.requested_at, d.provider_status, d.provider_event_at,
+    SELECT d.operation_id, d.credit_note_id, d.state, d.failure, d.requested_by, d.requested_at, d.provider_status, d.provider_event_at,
       d.provider_id, CASE WHEN ?1 AND d.request_hash IS NOT NULL THEN d.callback_tag END AS review_reference,
       r.provider_id AS reviewed_provider_id, r.requested_by AS reviewed_by, r.requested_at AS reviewed_at,
       ${deliveryBlocks} AS blocked
@@ -142,7 +147,7 @@ resendRoutes.get('/:id/email', async (c) => {
   let sendUnavailable: string | undefined
   if (!recipient) {
     sendUnavailable =
-      'Email requires a paid service invoice with reviewed tax and a saved customer email.'
+      'Email requires a paid service invoice or membership purchase with reviewed tax and a saved customer email.'
   } else if (!isInvoiceEmailEnabled(c.env)) {
     sendUnavailable = 'Invoice email is paused in this environment.'
   } else if (!snapshot.delivery && c.env.INVOICE_LEGACY_RESEND_ENABLED !== 'true') {
@@ -190,7 +195,13 @@ resendRoutes.get('/:id/email', async (c) => {
           ? ''
           : ` · ${requestTime.format(delivery.provider_event_at)} IST`
       }
-      <br><small>${delivery.requested_by ? `Requested by ${delivery.requested_by}` : 'Automatic email'}${
+      <br><small>${
+        delivery.credit_note_id
+          ? `Credit note email, after ${delivery.requested_by}'s approval`
+          : delivery.requested_by
+            ? `Requested by ${delivery.requested_by}`
+            : 'Automatic email'
+      }${
         delivery.requested_at === null ? '' : ` · ${requestTime.format(delivery.requested_at)} IST`
       }</small>${quota ? html`<br><small>${quota}</small>` : ''}${canReview ? deliveryReview(delivery, invoice) : ''}</li>`
           })}</ul>`

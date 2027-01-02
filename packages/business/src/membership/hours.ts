@@ -33,10 +33,16 @@ import { conflict, ERROR_CODES } from '@rgss/errors'
 import { formatDateIN } from '../utils/date'
 
 // Minutes free on a membership: purchased, less consumed, less held by
-// sessions booked or in progress (membership-scheduling.md). Pure arithmetic;
-// the caller ensures non-negative inputs.
-export function remainingMinutes(total: number, used: number, reserved = 0): number {
-  return total - used - reserved
+// sessions booked or in progress (membership-scheduling.md), less given up for
+// refunds of the purchase (finance-platform FD-9). Pure arithmetic; the caller
+// ensures non-negative inputs.
+export function remainingMinutes(
+  total: number,
+  used: number,
+  reserved = 0,
+  surrendered = 0,
+): number {
+  return total - used - reserved - surrendered
 }
 
 /** Why a membership can't give a session starting at `at`. */
@@ -77,6 +83,8 @@ export function assertSessionRecordable(
     usedHoursMinutes: number
     /** Held by other sessions; absent on rows read before holds existed. */
     reservedMinutes?: number
+    /** Given up for refunds of the purchase; absent on rows read before them. */
+    surrenderedMinutes?: number
   },
   requestedMinutes: number,
   now: Date = new Date(),
@@ -93,7 +101,12 @@ export function assertSessionRecordable(
 
   if (
     requestedMinutes >
-    remainingMinutes(m.totalHoursMinutes, m.usedHoursMinutes, m.reservedMinutes ?? 0)
+    remainingMinutes(
+      m.totalHoursMinutes,
+      m.usedHoursMinutes,
+      m.reservedMinutes ?? 0,
+      m.surrenderedMinutes ?? 0,
+    )
   ) {
     throw conflict(
       ERROR_CODES.MEMBERSHIP_INSUFFICIENT_HOURS,
@@ -117,6 +130,7 @@ export function assertSessionBookable(
     totalHoursMinutes: number
     usedHoursMinutes: number
     reservedMinutes?: number
+    surrenderedMinutes?: number
   },
   requestedMinutes: number,
   plannedStart: Date,
@@ -144,7 +158,12 @@ export function assertSessionBookable(
   }
   if (
     requestedMinutes >
-    remainingMinutes(m.totalHoursMinutes, m.usedHoursMinutes, m.reservedMinutes ?? 0)
+    remainingMinutes(
+      m.totalHoursMinutes,
+      m.usedHoursMinutes,
+      m.reservedMinutes ?? 0,
+      m.surrenderedMinutes ?? 0,
+    )
   ) {
     throw conflict(
       ERROR_CODES.MEMBERSHIP_INSUFFICIENT_HOURS,

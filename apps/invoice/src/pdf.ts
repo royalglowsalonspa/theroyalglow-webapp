@@ -3,15 +3,21 @@ import devanagari from '@fontsource/noto-sans-devanagari/files/noto-sans-devanag
 import kannada from '@fontsource/noto-sans-kannada/files/noto-sans-kannada-kannada-400-normal.woff2'
 import telugu from '@fontsource/noto-sans-telugu/files/noto-sans-telugu-telugu-400-normal.woff2'
 import { formatDateIN, formatINR, formatSplitPayment } from '@rgss/business'
-import { type InvoicePdfPayload, invoicePdfResultSchema } from '@rgss/types'
+import {
+  type CreditNoteDocument,
+  type InvoicePdfPayload,
+  invoicePdfResultSchema,
+} from '@rgss/types'
 import { html } from 'hono/html'
 import { render } from 'takumi-pdf'
 import { z } from 'zod'
 import logo from '../../web/public/icons/icon-192.png'
 import { type InvoiceRecord, pdfKey } from './contracts'
+import { creditNotePdfKey, loadCreditNote, type StoredCreditNote } from './credit-notes'
 import { deliverInvoice, type InvoiceDelivery, MAX_PDF_BYTES } from './delivery'
 import type { InvoiceEnv } from './env'
 import { loadSnapshot } from './snapshot'
+import { renderPdfcnCreditNote } from './template/pdfcn-credit-note'
 import { type PdfcnInvoice, renderPdfcnInvoice } from './template/pdfcn-invoice'
 
 const fonts = [
@@ -90,11 +96,42 @@ async function renderDocument(source: PdfcnInvoice, legacy = false) {
   })
 }
 
+async function renderCreditNoteDocument(note: CreditNoteDocument) {
+  const markup = String(await renderPdfcnCreditNote(note))
+  return render(markup, {
+    size: 'a4',
+    fonts,
+    images: [{ src: 'rgss-logo.png', data: new Uint8Array(logo) }],
+    fontFamilies: ['Geist', ...fonts.map(({ name }) => name)],
+    margin: { top: 38, right: 44, bottom: 'auto' as const, left: 44 },
+    footer: String(
+      await html`<div style="margin:0 44px;padding-top:8px;border-top:1px solid #dacbbd;color:#624c3f;font-size:10px;display:flex;justify-content:space-between">
+        <span>${note.number}</span>
+        <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+      </div>`,
+    ),
+  })
+}
+
 export class InvoicePdf extends DurableObject<InvoiceEnv> {
   #pending: Promise<void> | undefined
 
+  /** Render a stored credit note once; later calls reuse the stored PDF. */
+  async ensureCreditNote(row: StoredCreditNote): Promise<void> {
+    const key = creditNotePdfKey(row.id)
+    if (await this.env.FILES.head(key)) return
+    const bytes = await renderCreditNoteDocument(await loadCreditNote(this.env, row))
+    if (bytes.byteLength > MAX_PDF_BYTES) throw new Error('Credit note PDF is too large')
+    await this.env.FILES.put(key, bytes, {
+      onlyIf: { etagDoesNotMatch: '*' },
+      httpMetadata: { contentType: 'application/pdf' },
+    })
+  }
+
   async deliver(invoice: InvoiceDelivery): Promise<void> {
-    await deliverInvoice(this.env, invoice, () => this.ensure(invoice))
+    await deliverInvoice(this.env, invoice, (creditNote) =>
+      creditNote ? this.ensureCreditNote(creditNote) : this.ensure(invoice),
+    )
   }
 
   async ensure(invoice: InvoiceRecord): Promise<void> {

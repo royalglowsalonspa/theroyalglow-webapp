@@ -30,13 +30,17 @@ Select a month and branch on the dashboard and choose **Review monthly GST**. Op
 
 An invoice contributes only when its saved paid-at-issue service or membership purchase facts and line amounts agree. A reviewed invoice requires a usable saved issuer GSTIN. Provisional invoices can appear in a missing-GSTIN group. Missing or inconsistent facts send the entire invoice to the review list. The newest 20 exceptions and up to 50 groups are shown, with counts for the full selection. Reports above 2,000 invoices or 5,000 joined rows require a smaller branch selection.
 
-This report reuses migration `0011` and the existing report Durable Object. Compare coverage with the Admin reconciliation before relying on it for a close. The figures reflect saved issuance facts. The existing Neon GST baseline uses current payment status and a legacy fallback, so its period totals can differ. The CA still needs to review credits, current collections, refunds, and filing adjustments separately.
+This report reuses migration `0011` and the existing report Durable Object. Compare coverage with the Admin reconciliation before relying on it for a close. The figures reflect saved issuance facts. The existing Neon GST baseline uses current payment status and a legacy fallback, so its period totals can differ. The CA still needs to review current collections, refund payouts, and filing adjustments separately.
+
+The review also lists the credit notes issued in the month (CGST Act s.34(2): declared in the month of issue), reviewed and provisional, by branch, GSTIN, SAC and rate, and the **net reviewed GST** (invoices less credit notes). **Credit note register (CSV)** (`/portal/reports/credit-notes.csv`) gives the CA one row per credited line. Every download is recorded with who took it, the counts and the SHA-256 of the exact file served (D1 `0036_report_exports.sql`); the record never changes.
 
 ### Save a monthly close draft
 
 Open **Monthly close drafts** from the dashboard or GST review. Select a branch and a closed IST month. The branch owner can save a new draft. Owners, managers, and accountants with a current grant for that branch can download the saved invoice register, line-tax register, and full JSON package. The list shows up to 25 recent versions for the selection, and saved download links still work for authorized viewers of older versions.
 
 Apply D1 migration `0012_monthly_close_drafts.sql` before deploying the matching Worker. It records draft versions and successful download authorizations. The Worker reads the records for all three reports in one D1 batch. The package captures the issue window, receipt watermark, GST summary, and both exact CSVs and their SHA-256 hashes. Successful downloads return an `X-Invoice-Close-Sha256` header for the returned file. A repeated submission recovers the same version, including after an interrupted write. Later-issued or replayed facts can be reviewed in a new draft. Each capture supports up to 2,000 invoices, 5,000 joined line rows, and a 4 MiB package.
+
+Since D1 `0035` and `0036`, a draft also freezes the month's **credit-note register** (one row per credited line, downloadable on its own), the credit-note totals and the net reviewed GST, and counts the invoices and credit notes it holds in the same read (package `schemaVersion` 2). Older drafts stay readable without the credit-note file.
 
 Each draft covers one branch and invoice issuance facts available in the portal. GSTIN-wide coverage, payment and adjustment reconciliation, and filing evidence still need review. Keep `finance-evidence/monthly-close/` private and outside all PDF expiration rules. Restore these R2 objects with the D1 metadata before relying on archived versions.
 
@@ -50,7 +54,33 @@ Choose **Compare with current records** on a saved version to see which invoices
 
 Open **CA feedback** beside a saved version. The branch owner can record feedback received from the CA as **Reviewed** or **Changes requested**, with a short note. Owners, managers, and the CA can view the feedback for their assigned branch. Each entry retains who recorded it, the time, and the checksum of the exact draft. The page shows the 25 most recent entries for that version. Record a follow-up entry when feedback changes. A new draft has its own feedback history.
 
+### Close and reopen a month
+
+**Month status** on the monthly close page shows whether the branch's IST month is open or closed. Once the month has ended and the CA's latest feedback on the latest draft is **Reviewed**, the branch Owner (or the Developer) can **close the month** on that draft, provided the draft holds every invoice and credit note of the month. If any arrived after the draft was saved, the page says how many and the Owner saves a new draft for the CA; a draft saved before drafts counted their documents can't close a month either. While it is closed, nothing dated inside it can be added or voided: cash counts, approvals and bank deposits, supplier bills and payments, refund payouts, close drafts and CA feedback all answer 409, enforced by D1 (`0035_month_close.sql`). Invoices and credit notes Admin issued for the month still arrive (they are legal records); the page lists any that arrived after the close, so the Owner can review them with the CA and **reopen the month** with a reason. A close records the portal's latest documents, so a late document is listed whatever its clock said. Every close and reopen is kept.
+
 Apply D1 migration `0014_monthly_close_reviews.sql` before deploying this page. Back up the feedback table with the draft index and archived packages. The Worker verifies the private package before accepting feedback. The draft stays open for reconciliation, approval, and filing.
+
+## State machines
+
+Every lifecycle in D1 is an explicit machine, listed in [`src/state-machines.ts`](src/state-machines.ts) and in the [finance-platform design](../../.kiro/specs/finance-platform/design.md#5-state-machine-catalogue). D1 migration `0032_explicit_state_machines.sql` enforces them with triggers, so no route, script or console query can bypass them:
+
+- **Invoice email** (`invoice_delivery.state`): `queued → sending → accepted | retry | failed | uncertain`, `retry → sending`; a signed provider callback moves `retry`, `uncertain` or `failed` to `accepted`, and a blocked recipient fails a queued or retrying email. A new email waits while another email of the same invoice is open or blocked. The pinned request, callback tag, provider id and first attempt never change once set, and attempts never decrease.
+- **Provider outcome** (`provider_status`): never moves back a phase (sent, delayed, delivered/bounced/failed, suppressed, complained); within a phase only a newer event wins.
+- **Refund request** (`state`): `requested → approved | rejected | withdrawn`, `approved → credit_note_pending → credit_note_issued | credit_note_refused`, `credit_note_issued → paid_out`. Created undecided, within the invoice total; each state carries its facts (decision, credit-note reason, the credit note tied to this request, Admin's refusal, the payout); recorded facts never change; never deleted.
+- **Month close** (view `invoice_month_close_state`; no row means open): `open → closed` by the branch Owner after the month ends, on the CA's "Reviewed" as the latest feedback on the latest draft, which must hold every invoice and credit note of the month; `closed → open` with a reason. A closed month locks every record dated in it (`monthLockedTables`).
+- **Discussion** (view `invoice_discussion_state`): `open ⇄ resolved`, set by the latest status entry. Entries are numbered in order; the first is the starter's comment; a comment needs an open discussion. Authors must see the branch and write in their own role (only the roster's Developer writes as the Developer). A discussion names a record of its branch.
+- **Credit-note request to Admin** (`invoice_credit_note_command.state`): `queued → sending → issued | refused | retry | failed`, `retry → sending`, `failed → queued` (the Owner asks again). The pinned body never changes; `issued` and `refused` are final. An issued credit note must match its pending request (invoice, branch, amount, reason) and never changes.
+- **Cash day** (view `invoice_cash_day_state`: `counted`, `approved`, `deposited`, `deposit_superseded`; no row means open): revisions are consecutive and fixed; only the latest revision can be approved, with a note for a variance; deposit evidence needs that approval and its amount, and is voided at most once.
+- **Supplier bill** (view `invoice_supplier_bill_state`: `unpaid`, `partly_paid`, `paid`, `voided`): a payment needs an open bill and a date on or after it, and fits the balance; a bill is voided only with no active payment; voids are one-way.
+- **Bank statement line** (D1 `0037`; its active row in `invoice_statement_match`, no row means unmatched): `unmatched → matched` by the branch Owner or Manager, to an active record of the branch with the line's direction and amount, dated on or before it; `matched → unmatched` once per match, with a reason. One active match per line and per record; a matched deposit or supplier payment can't be voided; matches are never edited or deleted, and a closed month locks them both ways.
+- **Cash refunds in the cash close** (D1 `0037`, view `invoice_cash_refund_day`): a count names at least the refunds the portal paid out in cash that day, an approval needs the same, and a cash payout on a day whose latest count is approved must already be inside it.
+- **Manual journal entry** (D1 `0038`, `0039`, `invoice_journal_entry`): `posted → reversed`. Posted once by the branch Owner (the Developer included), balanced, each line a debit or a credit in whole paise on an account open to manual entries (output GST as a debit only, for tax paid; only a reversal credits it); never changed or deleted. The only correction is a reversing entry that mirrors it line for line, once, at its branch, on or after its date; a reversal is not reversed. A closed month takes no entry dated in it. The chart of accounts (`invoice_ledger_account`) changes only by migration.
+- **Forward only**: the access roster revision, and the collection, coverage and settlement snapshots.
+- **Never changed or deleted**: issued invoices, register and line-tax facts (a register fact may only gain its split-payment flag), a split payment's two tenders (D1 `0039`: saved only for an invoice recorded as split, its own method first, together its total), originals, month close drafts, reviews and downloads, exports (`invoice_report_export`: the credit-note register, GSTR-1, GSTR-3B and journal downloads), provider receipts, send reviews, statement imports and lines, access history, cash counts and approvals.
+
+A refused write fails with `state_machine: …` (`SQLITE_CONSTRAINT_TRIGGER`). `test/state-machines.test.mjs` runs every D1 migration in `node:sqlite` and checks that each listed transition is accepted and every other one refused; it runs with `test:runtime`.
+
+Tests that need a historic or impossible row build it in one D1 batch that inserts a row into `invoice_state_fixture` first and deletes it last (`stateFixture` in `test/runtime.test.mjs`). Application code never writes that table: a row found there in a hosted database is a fault to investigate.
 
 ## Local verification
 
@@ -119,6 +149,21 @@ For the production AWS Admin deploy, set `INVOICE_EVENTS_URL=https://invoice.the
 
 From `apps/invoice`, inspect the bindings with `bun run wrangler deploy --dry-run --config wrangler.production.local.json`. Use stage-specific Worker secrets and service credentials. Follow the [launch checks](../../design/invoicing-modernization-plan.md#launch-checks-for-each-increment) before applying migrations or attaching the hostname.
 
+### Production go-live, in order
+
+Each step needs the maintainer's accounts or approval; stop at the first that fails.
+
+1. **Wrangler identity.** In `apps/invoice`: `$env:CLOUDFLARE_AUTH_PROFILE='rgss-invoice-staging'; bun run wrangler login`, sign in with the Royal Glow Cloudflare account, and confirm `bun run wrangler whoami` lists that account (ID starting `6493306f`). A different account listed means stop.
+2. **Staging D1.** `bun run wrangler d1 migrations list DB --remote --config wrangler.staging.local.json`, then `… apply …` for `0031` to `0039`. Deploy the staging Worker and run `smoke:staging` and `smoke:staging-renderer` (above).
+3. **Neon.** Resolve the `0046` number clash with the state-machines branch first (whichever merges second regenerates its unapplied migrations, then `bun run drift:reference`). Apply `0046` to `0053` through `migrate.yml`: dev, test, pprd, then prod.
+4. **Production D1 and Worker.** Back up first (`wrangler d1 export` or D1 Time Travel's bookmark), apply `0031` to `0039` with `wrangler.production.local.json`, deploy, and set the production secrets: `BILLING_EVENT_SECRET`, `INVOICE_ROSTER_SECRET`, `INVOICE_PDF_HMAC_SECRET`, `INVOICE_COMMANDS_SECRET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, and the Access service tokens (`ACCESS_POLICY_TOKEN` only once policy sync is staged).
+5. **Admin.** Set `INVOICING_SERVICE_URL=https://invoice.theroyalglow.in` (issue #199), the `INVOICE_EVENTS_*` and `INVOICE_ROSTER_*` pairs and the matching secrets in the production SST stage, then deploy Admin. Admin's credit-note handling needs the new Worker, so the Worker goes first.
+6. **Issuer details.** In Admin → Branches (Developer), Rayasandra's GSTIN is `29CHCPR8550F1ZZ` (Karnataka, from the maintainer); enter it with the legal name exactly as on the GST registration certificate. Every other branch keeps no GSTIN until it has its own registration: it can't issue live invoices (TX-08), which is the intended block. Staging uses synthetic GSTINs only.
+7. **Tax review.** The CA confirms the rate and SAC codes per branch; the Developer marks the versions reviewed on Settings → Tax, then switches on live invoicing in Settings. Until then invoices say they are test invoices and aren't emailed.
+8. **People.** Add the CA in Admin → Users & Roles → Invoice portal before the first v2 roster runs (it replaces D1 grants), then confirm the roster job delivered.
+9. **Switch one branch.** Admin → Users & Roles → Invoice portal → **Send from the invoice portal** for Rayasandra. Issue one real invoice: check its PDF, its email, the GST review, the books and the month's journal download.
+10. **Backups.** Configure and enable the nightly backup (below), run it once by hand and confirm both restore checks pass.
+
 ### Serve signed Admin PDF requests on the Worker
 
 The Worker implements the private render and download contract used by Admin. Configure a separate Cloudflare Access application with a Service Auth policy for the exact `/v1/invoices` and `/v1/invoices/download` paths on each environment's invoice hostname. Give it a dedicated renderer service token. The portal's Google policy and the billing and roster tokens have separate access rules. [Access application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/) · [Service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
@@ -137,21 +182,30 @@ Drain or reconcile outstanding pre-cutover PDF jobs before changing Admin's rend
 
 ### Branch access administration
 
-The portal opens the invoice dashboard for staff and the Access screen for the designated developer. At `/portal/access`, owners can assign, change and revoke manager and accountant grants for branches they own. The developer can manage all three roles across provisioned branches. Only owners, managers and accountants with current branch grants can retrieve invoices. Each successful form submission records the actor, Gmail address, branch, previous role, new role and time in the same D1 transaction as the change.
+The admin portal is the only place access is managed ([design](../../.kiro/specs/invoice-portal-admin-control/design.md)). In Admin, **Users & Roles** sets each branch's Owner and Manager, and its **Invoice portal** panel lets the branch's Owner or the Developer add and remove chartered accountants by the Google address they sign in with. Any Google account works, including a CA firm's Google Workspace address. Admin publishes the complete list as a signed [staff roster](#staff-roster-sync) after every change and every 15 minutes, and the portal applies it whole.
 
-1. Apply migration `0003_portal_access.sql` to the staging D1 database. Existing grant rows are preserved. It registers their branch IDs. Owner and manager grants require a matching row in `invoice_staff_assignment` to take effect. Accountant grants require a registered branch.
-2. Set `ACCESS_DEVELOPER_EMAIL` to the exact approved developer Gmail. Configure the dedicated Access application to admit this address for bootstrap. Run the [signed staff roster sync](#staff-roster-sync) to register branches and verified assignments. The developer can then grant the initial owners access on the Access screen.
-3. Create a reusable Allow policy named `rgss-invoice-staging-portal` used only by this staging app. Include exact Gmail rules and require the staging Google login method. Seed the developer in the policy and confirm a successful sign-in before turning on sync. The Worker owns the policy's email membership while sync is enabled.
-4. Set `ACCESS_ACCOUNT_ID`, `ACCESS_POLICY_ID`, and `ACCESS_GOOGLE_IDP_ID`. Store `ACCESS_POLICY_TOKEN` as a Worker secret scoped to administration of this individual policy. Set `ACCESS_POLICY_SYNC_ENABLED=true` after checking the staging roster against the existing policy membership. Every five minutes a single Durable Object compares current eligible Gmail addresses plus the designated developer with the policy. It preserves the other policy controls and skips writes when the lists match. [Cloudflare policy update API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/policies/methods/update/).
-5. Revoke one of two branch grants in a signed-in session and verify that the revoked branch disappears while the other remains accessible. Revoke the final grant and verify immediate Worker denial, followed by removal from the edge policy on a successful sync. The Access screen shows the last confirmed membership and sync failures. During an API outage the Worker continues enforcing the current D1 grants.
+| Role | Comes from | In the portal |
+| --- | --- | --- |
+| Owner | The branch's Owner in Admin | Everything for the branch, including approvals |
+| Manager | The branch's Manager in Admin | Invoices and daily finance work, without approvals |
+| Chartered accountant | Users & Roles → Invoice portal | Read and export only |
+| Developer | Admin's Developer (katbose.dev@gmail.com) | Owner-level access at every branch |
+
+`/portal/access` shows who has access to each branch, the time of the last roster and the Google allowlist status. Its only setting is whether an accountant may see a branch's settlement amounts, which the branch's Owner or the Developer decides. Every grant the roster adds, changes or removes is recorded with `admin portal` as the actor.
+
+1. Apply D1 migrations through `0031_admin_managed_access.sql`. The first version-2 roster replaces every grant, so accountants typed into an earlier portal version must be added again in Admin.
+2. Set `ACCESS_DEVELOPER_EMAIL=katbose.dev@gmail.com`. This address stays on the Access allowlist so the Developer can open `/portal/access` before the first roster arrives. All invoice access comes from the roster; the access page warns when this address differs from Admin's Developer.
+3. Create a reusable Allow policy named `rgss-invoice-staging-portal` used only by this staging app. Include exact email rules and require the staging Google login method. Seed the developer in the policy and confirm a successful sign-in before turning on sync. The Worker owns the policy's email membership while sync is enabled.
+4. Set `ACCESS_ACCOUNT_ID`, `ACCESS_POLICY_ID`, and `ACCESS_GOOGLE_IDP_ID`. Store `ACCESS_POLICY_TOKEN` as a Worker secret scoped to administration of this individual policy. Set `ACCESS_POLICY_SYNC_ENABLED=true` after checking the staging roster against the existing policy membership. Every five minutes a single Durable Object compares the addresses with current grants plus the bootstrap developer with the policy. It preserves the other policy controls and skips writes when the lists match. [Cloudflare policy update API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/policies/methods/update/).
+5. Remove an accountant in Admin during their signed-in session and verify that the branch disappears from their portal within a minute, followed by removal from the edge policy on a successful sync. During a Cloudflare API outage the Worker keeps enforcing the current D1 grants.
 
 ### Staff roster sync
 
-1. Apply D1 migration `0005_staff_roster.sql`. Create a Cloudflare Access Service Auth policy scoped to `/internal/v1/staff-roster`. Give Admin the corresponding service token and set the same random `INVOICE_ROSTER_SECRET` of at least 32 characters in Admin and the Worker. Use a distinct secret from `BILLING_EVENT_SECRET`.
+1. Apply D1 migrations `0005_staff_roster.sql` and `0031_admin_managed_access.sql`. Create a Cloudflare Access Service Auth policy scoped to `/internal/v1/staff-roster`. Give Admin the corresponding service token and set the same random `INVOICE_ROSTER_SECRET` of at least 32 characters in Admin and the Worker. Use a distinct secret from `BILLING_EVENT_SECRET`.
 2. Configure the [Admin publisher](../admin/README.md#background-jobs-and-integrations) using the full HTTPS `INVOICE_ROSTER_URL` and an `INVOICE_ROSTER_SOURCE` matching the Worker's `BILLING_SOURCE` (initially `staging`). SST loads `InvoiceRosterSecret`, `InvoiceRosterAccessClientId`, and `InvoiceRosterAccessClientSecret` for Admin when the URL and source are set. For an isolated SST rehearsal set `REHEARSAL_INVOICE_ROSTER_ORIGIN` to the dedicated Worker origin and provision the corresponding `Rehearsal` stage secrets. The rehearsal uses source `staging`.
 3. Verify a signed job run with synthetic staff before enabling the optional QStash schedule. From `apps/admin`, preview with `bun run register-schedules --dry --jobs invoice-staff-roster`. Register the same scoped job after verifying capacity for one schedule and 96 runs per day. A registration without `--jobs` skips this schedule.
 
-Admin reads the authoritative branch owner and manager assignments. Eligible users have a verified Gmail, a linked Google account, and the matching current role. The Worker accepts a newer signed snapshot, ignores superseded revisions, and rejects different content at the same revision. Each import updates the assignments and audits any invalidated staff grants in one D1 transaction. Even if an assignment later returns, a revoked grant needs explicit approval again. Historical branch IDs and CA grants are preserved. For immediate offboarding between sync runs or during an outage, revoke the grant directly in the portal.
+The roster (version 2, `packages/types/src/invoice-roster.ts`) lists every branch with its name, each branch's Owner, Manager and chartered accountants (at most 10 per branch), and the Developer. Owners, Managers and the Developer count only with a verified email, a linked Google account and no ban. A person holds one role per branch; the higher role wins. Admin queues an immediate publish when a branch's Owner or Manager changes and when an accountant is added or removed; the 15-minute schedule repairs a missed one. The Worker accepts a newer signed snapshot, ignores superseded revisions, rejects different content at the same revision and refuses version 1. Each import replaces the grants and audits the changes in one D1 transaction. Deploy the Worker before the Admin release that publishes version 2: between the two, roster runs fail and the previous grants stay in force.
 
 ### Checkout snapshots
 
@@ -173,7 +227,7 @@ Deploy a Worker that supports both versions before deploying Admin and checkout 
 
 Each sweep claims up to eight due records. Admin saves the exact event body before sending it and reuses those bytes after failed or lost responses. Only a Worker `201` or `204` marks the record published. A transient failure leaves the invoice eligible for retry after five minutes, and an expired lease can be reclaimed. Input that fails local validation or conflicts with a stored Worker invoice is marked failed for review. Inspect the outbox state and reconcile the invoice ID and pinned body before taking action on a failed row.
 
-The default publisher mode imports new issued invoices without a delivery intent while the existing Admin invoice job serves customers. Historical records require a separately reviewed backfill. The single-branch handoff is opt-in and described below.
+By default new issued invoices are imported without a delivery intent while the existing Admin invoice job emails customers. Historical records require a separately reviewed backfill. Handing a branch's invoice emails to the portal is a per-branch switch in Admin, described [below](#hand-a-branchs-invoice-emails-to-the-portal).
 
 ### Reconcile a closed invoice month
 
@@ -249,7 +303,9 @@ Apply `0019_cash_deposit_evidence.sql` and `0020_cash_deposit_corrections.sql` w
 
 A branch owner can void a mistaken link with a reason. The original reference, amount, revision, and recorder remain visible with the correction reason, owner, and time. Voiding releases the reference. An owner can record a replacement against an eligible approved close. Retrying the voided link's original submission keeps it voided.
 
-Include `invoice_cash_close_draft`, `invoice_cash_close_approval`, and `invoice_cash_deposit_evidence` together in D1 backup and restore rehearsals. This workflow records a manually verified statement entry. Partial or combined deposits and automated payout matching remain open.
+Include `invoice_cash_close_draft`, `invoice_cash_close_approval`, and `invoice_cash_deposit_evidence` together in D1 backup and restore rehearsals. This workflow records a manually verified statement entry. Partial or combined deposits remain open.
+
+Refunds paid back in cash from the portal belong in the day's count (D1 migration `0037_cash_refunds_and_bank_matches.sql`). The page shows the day's cash refunds and fills them in under cash refunds. A count can name more than the portal recorded, for a refund paid back before the portal had a request for it, but never less: the save and the approval both refuse a count below the day's portal cash refunds. A refund paid back in cash on a day whose latest count is already approved must already be inside that count; otherwise count the day again first, and the refund form says so. Bank refunds don't touch the drawer.
 
 ### Review daily cash closes by month
 
@@ -272,19 +328,70 @@ branch-1,2025-12-15,DEPOSIT-101,credit,250000
 
 Use the assigned branch ID on every row, a posted date, the bank or provider reference, `credit` or `debit`, and positive whole paise. Omit account numbers from the label. Keep each file to one account and one branch. Migration `0023_statement_imports.sql` stores the normalized rows and import receipt. Reimporting the same rows for the same account reopens the previous receipt. Conflicting references reject the entire import.
 
-The importer suggests a cash-close match when branch, date, amount and reference agree. Staff verify the receiving account before recording or correcting the link in cash close. Native bank mappings, settlement fees, combined payouts and matching individual electronic receipts need account-specific fixtures.
+Each imported line can be matched to the record it shows (D1 migration `0037`): a credit to a cash deposit linked in cash close, a debit to a supplier payment made by UPI, card or bank transfer, or to a refund paid back by bank. A line lists the active records of its branch with its direction and amount, dated on or before it, up to five; the deposit with the line's own reference, date and amount comes first, marked **Suggested**. Owners and Managers match and unmatch; the CA sees the matches. A match is a record someone confirms, never a guess the page makes. Unmatching needs a reason, and every match and unmatch stays in the history. While a line is matched, the deposit or payment it names can't be voided: the cash-close and supplier-bill pages show the match instead of the void form. A closed month refuses both matching and unmatching its lines until it is reopened.
+
+Staff verify the receiving account before matching. Native bank mappings, settlement fees, combined payouts and individual electronic receipts need account-specific fixtures.
+
+### Keep the books
+
+Apply D1 migration `0038_books.sql`. **Books** on the dashboard shows one branch's IST month: the profit and loss, the trial balance of the month's entries, and the journal. The journal is derived from the documents when the page is read, so there is no second copy to drift (finance-platform FD-6):
+
+| Document | Debit | Credit |
+| --- | --- | --- |
+| Invoice (reviewed tax rates) | Cash in drawer or Bank, per tender | Service or Membership revenue (taxable value), Output CGST, Output SGST |
+| Credit note | Sales returns, Output CGST, Output SGST | Refunds payable |
+| Refund paid back | Refunds payable | Cash in drawer or Bank |
+| Approved cash count with a variance | Cash in drawer (over) or Cash over and short (short) | the other one |
+| Cash deposit credited | Bank | Cash in drawer |
+| Supplier bill | the category's expense (net of GST), Input GST | Supplier payables |
+| Supplier payment | Supplier payables | Cash in drawer or Bank |
+
+A split payment is booked per tender: Admin's checkout sends both tenders, and D1 `0039` keeps them in `invoice_payment_tender` at ingest; an invoice ingested before `0039` is indexed from its record the first time the books read it. A difference of a paisa between the tenders and the tax facts goes to Rounding differences. Test invoices and credit notes (tax rates not reviewed) stay out, like they stay out of GST, and the page counts them. So does it count invoices without saved tax facts and cash days whose latest count waits for approval.
+
+Apply D1 migration `0039_books_balances_and_exports.sql` for balances and the downloads below. The **trial balance** shows each account's balance brought forward, the month's debits and credits, and the balance carried forward. D1 sums every document before the month, so the page never re-derives years of documents; the sums follow the same posting rules as the journal (`aggregateDocuments` in `src/books-ledger.ts` is the reference the tests hold them to). The **balance sheet** at the month's end lists assets, liabilities and owner's capital, with the financial year's profit (from 1 April) apart from the profit brought forward from earlier years. No year-end entry closes the year's profit to capital: the CA does that.
+
+The branch Owner (and the Developer) can post a manual entry for what no document records: salaries, rent paid outside the portal, and opening balances on the first day (for example cash and bank against owner's capital). Each line is a debit or a credit; the debits must equal the credits. Revenue and sales returns come only from tax documents and can't take a manual line. Output CGST and SGST take only debits, for GST paid to the government (Dr Output CGST, Dr Output SGST, Cr Bank); only a reversal credits them back. An entry is never edited or deleted: **Reverse this entry** posts its mirror image, once, dated on or after it, in an open month. Managers and the CA read the books.
+
+**Download the month's journal (CSV)** gives one row per line of every entry, derived and manual: entry number, date, kind, reference, memo, account code and name, debit and credit in paise. The CA imports it into their accounting software. Each download is recorded in `invoice_report_export` (`journal_csv`) with the SHA-256 of the file served.
+
+Input GST is the GST on supplier bills. Where the branch's rates give no input tax credit, the CA decides whether to move it to expenses with a manual entry. Books by GSTIN across branches are a later slice.
 
 ### Review refund requests
 
 Use **Refund review** on a booking or invoice search result. Owners and managers can select the original tender and affected service lines on a verified paid service invoice, enter an amount and record the reason. Pending and approved requests reserve an amount against the saved tender. A rejected request releases that reservation. The branch owner can record one approval or rejection with a note. Accountants can read request history for their assigned branches.
 
-Apply `0025_refund_requests.sql`. This workflow saves the request, approval decision and original invoice snapshot reference. The billing ledger must confirm the current refundable balance, record the financial movement and link any separate adjustment document. The portal's tender limit is based on the amount paid at issuance.
+Apply `0025_refund_requests.sql` and `0033_refund_credit_notes.sql`. The portal's tender limit is based on the amount paid at issuance.
+
+A refund ends in a credit note (CGST Act s.34), never an edited invoice (finance-platform design SM-3 to SM-5):
+
+1. **Request**: a Manager or Owner asks; the requester or the Owner can withdraw it before a decision. Withdrawn, rejected and refused requests release their amount.
+2. **Decision**: the branch Owner approves with the credit-note reason (service found deficient, or charged more than due) or rejects, with a note.
+3. **Credit note**: approval asks Admin (`POST /api/invoice-portal/credit-notes`), which issues it in Neon in the branch's own series (`RS/CN2627/0001`) and answers with the document. The request body is pinned at approval and signed with `INVOICE_COMMANDS_SECRET`; a lost answer is asked again and Admin returns the same credit note. Admin unreachable or busy: retried with backoff for a day (the five-minute sweep), then **failed** until the Owner asks again. Admin refusing (e.g. more than the lines have left): **credit note refused**, with Admin's reason. In the same Neon transaction, a credit note on a service invoice takes back the customer's unspent gems that the invoice no longer earns (gems already spent stay spent), and one on a membership purchase gives back the minutes its money bought; if those minutes are used or booked, Admin refuses it (`minutes_in_use`) and nothing is issued.
+4. **Payout**: a Manager or Owner records how the money went back (cash, or UPI/card/online/bank transfer with a reference), on or after the credit note's date.
+
+The portal keeps each credit note exactly as Admin issued it (`credit-notes/<id>.json` in R2, hashed in D1) with its line facts, and renders its PDF on first download (`/portal/credit-notes/<id>/pdf`; every role at the branch, the CA included). Configure the Worker with `wrangler secret put INVOICE_COMMANDS_URL` (Admin's `https://…/api/invoice-portal/credit-notes`) and `wrangler secret put INVOICE_COMMANDS_SECRET`; Admin needs the same secret and `INVOICE_COMMANDS_SOURCE` equal to this Worker's `BILLING_SOURCE`. Until both sides are configured, approved requests wait as **approved** and the Owner asks for the credit note later.
+
+### Discuss a record with the CA
+
+**Discussions** (`/portal/discussions`, with the open count on the dashboard) are where the branch Owner, Manager, Developer and CA ask and answer questions. A discussion is about one record of a branch (an invoice, credit note, refund request, cash day, supplier bill or month) or a general topic. Each record has one discussion per branch: its **Discuss** link (invoice search, refund requests, cash day, bill, monthly GST review) opens it, or offers to start it. Everyone who can see the branch, the CA included, can reply, mark it resolved and reopen it; a resolved discussion takes a reply only once reopened. Entries are never edited or deleted, and each shows who wrote it in which role. Apply D1 migration `0034_discussions.sql`. Discussions send no email yet.
 
 ### Review a GST registration across assigned branches
 
 Open **GSTIN close review** and select a closed IST month and issuer GSTIN. Each assigned branch displays the latest frozen monthly draft, saved reviewed taxes for the selected GSTIN when those facts are complete, recorded CA feedback and the comparison with the signed billing source check. A missing branch draft, unavailable review data, and a source check that predates the draft remain visible.
 
-Registration coverage requires effective-dated branch-to-GSTIN assignments. The review displays the branches granted to the current user and leaves registration-wide approval and external filing evidence pending.
+Registration coverage requires effective-dated branch-to-GSTIN assignments. The review displays the branches granted to the current user and leaves registration-wide approval and external filing evidence pending. A version 2 draft also shows its credit notes and the net GST for the GSTIN; an older draft says it was saved before drafts held credit notes.
+
+### Prepare GSTR-1 for a GSTIN
+
+Open **GSTR-1 by GSTIN** from the monthly GST review (`/portal/reports/gstr1?gstin=…&month=…`, an ended IST month). The page covers every branch that issued invoices or credit notes under the GSTIN that month, so the reader (Owner, Manager or CA) must hold all of them; otherwise it answers 403. It shows:
+
+- **Table 7 (B2C small, intra-state)** per rate: invoiced taxable value, credit notes, net taxable value, CGST and SGST. Customers are unregistered and served where the branch is, so the place of supply is the GSTIN's state.
+- **Table 12 (SAC summary, B2C)** per SAC code and rate, net of credit notes. ₹0 lines (membership sessions) are left out.
+- **Table 13 (documents issued)**: each invoice series (`RS/2627`) and credit-note series (`RS/CN2627`) of the month, its first and last number, the count and the numbers missing in between.
+
+**GSTR-1 JSON** (the GST offline tool's layout: `b2cs`, `hsn.hsn_b2c`, `doc_issue`, rupees with two decimals) is offered only when nothing blocks the month: no test (provisional) invoices or credit notes, no invoices needing review, an Admin billing source check taken after the month ended that matches the portal's invoices, no credit note still on its way from Admin, no numbering gaps or unknown numbers, no negative net row and no nil-rated line (Table 8 isn't prepared). The page lists each reason. **Working papers (CSV)** download whenever the month has documents. Every download is recorded in `invoice_report_export` with the SHA-256 of the file served (D1 `0036`). The JSON hasn't been validated against the GST portal: import it into the offline tool and check it there before filing.
+
+The same page shows **GSTR-3B Table 3.1(a)**: outward taxable supplies other than zero-rated, nil-rated and exempt, which is the month's invoices less its credit notes (the Table 7 figures), with the output tax they owe before any input tax credit. Every supply is intra-state to unregistered customers, so there is no integrated tax and no Table 3.2 row. The portal doesn't compute input tax credit (Table 4); the CA takes it from GSTR-2B. A month whose credit notes exceed its invoices is flagged, since GSTR-3B takes no negative value. The **GSTR-3B working paper (CSV)** is offered when nothing blocks the month, like the JSON, and recorded as `gstr3b_csv` (D1 `0039`).
 
 ### Track supplier bills and payments
 
@@ -312,7 +419,30 @@ Maintain a consistent D1 export and an independent private copy of R2 `records/`
 
 The synthetic `bun run --filter @rgss/invoice test:runtime` suite rehearses a local D1 SQL export and restore, compares finance rows and access grants, and verifies copies of invoice snapshots and private finance evidence in a different local R2 binding. Run it after `bun run --filter @rgss/invoice build:worker`.
 
-On 2026-11-29, a hosted rehearsal restored one synthetic invoice, one line item and two export audits in a dedicated staging D1 database. Its verifier checked the byte lengths and SHA-256 hashes of the restored invoice snapshot and archived original PDF in the private `rgss-invoice-staging-restore` bucket. It recorded zero email operations. The local restore test also regenerated a PDF from an empty cache. A designated independent production backup location and the staging per-object expiry check are pending.
+On 2026-11-29, a hosted rehearsal restored one synthetic invoice, one line item and two export audits in a dedicated staging D1 database. Its verifier checked the byte lengths and SHA-256 hashes of the restored invoice snapshot and archived original PDF in the private `rgss-invoice-staging-restore` bucket. It recorded zero email operations. The local restore test also regenerated a PDF from an empty cache. The staging per-object expiry check is pending.
+
+#### Nightly production backup
+
+[Invoice Portal Backup](../../.github/workflows/invoice-backup.yml) runs at 02:15 IST once the `INVOICE_BACKUP_ENABLED` repository variable is `true`, and on demand:
+
+1. [`invoice-d1-snapshot.ts`](../../scripts/backup/invoice-d1-snapshot.ts) reads every D1 table through the D1 query API, page by page in rowid order (month close watermarks are rowids). It uses a read-only token; D1's export API needs broader permission and blocks the database while it runs. The run fails if any table's row count changes while it copies.
+2. [`invoice-d1-restore-check.ts`](../../scripts/backup/invoice-d1-restore-check.ts) restores the copy into an empty SQLite database (rows before triggers, original rowids) and checks integrity, foreign keys, row counts and the migration history against the checkout. The workflow uploads the archive to `rgss-backups` under `invoice/d1/YYYY/MM/DD/`, reads it back, compares its SHA-256 and runs the restore check again on the stored copy, then writes a manifest beside it.
+3. [`invoice-r2-mirror.sh`](../../scripts/backup/invoice-r2-mirror.sh) copies each object the backup doesn't hold yet from the invoice bucket to `rgss-backups/invoice/r2/`, except `pdf-cache/` (regenerated from the records). It checks each `records/` object against the SHA-256 its key names, and never overwrites or deletes a copy. A backlog drains over several nights at roughly 1,000 objects a run.
+4. It keeps the newest 35 snapshots and the first snapshot of every month for good: GST records are kept for 72 months.
+
+Configure, then run it once by hand and check that both restore checks pass:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `INVOICE_BACKUP_ENABLED` | variable | `true` |
+| `INVOICE_D1_ACCOUNT_ID`, `INVOICE_R2_ACCOUNT_ID` | variables | the Royal Glow Cloudflare account ID |
+| `INVOICE_D1_DATABASE_ID` | variable | the `rgss-invoice-production` database ID |
+| `INVOICE_R2_BUCKET` | variable | `rgss-invoices` (the default) |
+| `INVOICE_BACKUP_D1_TOKEN` | secret | an API token with Account → D1 → Read only |
+| `R2_INVOICE_READ_ACCESS_KEY_ID`, `R2_INVOICE_READ_SECRET_ACCESS_KEY` | secrets | an R2 key with Object Read only, on `rgss-invoices` only |
+| `BETTER_STACK_HEARTBEAT_INVOICE_BACKUP` | secret (optional) | a heartbeat that alerts when a night is missed |
+
+It reuses `R2_BACKUP_ACCOUNT_ID` and the `R2_BACKUP_WRITE_*` keys of the weekly database backup. To restore, extract the archive and run `node scripts/backup/invoice-d1-restore-check.ts <dir> restored.sqlite`, which writes a checked SQLite file. Dump it with `sqlite3 restored.sqlite .dump > restore.sql`, delete the dump's `BEGIN TRANSACTION;` and `COMMIT;` lines (D1 refuses them), and load it into a new, empty D1 database with `wrangler d1 execute <database> --remote --file restore.sql`; then follow the steps below. [Import into D1](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
 
 Pause the relevant publishers, portal writes and customer delivery during a planned capture or recovery. Export D1 to SQL with the environment's reviewed Wrangler configuration. Restore into a new isolated database and private bucket first, then confirm migration history, grants, issued snapshots, monthly drafts, statement and supplier histories, refund requests and delivery receipts. Check the hash of each retained object before restoring its original key. Enable delivery after checking the restored receipts and billing cutoff against the publisher. [Cloudflare D1 import and export](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
 
@@ -320,21 +450,20 @@ Cloudflare also provides short-term D1 Time Travel for an in-place rewind. It af
 
 ### Automatic email queue
 
-An issued service event can include `delivery: { "mode": "automatic", "completed": true, "paid": true }`. Only the signed billing producer can request this. The invoice must have a booking, reviewed tax facts, and a customer email. Omit `delivery` for backfills and import-only events. D1 records the initial email operation in the same batch as the invoice index. Replaying the same event keeps the original operation.
+An issued event can include `delivery: { "mode": "automatic", "completed": true, "paid": true }`. Only the signed billing producer can request this, and only for a branch whose customer invoice emails were handed to the portal in Admin. Two kinds of invoice qualify: a paid service invoice with a booking, and a paid membership purchase without one. Both need reviewed tax facts and a customer email. Provisional (test) invoices and ₹0 membership session records are never emailed. Omit `delivery` for backfills and import-only events. D1 records the initial email operation in the same batch as the invoice index, and the Worker starts rendering and sending as soon as that batch commits. Set `INVOICE_DISPATCH_ON_INGEST=false` to leave new emails to the sweep. Replaying the same event keeps the original operation.
 
-The scheduled sweep runs every five minutes. Actual sending is off until `INVOICE_EMAIL_ENABLED=true`, `RESEND_API_KEY`, and `RESEND_FROM_EMAIL` are configured. Each attempt requires a private PDF attachment. The queue pins a hash of the provider request, caps attempts, and stops automatic retries 12 hours after the first claim so they stay inside Resend's documented 24-hour idempotency window. `accepted` means Resend returned a provider ID. `uncertain` requires reconciliation before a manual resend. [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys).
+The scheduled sweep runs every five minutes and retries anything the immediate attempt could not send. Actual sending is off until `INVOICE_EMAIL_ENABLED=true`, `RESEND_API_KEY`, and `RESEND_FROM_EMAIL` are configured. Each attempt requires a private PDF attachment. The queue pins a hash of the provider request, caps attempts, and stops automatic retries 12 hours after the first claim so they stay inside Resend's documented 24-hour idempotency window. `accepted` means Resend returned a provider ID. `uncertain` requires reconciliation before a manual resend. [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys).
 
-An incomplete cached PDF produces `attachment_unavailable` before the provider call. After verifying that the immutable snapshot is available, clear the affected `pdf-cache/` object so the next eligible attempt can regenerate it.
+The email uses the same branded message as Admin's invoice email, with a plain-text copy, and attaches the PDF named by the invoice number (for example `RS-2627-000123.pdf`). An incomplete cached PDF produces `attachment_unavailable` before the provider call. After verifying that the immutable snapshot is available, clear the affected `pdf-cache/` object so the next eligible attempt can regenerate it.
 
-#### Rehearse a single-branch email cutover
+#### Hand a branch's invoice emails to the portal
 
-After confirming the isolated Worker, signed publisher, and Resend callbacks, deploy the ownership-aware checkout and legacy invoice job before the planned cutoff. Use `REHEARSAL_INVOICE_AUTOMATIC_EMAIL_BRANCH_ID` and `REHEARSAL_INVOICE_AUTOMATIC_EMAIL_START_AT` in the SST rehearsal deploy environment. The production equivalents omit the `REHEARSAL_` prefix and stay unset until the rehearsal and legacy delivery review pass. Set both a single branch ID and an explicit UTC timestamp.
+In Admin, the Developer opens **Users & Roles → Invoice portal** at the branch and chooses **Send from the invoice portal**. The switch takes effect for invoices issued from that moment: the issuing transaction records the sender on each invoice, so an invoice issued before the switch stays with Admin and none is sent twice. **Send from the admin portal again** reverses it for later invoices. Before switching, confirm the Worker's email is on (`INVOICE_EMAIL_ENABLED=true` with `RESEND_*` set) and the Resend callbacks work; with email off, handed-over invoices wait in the queue unsent.
 
-Eligible service invoices issued at or after the cutoff store Worker email ownership at checkout. The legacy job keeps rendering PDFs for Admin. It skips email for Worker-owned invoices. Disable the selection to stop handing off new invoices. Previously assigned invoices keep their owner and pinned publish bytes. Drain and reconcile those operations before any rollback that removes the ownership check. The 15-minute outbox and five-minute delivery sweeps can add up to about 20 minutes before attempts during normal scheduled operation. Measure latency and retry behavior in staging before accepting the delivery target.
-
+After checkout or a membership sale, Admin pushes the issued invoice to the portal straight away. The 15-minute outbox schedule repairs a missed push. The legacy job keeps rendering PDFs for Admin and skips email for portal-owned invoices. Drain and reconcile open operations before any rollback that removes the ownership check. Measure latency and retry behavior in staging before relying on it.
 ### Resend an archived invoice
 
-An owner or manager can find a booking in **Find invoice**, select **Email invoice**, verify the saved email, and choose **Queue invoice email**. The action applies to assigned branches and requires a paid service invoice with reviewed tax and a customer email captured at issuance. The accountant can download the PDF. The confirmation form queues delivery to the saved address and keeps the invoice snapshot intact. The delivery job regenerates a missing cached PDF before attaching it.
+An owner or manager can find a booking in **Find invoice**, select **Email invoice**, verify the saved email, and choose **Queue invoice email**. The action applies to assigned branches and requires a paid service invoice or membership purchase with reviewed tax and a customer email captured at issuance. The accountant can download the PDF. The confirmation form queues delivery to the saved address and keeps the invoice snapshot intact. The delivery job regenerates a missing cached PDF before attaching it.
 
 Imported invoices without a Worker delivery intent keep their history view and PDF download. Their resend action is paused by default because the previous sender's history is outside the portal. Set `INVOICE_LEGACY_RESEND_ENABLED=true` after reviewing the legacy delivery and backfill process. Worker-owned automatic invoices use the usual resend eligibility and delivery status checks.
 

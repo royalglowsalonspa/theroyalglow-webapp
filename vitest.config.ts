@@ -72,7 +72,11 @@ export function createRootConfig({ includeLiveSuites = false }: RootConfigOption
           test: {
             name: 'tooling',
             environment: 'node',
-            include: ['scripts/ci/**/*.test.ts', 'scripts/release/**/*.test.ts'],
+            include: [
+              'scripts/ci/**/*.test.ts',
+              'scripts/release/**/*.test.ts',
+              'scripts/backup/**/*.test.ts',
+            ],
             exclude,
           },
         },
