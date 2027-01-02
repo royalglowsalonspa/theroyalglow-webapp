@@ -1,5 +1,6 @@
 import { formatINR, IST_TIME_ZONE } from '@rgss/business'
 import { html } from 'hono/html'
+import { discussLink } from './discussion-page'
 import {
   type ExpenseBill,
   expenseCategories,
@@ -164,7 +165,8 @@ export function renderExpenseBill({
   return page(
     `${bill.supplier} · ${bill.billNumber}`,
     html`
-    <p><a href="${expenseMonthLink(branch, bill.billedOn.slice(0, 7))}">Back to branch purchase register</a></p>
+    <p><a href="${expenseMonthLink(branch, bill.billedOn.slice(0, 7))}">Back to branch purchase register</a>
+      · <a href="${discussLink('supplier_bill', bill.id, branch)}">Discuss this bill</a></p>
     <p>${branch} · <time datetime="${bill.billedOn}">${bill.billedOn}</time> IST · ${categoryLabels[bill.category]} · ${billStatus(bill)}<br>
       ${audit(bill)}</p>
     <dl class="dashboard-totals"><div><dt>Bill total</dt><dd>${formatINR(bill.totalPaise)}</dd></div>
@@ -186,7 +188,13 @@ export function renderExpenseBill({
             (payment) => html`<li>
       <time datetime="${payment.paidOn}">${payment.paidOn}</time> IST · ${formatINR(payment.amountPaise)} ·
       ${methodLabels[payment.method]}${payment.reference ? ` · ${payment.reference}` : ''}<br>${audit(payment)}
-      ${isOwner && payment.voidedAt === null ? correctionForm(branch, bill.id, payment.id) : ''}
+      ${
+        payment.statementReference
+          ? html`<br><small>Matched to bank statement line ${payment.statementAccount} · ${payment.statementReference}. Unmatch the line on the statements page to void this payment.</small>`
+          : isOwner && payment.voidedAt === null
+            ? correctionForm(branch, bill.id, payment.id)
+            : ''
+      }
     </li>`,
           )}</ul>`
         : html`<p>No payments on this page.</p>`

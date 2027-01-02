@@ -61,6 +61,10 @@ describe('remainingMinutes', () => {
     expect(remainingMinutes(600, 120, 60)).toBe(420)
   })
 
+  it('takes refunded minutes off too', () => {
+    expect(remainingMinutes(600, 120, 60, 100)).toBe(320)
+  })
+
   it('never counts a minute twice: free + consumed + held = purchased', () => {
     fc.assert(
       fc.property(fc.integer({ min: 1, max: 30_000 }), fc.nat(), fc.nat(), (total, a, b) => {
@@ -128,6 +132,14 @@ describe('assertSessionRecordable', () => {
         ),
       ),
     ).toBe(ERROR_CODES.MEMBERSHIP_INSUFFICIENT_HOURS)
+  })
+
+  it('counts minutes refunded with a credit note as gone (FD-9)', () => {
+    const refunded = membership({ usedHoursMinutes: 480, surrenderedMinutes: 90 })
+    expect(codeOf(() => assertSessionRecordable(refunded, 30, NOW))).toBeNull()
+    expect(codeOf(() => assertSessionRecordable(refunded, 31, NOW))).toBe(
+      ERROR_CODES.MEMBERSHIP_INSUFFICIENT_HOURS,
+    )
   })
 
   it('treats a row without held minutes as holding none', () => {
