@@ -44,6 +44,7 @@ function ok(data: unknown, status = 200): Response {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-01T04:30:00.000Z') })
   calls = []
   listData = LIST
   vi.stubGlobal(
@@ -63,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })

@@ -254,13 +254,10 @@ const WEB_LIB = join(WEB_SRC, 'lib')
 const ADMIN_SCHEDULES = join(ADMIN_SRC, 'lib', 'jobs', 'schedules.ts')
 const ADMIN_REGISTER_SCRIPT = join(REPO_ROOT, 'apps', 'admin', 'scripts', 'register-schedules.ts')
 
-// The 21 QStash *scheduled* job keys (JOB_SCHEDULES source of truth).
+// The default QStash schedules (JOB_SCHEDULES source of truth).
 // `service-drift-reconcile` was added by the payload-service-management spec
 // (Req 17) as the CMS ↔ public catalogue drift safety net;
-// `pending-booking-closeout` (pending → no_show after the appointment) and
-// `customer-stats-reconcile` (CRM KPI recompute/backfill) are booking/CRM
-// housekeeping jobs. All are scheduled admin-side jobs like the rest, so they
-// join the canonical list here.
+// Membership expiry also runs pending booking cancellation at midnight IST.
 const SCHEDULED_JOB_KEYS = [
   'appointment-reminders',
   'membership-expiry',
@@ -277,7 +274,6 @@ const SCHEDULED_JOB_KEYS = [
   'session-cleanup',
   'monthly-gst-summary',
   'service-drift-reconcile',
-  'pending-booking-closeout',
   'customer-stats-reconcile',
   // Multi-branch: R1.9 missing-Manager reminder, the daily sweep of the
   // realtime-revocation outbox (role changes also queue that job themselves),
@@ -297,7 +293,11 @@ const TRIGGERED_JOB_NAMES = [
   'stale-booking-alert',
 ] as const
 
-const OPT_IN_JOB_KEYS = ['invoice-outbox', 'invoice-staff-roster'] as const
+const OPT_IN_JOB_KEYS = [
+  'invoice-outbox',
+  'invoice-staff-roster',
+  'pending-booking-closeout',
+] as const
 const ALL_CANONICAL_JOB_ROUTES = [...SCHEDULED_JOB_KEYS, ...OPT_IN_JOB_KEYS, ...TRIGGERED_JOB_NAMES]
 
 describe('admin-web-separation: no references to moved/deleted job libs in apps/web (Req 2.1, 2.3) [Expected Behavior]', () => {

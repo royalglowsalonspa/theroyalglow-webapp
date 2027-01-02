@@ -587,7 +587,13 @@ export type BranchReportFigures = {
   services: { name: string; qty: number; revenuePaise: number }[]
   revenue: { salonPaise: number; spaPaise: number; membershipPaise: number; totalPaise: number }
   issuerRevenue: SalesReportIssuerRevenue[]
-  bookings: { completed: number; noShows: number; cancelled: number; walkIns: number }
+  bookings: {
+    completed: number
+    noShows: number
+    cancelled: number
+    pending: number
+    walkIns: number
+  }
   customers: { newCount: number; returning: number }
   membershipSessions: number
   /** Credit notes issued in the period (refunds approved in the invoice portal). */
@@ -599,7 +605,7 @@ function emptyBranchReportFigures(): BranchReportFigures {
     services: [],
     revenue: { salonPaise: 0, spaPaise: 0, membershipPaise: 0, totalPaise: 0 },
     issuerRevenue: [],
-    bookings: { completed: 0, noShows: 0, cancelled: 0, walkIns: 0 },
+    bookings: { completed: 0, noShows: 0, cancelled: 0, pending: 0, walkIns: 0 },
     customers: { newCount: 0, returning: 0 },
     membershipSessions: 0,
     creditNotes: { count: 0, totalPaise: 0 },
@@ -685,6 +691,7 @@ async function computeBranchReports(
         completed: sql<number>`count(*) filter (where ${booking.status} = 'completed')::int`,
         noShows: sql<number>`count(*) filter (where ${booking.status} = 'no_show')::int`,
         cancelled: sql<number>`count(*) filter (where ${booking.status} = 'cancelled')::int`,
+        pending: sql<number>`count(*) filter (where ${booking.status} = 'pending')::int`,
         walkIns: sql<number>`count(*) filter (where ${booking.isWalkin} = true)::int`,
         membershipSessions: sql<number>`count(*) filter (where ${booking.isMembershipSession} = true)::int`,
         distinctCustomers: sql<number>`count(distinct ${booking.customerId})::int`,
@@ -751,6 +758,7 @@ async function computeBranchReports(
       completed: row.completed,
       noShows: row.noShows,
       cancelled: row.cancelled,
+      pending: row.pending,
       walkIns: row.walkIns,
     }
     figures.membershipSessions = row.membershipSessions

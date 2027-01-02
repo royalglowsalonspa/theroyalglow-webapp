@@ -348,7 +348,7 @@ describe.skipIf(!LIVE)('branch context for background jobs against a live databa
         { gstin: FIRST_ISSUER_GSTIN, name: 'ZZ Bjob IT A', totalPaise: 50_000 },
         { gstin: SECOND_ISSUER_GSTIN, name: 'ZZ Bjob IT A', totalPaise: 20_000 },
       ],
-      bookings: { completed: 2, noShows: 0, cancelled: 0, walkIns: 0 },
+      bookings: { completed: 2, noShows: 0, cancelled: 0, pending: 0, walkIns: 0 },
       creditNotes: { count: 0, totalPaise: 0 },
       customers: { newCount: 1, returning: 0 },
       membershipSessions: 0,
@@ -357,7 +357,7 @@ describe.skipIf(!LIVE)('branch context for background jobs against a live databa
       services: [{ name: 'ZZ IT ravi_b', qty: 1, revenuePaise: 80_000 }],
       revenue: { salonPaise: 0, spaPaise: 80_000, membershipPaise: 0, totalPaise: 80_000 },
       issuerRevenue: [{ gstin: null, name: 'ZZ Bjob IT B', totalPaise: 80_000 }],
-      bookings: { completed: 1, noShows: 0, cancelled: 1, walkIns: 1 },
+      bookings: { completed: 1, noShows: 0, cancelled: 1, pending: 0, walkIns: 1 },
       creditNotes: { count: 0, totalPaise: 0 },
       customers: { newCount: 0, returning: 1 },
       membershipSessions: 0,
@@ -463,6 +463,12 @@ describe.skipIf(!LIVE)('branch context for background jobs against a live databa
       })
       const tomorrow = await book({ ...pending, key: 'tomorrow', day: '2021-02-02' })
       const midnight = new Date('2021-02-01T18:30:00.000Z')
+      const report = await getDailyBranchReports('2021-02-01')
+      expect(report.branches.get(BRANCH_A)?.bookings).toMatchObject({
+        cancelled: 0,
+        noShows: 0,
+        pending: 2,
+      })
       const before = await closeLapsedPendingBookings(new Date(midnight.getTime() - 1))
       expect(before.map((row) => row.id)).toContain(backlog)
       expect(before.map((row) => row.id)).not.toContain(sameDay)
