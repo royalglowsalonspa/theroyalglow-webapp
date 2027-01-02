@@ -116,6 +116,33 @@ describe('POST /api/contact branch routing', () => {
     }
   })
 
+  it.each([
+    ['configured', 're_test', true],
+    ['not configured', '', false],
+  ])(
+    'logs an undelivered enquiry at error level, email %s, without personal data',
+    async (_case, key, emailConfigured) => {
+      vi.stubEnv('RESEND_API_KEY', key)
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+      mocks.sendEmail.mockResolvedValueOnce(false)
+
+      expect((await post()).status).toBe(503)
+
+      const entries = log.mock.calls.map(([line]) => JSON.parse(String(line)))
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          level: 'error',
+          message: 'Contact enquiry was not delivered; the visitor was asked to retry',
+          data: { emailConfigured, branchRouted: false },
+        }),
+      )
+      const text = JSON.stringify(entries)
+      for (const value of Object.values(enquiry)) expect(text).not.toContain(value)
+      log.mockRestore()
+      vi.unstubAllEnvs()
+    },
+  )
+
   it('rejects invalid retry keys and forwards valid ones in the contact namespace', async () => {
     expect((await post(undefined, 'invalid')).status).toBe(400)
     expect(mocks.sendEmail).not.toHaveBeenCalled()

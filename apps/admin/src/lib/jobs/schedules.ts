@@ -113,7 +113,8 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
     key: 'membership-auto-expire',
     path: '/api/jobs/membership-auto-expire',
     cron: '30 18 * * *',
-    description: 'Daily 00:00 IST — membership auto-expire (was pg_cron).',
+    description:
+      'Daily 00:00 IST — membership auto-expire and overdue pending booking cancellation.',
   },
   {
     key: 'offer-auto-expire',
@@ -151,15 +152,14 @@ export const JOB_SCHEDULES: readonly JobSchedule[] = [
     description: 'Daily 00:15 IST — CMS ↔ public service catalogue drift reconciliation.',
   },
   // ── Booking + CRM housekeeping ───────────────────────────────────────────
-  // The closeout runs after the 21:00 close and BEFORE daily-sales-report
-  // (22:30 IST) and nightly-sales-summary (23:30 IST), so both count the
-  // bookings it closes. The KPI reconcile follows the nightly maintenance block.
+  // The midnight schedule owns closeout. Keep the dedicated route available
+  // for signed catch-up and retain the original cron for existing schedules.
   {
     key: 'pending-booking-closeout',
     path: '/api/jobs/pending-booking-closeout',
     cron: '30 16 * * *',
-    description:
-      'Daily 22:00 IST — close bookings still pending after their appointment (→ no_show).',
+    description: 'Optional 22:00 IST catch-up — cancel ended pending bookings from earlier days.',
+    optIn: true,
   },
   {
     key: 'customer-stats-reconcile',

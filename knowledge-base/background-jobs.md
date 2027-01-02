@@ -22,7 +22,7 @@ routes. Every body is idempotent, so QStash at-least-once retries are safe.
 | Migrated job | Route | Cron (UTC) | IST |
 |---|---|---|---|
 | Nightly sales summary | `/api/jobs/nightly-sales-summary` | `0 18 * * *` | 11:30 PM |
-| Membership auto-expire | `/api/jobs/membership-auto-expire` | `30 18 * * *` | 12:00 AM |
+| Membership auto-expire and pending booking cancellation | `/api/jobs/membership-auto-expire` | `30 18 * * *` | 12:00 AM |
 | Offer auto-expire | `/api/jobs/offer-auto-expire` | `35 18 * * *` | 12:05 AM |
 | Gems auto-expire | `/api/jobs/gems-auto-expire` | `40 18 * * *` | 12:10 AM |
 | Session cleanup | `/api/jobs/session-cleanup` | `0 21 * * 0` | 2:30 AM Sun |
@@ -153,6 +153,8 @@ GROUP BY i.branch_id;
 | **Heartbeat** | `BETTER_STACK_HEARTBEAT_MEMBERSHIP_EXPIRY` |
 
 **What it does:** In one transaction, cancels the membership sessions that never started (pending or confirmed) of every membership whose `expires_at` has passed, with the reason "The membership expired before this session started.", then flips `spa_membership.status` from `active` to `expired` for those memberships. Cancelling a session releases the minutes it held (migration 0026). A session already in progress keeps its held minutes and completes later. The route returns `{ expired, cancelledSessions }`.
+
+The same signed request runs Job 21 after the membership transaction. Both tasks run even if one fails. Each successful task pings its own heartbeat. A failure returns HTTP 500 so QStash can retry the request.
 
 **Why:** A customer's membership expires at 11:59 PM. At midnight their status flips automatically. If they try to book an SPA session the next day, the system correctly shows them as non-member. A session booked for after the expiry can't start any more, so its minutes are given back; one that started in time still completes (membership-scheduling.md, MS-04 and MS-06). No manual intervention. The job writes no booking status-log entry: it is a system change with no acting person.
 
@@ -507,7 +509,7 @@ These are not on a schedule. They are enqueued by API routes with a delay when a
 
 **Receptionist sees:** "⚠️ Booking from Priya Sharma (3:00 PM today) has been pending for 2 hours — review now."
 
-**Alert only.** The earlier "auto-reject after 24 hours" branch was removed (25/10/2026): this job is enqueued once at +2h, so that branch never ran in practice, and it contradicted the end-of-day rule. A booking nobody actions is closed by Job 21 (pending → `no_show` once its appointment has ended).
+**Alert only.** This job alerts reception two hours after the request. Job 21 cancels a request that remains pending after its booking day and scheduled slot have ended.
 
 ---
 
@@ -604,16 +606,14 @@ read uses `::text::int`.
 
 | Field | Value |
 |-------|-------|
-| **Type** | QStash scheduled |
-| **Schedule** | Daily `30 16 * * *` UTC = 10:00 PM IST (after the 21:00 close) |
-| **Endpoint** | `POST /api/jobs/pending-booking-closeout` |
+| **Type** | QStash via Job 2 with optional standalone catch-up |
+| **Schedule** | Daily midnight IST (`30 18 * * *` UTC). Optional catch-up at 10:00 PM IST (`30 16 * * *` UTC). |
+| **Endpoint** | `POST /api/jobs/membership-auto-expire` or `POST /api/jobs/pending-booking-closeout` for catch-up |
 | **Heartbeat** | `BETTER_STACK_HEARTBEAT_PENDING_CLOSEOUT` |
 
-**Business rule:** a booking the salon has not confirmed, rejected, or cancelled by the end of its day is closed as `no_show`. It must not sit as `pending` in the admin queue or in the customer's My Bookings.
+The midnight job cancels every still-pending request dated before today in IST whose scheduled slot has ended. The first run includes older requests across all branches. An overnight slot stays open until its scheduled end and becomes eligible on the next run. The optional 10:00 PM run only catches up on earlier days.
 
-**What it does:** one status-guarded `UPDATE booking SET status = 'no_show'` for every `pending` booking whose IST end instant (`booking_date + end_time`) is at or before now. The end-instant predicate means an early or manual run never closes an appointment that has not happened yet, and the first run also sweeps the backlog of earlier days. It publishes a best-effort realtime `status_changed` event per closed booking.
-
-**Ordering:** runs before the daily sales report (22:30 IST) and the nightly sales summary (23:30 IST), so both count these bookings under no-shows.
+Each cancellation records the time and reason, releases any reserved gems in the same transaction, and publishes a best-effort realtime `status_changed` event. The admin queue and My Bookings use the saved status.
 
 **Deliberately not done:** it does not increment `customer_profile.noshow_count` (the salon never confirmed these bookings, so they must not count toward no-show tiers), sends no customer notification, and writes no `booking_status_log` row (`changed_by_id` is a NOT NULL user FK and a system transition has no acting user). Confirmed bookings are untouched: Job 18 alerts a receptionist and a human decides.
 
@@ -643,7 +643,7 @@ read uses `::text::int`.
 | # | Job | Tool | Schedule / Trigger | External calls |
 |---|-----|------|-------------------|----------------|
 | 1 | Nightly sales summary | QStash | `0 18 * * *` UTC | None |
-| 2 | Membership auto-expire | QStash | `30 18 * * *` UTC | None |
+| 2 | Membership auto-expire and pending booking cancellation | QStash | `30 18 * * *` UTC | Ably (best-effort) |
 | 3 | Offer auto-expire | QStash | `35 18 * * *` UTC | None |
 | 4 | Session cleanup | QStash | `0 21 * * 0` UTC | None |
 | 5 | pprd DB sync | GitHub Actions cron | `30 19 * * *` UTC | None |
@@ -662,14 +662,14 @@ read uses `::text::int`.
 | 18 | No-show check | QStash triggered | +15min after `end_time` | web-push (the booking's branch) |
 | 19 | Membership expired notice | QStash triggered | +1h after `expires_at` | Resend |
 | 20 | Service catalogue drift reconciliation | QStash | `45 18 * * *` UTC | None |
-| 21 | Pending-booking closeout | QStash | `30 16 * * *` UTC | Ably (best-effort) |
+| 21 | Pending-booking closeout | Job 2 and optional QStash catch-up | Midnight IST via Job 2, optional `30 16 * * *` UTC | Ably (best-effort) |
 | 22 | Customer KPI reconcile | QStash | `50 18 * * *` UTC | None |
 | 23 | Missing-Manager reminder | QStash | `30 4 * * *` UTC = 10:00 AM IST | Resend (each affected Owner) |
 | 24 | Realtime token revocations | QStash triggered + daily sweep `55 18 * * *` UTC | After a role change; 00:25 IST | Ably REST |
 | 25 | Settlement close | QStash | `0 19 * * *` UTC = 12:30 AM IST | None |
 | 26 | Staff overrun check | QStash | `*/15 2-16 * * *` UTC = every 15 min, 07:30 AM–10:15 PM IST | web-push (the booking's branch) |
 
-**Total: 26 jobs — 21 QStash scheduled (Job 24's daily sweep included) + 4 QStash triggered + 1 GitHub Actions cron (Job 5).** Job 24 is also queued by role changes.
+**Total: 26 jobs — 21 QStash scheduled jobs across 20 regular schedules + 4 QStash triggered + 1 GitHub Actions cron (Job 5).** Job 21 shares Job 2's schedule. Job 24 is also queued by role changes.
 
 The invoice PDF render (`/api/jobs/invoice-pdf`) is a fifth QStash-triggered route, enqueued at booking completion; it is part of the synchronous invoice flow rather than a numbered job.
 
@@ -757,5 +757,8 @@ belong in the stage's secret store.
 | `BETTER_STACK_HEARTBEAT_MISSING_MANAGER` | `BetterStackHeartbeatMissingManager` |
 | `BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE` | `BetterStackHeartbeatSettlementClose` |
 | `BETTER_STACK_HEARTBEAT_STAFF_OVERRUN` | `BetterStackHeartbeatStaffOverrun` |
+| `SLACK_WEBHOOK_URL` | `SlackWebhookUrl` (optional; unset skips Slack, reports still email) |
+
+When a daily or weekly report reaches nobody (no branch Owner or Manager, no Developer, no Slack), the job still succeeds but logs a warning instead of "sent".
 
 `DAILY_REPORT_EMAIL_RECIPIENTS` is retired: report recipients come from branch roles (each branch's Owner and Manager; the Developer for the summary). See [environment-variables.md](./environment-variables.md).
