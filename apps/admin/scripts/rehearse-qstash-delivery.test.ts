@@ -234,11 +234,13 @@ it('reports missing, duplicate, disabled and unexpected jobs without matching ot
   expect(result.unexpected).toEqual([{ scheduleId: 'unexpected', path: '/api/jobs/invoice-pdf' }])
 })
 
-it('verifies required schedules when the invoice roster publisher is not registered', async () => {
+it('accepts missing optional publishers and the standalone booking catch-up', async () => {
   stubTransport(
     Response.json(
       fixtureSchedules.filter(
-        ({ destination }) => !destination.endsWith('/api/jobs/invoice-staff-roster'),
+        ({ destination }) =>
+          !destination.endsWith('/api/jobs/invoice-staff-roster') &&
+          !destination.endsWith('/api/jobs/pending-booking-closeout'),
       ),
     ),
   )
@@ -246,4 +248,22 @@ it('verifies required schedules when the invoice roster publisher is not registe
   expect(result).toMatchObject({ verified: true })
   if (!('verified' in result)) throw new Error('Expected schedule evidence')
   expect(result.checks).toContainEqual({ job: 'invoice-staff-roster', status: 'not-configured' })
+  expect(result.checks).toContainEqual({
+    job: 'pending-booking-closeout',
+    status: 'not-configured',
+  })
+})
+
+it('requires the midnight schedule that runs booking closeout', async () => {
+  stubTransport(
+    Response.json(
+      fixtureSchedules.filter(
+        ({ destination }) => !destination.endsWith('/api/jobs/membership-auto-expire'),
+      ),
+    ),
+  )
+  const result = await runQStashCheck(['--verify-schedules'], fixtureEnv)
+  expect(result).toMatchObject({ verified: false })
+  if (!('verified' in result)) throw new Error('Expected schedule evidence')
+  expect(result.checks).toContainEqual({ job: 'membership-auto-expire', status: 'missing' })
 })
