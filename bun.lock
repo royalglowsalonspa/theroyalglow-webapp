@@ -318,9 +318,6 @@
   },
   "overrides": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "axios@>=1.0.0 <1.22.0": {
-      ".": "1.22.0",
-    },
     "body-parser@>=2.0.0 <2.4.0": {
       ".": "^2.4.0",
     },

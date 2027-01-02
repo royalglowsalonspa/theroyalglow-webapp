@@ -97,7 +97,6 @@
     "json-schema-to-zod": "2.8.1",
     "body-parser@>=2.0.0 <2.4.0": "$body-parser",
     "cross-spawn": "7.1.2",
-    "axios@>=1.0.0 <1.22.0": "1.22.0",
     "ws": "8.23.4"
   },
   "lint-staged": {
