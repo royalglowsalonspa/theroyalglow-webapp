@@ -180,6 +180,13 @@ existing row for that endpoint, or inserting a fresh one).
 
 **Minimum role:** `customer` (`requireSession`)
 
+<Warning>
+  Nothing calls this endpoint today. The web app never asks the browser for a
+  push subscription (`pushManager.subscribe`), and `apps/web/public/sw.js` has
+  no `push` handler, so no device receives web push. Notifications sent on the
+  push channel reach people only as rows in the in-app feed above.
+</Warning>
+
 ```http
 POST /api/push/subscribe
 Content-Type: application/json
@@ -306,11 +313,19 @@ Unexpected/transient failure. `retryable: true`.
 ## POST /api/ably/token
 
 Issues an [Ably](https://ably.com) token request scoped to the caller's own
-channels. The token is always granted `subscribe` on `customer:{userId}:*`;
-callers whose role is `receptionist` or above additionally receive `subscribe`
-on `admin:*`. The `clientId` on the token request is the caller's user id.
+channels: `subscribe` on `customer:{userId}:*`, where their booking status
+updates arrive, and nothing else. The `clientId` is the caller's user id. The
+customer route never grants a branch's channels, whatever the caller's role.
 
 **Minimum role:** `customer` (`requireSession`)
+
+The admin app has its own `POST /api/ably/token` on `admin.theroyalglow.in`. It
+requires Receptionist or above and grants `subscribe` only, for each branch
+where the caller holds that role, on `admin:bookings:{branchId}`,
+`admin:schedule:{branchId}:*`, `admin:leave:{branchId}` and
+`booking:{branchId}:*`. Its tokens last 10 minutes and are revocable, so a role
+change cuts off realtime access within the token lifetime plus the 3-minute
+request window. See [Realtime](/content/docs/realtime).
 
 <Warning>
   Realtime degrades gracefully. When `ABLY_PRIVATE_KEY` is **not configured**
@@ -337,7 +352,6 @@ fields are defined by Ably; the example below is illustrative.
   "data": {
     "keyName": "abcDef.ghiJkl",
     "clientId": "usr_abc123",
-    "ttl": 3600000,
     "capability": "{\"customer:usr_abc123:*\":[\"subscribe\"]}",
     "timestamp": 1717225200000,
     "nonce": "8b1c0a3e7f2d4c6a",
@@ -346,8 +360,8 @@ fields are defined by Ably; the example below is illustrative.
 }
 ```
 
-For an admin caller (`receptionist`+), `capability` also includes
-`"admin:*":["subscribe"]`.
+The customer token request sets no `ttl`, so Ably's default token lifetime
+applies.
 
 ### Errors
 

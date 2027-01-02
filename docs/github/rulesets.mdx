@@ -1,40 +1,62 @@
 ---
 title: GitHub Rulesets
-description: Exact branch protection policy and safe activation sequence.
+description: The branch protection the committed rulesets define, what is actually active, and how to switch them on safely.
 icon: shield-check
 ---
 
-The importable API payloads are in `.github/rulesets/`. The **dev** ruleset requires
-reviewed pull requests. Environment rulesets permit fast-forward updates and
-require CI, CodeQL, integration, and (for pprd/prod) load/security aggregate checks.
-They forbid deletion and non-fast-forward updates and have no bypass actors.
+`.github/rulesets/` holds three importable ruleset payloads. None of them is
+imported yet.
 
-The promotion workflow enforces dev → test → pprd → prod at one validated commit
-SHA. It requires explicit production confirmation by katbose before updating prod.
-Rulesets gate PRs into dev; environment updates advance through the promotion
-workflow rather than pull requests.
+## What is active
 
-## Safe activation order
+On 1 December 2026 the repository has one active ruleset, **protect main
+branch**. It targets `dev`, `test`, `pprd` and `prod` and blocks deletion and
+non-fast-forward (force) pushes. It requires no reviews and no status checks, so
+GitHub doesn't stop a pull request into `dev` from merging with failing checks.
+Only the repository owner account (`royalglowsalonspa`) can manage rulesets.
+
+## What the committed files define
+
+| File | Branches | Rules |
+| --- | --- | --- |
+| `dev.json` | `dev` | No deletion or force push. Pull requests need one approving review, re-approval after new pushes, resolved threads, and merge or squash only. Required checks: `CI Success`, `Analyze (javascript-typescript)`, `Socket Security: Pull Request Alerts`, `codecov/project`, `codecov/patch` |
+| `test.json` | `test` | No deletion or force push. Required checks: `ci / CI Success`, `codeql / Analyze (javascript-typescript)`, `integration / Integration Success` |
+| `pprd-prod.json` | `pprd`, `prod` | The `test` rules plus `load-security / Load & Security Success` |
+
+None of them has bypass actors. The environment rulesets require no pull
+requests: those branches move only by the fast-forward pushes of
+`promote.yml`.
+
+The prefixed check names exist only on promotion runs, because GitHub names a
+reusable workflow's checks `<calling job> / <job>`. The promotion runs its checks
+on the `dev` commit before pushing that same commit, so the checks are already on
+the commit when the push arrives. Once these rulesets are imported, a commit that
+hasn't passed a promotion run can't reach `test`, `pprd` or `prod`, even when
+pushed by hand. Renaming a job in `promote.yml` means updating these files.
+
+## Before importing
 
 <Warning>
-  Do not activate the supplied Rulesets before every named external check has
-  run at least once. Requiring a check that has never registered can block all
-  merges.
+  `dev.json` requires `codecov/project`, which Codecov hasn't reported on recent
+  pull requests (#320 had only `codecov/patch`). Importing the file unchanged
+  would block every merge into `dev`. Get Codecov to report the project status,
+  or remove that check from the file, first.
 </Warning>
 
-1. Install the Socket and Codecov GitHub Apps for this repository.
-2. Run CI, CodeQL, Codecov, and Socket checks on a test PR so every required
-   check name has registered at least once.
-3. Import the three JSON payloads in **Settings -> Rules -> Rulesets**.
-4. Confirm each target branch and required check name, then activate the Rulesets.
-5. Disable the old `protect main branch` Ruleset after the replacements are active.
-6. Enable **Merge commits** and **Squash merging** and disable rebase merging. Keep
-   automatic branch deletion disabled during bootstrap; persistent branches must
-   never be deleted.
+1. Confirm every required check name has appeared on a recent pull request or
+   promotion run. The Socket and Codecov apps are installed: both report on pull
+   requests.
+2. Import the three payloads in **Settings → Rules → Rulesets**, in evaluation
+   mode if the plan offers it.
+3. Run one complete promotion to `prod` with the rulesets in place and check
+   that every push succeeds.
+4. Switch the rulesets to active, then retire **protect main branch**, which
+   they replace.
+5. Keep merge commits and squash merging enabled and rebase merging disabled,
+   and leave automatic branch deletion off: the permanent branches must never be
+   deleted.
 
-GitHub Actions contexts use the job name, such as `CI Success`, without the
-workflow prefix displayed in parts of GitHub's UI. Verify names through the
-check-runs API before activation.
-
-Use Ruleset evaluation mode first if it is available on the repository plan. Verify
-one complete promotion before switching all policies to active enforcement.
+GitHub has also refused to configure a required reviewer on the
+`production-aws` environment (HTTP 403 for the maintainer account), so the
+production approval today is the `approve_production` input of `promote.yml`,
+restricted to `katbose`.

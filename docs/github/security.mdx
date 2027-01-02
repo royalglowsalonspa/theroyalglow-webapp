@@ -1,22 +1,32 @@
 ---
 title: Security And Coverage
-description: CodeQL, Socket Security, Codecov, and their required permissions.
+description: CodeQL, Socket, the dependency audit, Codecov, and the CMS account-unlock policy.
 icon: scan-search
 ---
 
 ## CodeQL
 
-`.github/workflows/codeql.yml` analyzes only `javascript-typescript`, which covers
-the repository's TypeScript and JavaScript without a build. It runs on all promotion
-PRs, on production pushes, weekly, and on demand. Security-extended queries provide
-additional signal without duplicating dependency scanning.
+`.github/workflows/codeql.yml` analyses `javascript-typescript` with build mode
+`none` and the `security-extended` query suite. It runs on pull requests into the
+four permanent branches, on pushes to `prod`, every Monday at 03:17 UTC, on
+demand, and inside every promotion run, where a failure stops the promotion.
+
+## Dependency audit
+
+The CI `dependency-audit` job runs `bun audit` against the lockfile with no
+advisory allowlist and no severity filter. Any reported vulnerability, or an
+audit that fails to run, fails `CI Success`. The same job runs a Trivy
+filesystem scan for misconfigurations, secrets and OS packages, which is
+informational: its database download is often rate-limited. The Load & Security
+workflow runs a second Trivy scan that does fail on HIGH or CRITICAL findings.
 
 ## Socket Security
 
-Install the Socket GitHub App for this repository and enable its pull request alert
-check. Require the status `Socket Security: Pull Request Alerts`. Keep `bun audit`
-as the native blocking advisory gate; Socket supplies ecosystem and supply-chain
-analysis rather than another GitHub Action scanner.
+The Socket GitHub App reports `Socket Security: Pull Request Alerts` and
+`Socket Security: Project Report` on pull requests; `dev.json` lists the alerts
+check as required. `bun audit` stays the blocking advisory gate; Socket adds
+supply-chain analysis such as typosquatting and install scripts. The earlier
+Socket GitHub Action was removed when its repository stopped resolving.
 
 Socket's documented GitHub App permissions are:
 
@@ -24,52 +34,56 @@ Socket's documented GitHub App permissions are:
   read, Metadata read, and Pull requests read/write.
 - Organization/account: Members read and email address read.
 
-Contents and PR write access support Socket Patch PRs. Restrict installation to this
-repository unless organization-wide coverage is explicitly approved.
+Contents and pull request write access support Socket's patch pull requests.
+Keep the installation limited to this repository unless organisation-wide
+coverage is approved.
 
-The canonical MCP registry uses Socket's remote OAuth endpoint at
-`https://mcp.socket.dev/`. Run `bun run mcp:generate`, restart the client, and finish
-OAuth on first use. The local alternative is `npx -y @socketsecurity/mcp@latest`
-with a `SOCKET_API_TOKEN` limited to `packages:list`; do not configure both variants
-under different names because they expose the same capability.
+The MCP registry (`scripts/mcp/sources.json`) includes Socket's remote OAuth
+server at `https://mcp.socket.dev/`. Run `bun run mcp:generate`, restart the
+client and complete OAuth on first use. The local alternative is
+`npx -y @socketsecurity/mcp@latest` with a `SOCKET_API_TOKEN` limited to
+`packages:list`; don't configure both, since they expose the same tools.
 
 References: [remote Socket MCP](https://docs.socket.dev/docs/remote-socket-mcp),
-[local Socket MCP](https://docs.socket.dev/docs/local-socket-mcp), and
+[local Socket MCP](https://docs.socket.dev/docs/local-socket-mcp) and
 [Socket permissions](https://docs.socket.dev/docs/permissions).
 
 ## CMS account unlock policy
 
-The `users` collection explicitly denies manual account unlock through
-`access.unlock`. This is a permanent least-privilege policy: neither another CMS
-user nor an MCP API key may reset an account's failed-login counter through the
-unlock API. Built-in login and timed lockout expiry remain enabled (Payload 3.88.0
-defaults to ten minutes). Trusted server-side Local API calls can bypass access
-controls, so never expose `overrideAccess: true` to request-controlled input.
+The Payload `users` collection denies manual account unlock through
+`access.unlock`. Neither another CMS user nor an MCP API key can reset an
+account's failed-login counter through the unlock API. Login and the timed
+lockout expiry still work. Trusted server-side Local API calls can bypass access
+control, so never pass `overrideAccess: true` from request-controlled input.
 
-The regression suite `apps/cms/src/collections/__tests__/users-unlock.test.ts`
-executes Payload's actual unlock operation with a mocked database. It verifies
-anonymous, CMS-user, and MCP-key requests fail with HTTP 403 before account reads
-or writes, for both the caller's and another user's email.
+`apps/cms/src/collections/__tests__/users-unlock.test.ts` runs Payload's real
+unlock operation against a mocked database and checks that anonymous, CMS-user
+and MCP-key requests fail with 403 before any account is read or written.
 
-As of 2026-09-08, [GHSA-jg8r-5jh2-v2xj](https://github.com/advisories/GHSA-jg8r-5jh2-v2xj)
-still lists `payload <=3.88.0` as affected and no patched release. The application
-policy closes the default-access path, but does not change the package advisory.
-`bun audit` and the aggregate `CI Success` gate therefore remain blocking. No
-advisory exception, severity filter, or non-blocking audit has been introduced.
-Before merging, upgrade the Payload dependency family together to an upstream
-release verified to resolve the advisory, regenerate the lockfile, and rerun the
-unlock regression suite, CMS checks, and `bun audit`. Retain the explicit access
-policy after upgrading.
+The policy was added in September 2026 for advisory
+[GHSA-jg8r-5jh2-v2xj](https://github.com/advisories/GHSA-jg8r-5jh2-v2xj), which
+affected Payload 3.88.0. Payload and its companion packages have since been
+upgraded together (3.94.1 on 1 December 2026) and the temporary audit exception
+was removed. The explicit denial stays: Payload's default lets any user of the
+admin collection unlock accounts, which is broader than this project allows.
 
 ## Codecov
 
-Vitest emits `coverage/lcov.info`, and the existing `unit-tests` job uploads it with
-`codecov/codecov-action@v5`. `.github/codecov.yml` enables project and patch statuses plus a
-PR coverage comment.
+`bun run test:coverage` writes `coverage/lcov.info`. The `unit-tests` job uploads
+it with `codecov/codecov-action@v7`, using a pinned Codecov CLI release whose
+SHA-256 the job checks before running it, and `CODECOV_TOKEN`.
 
-Install the Codecov GitHub App and add `CODECOV_TOKEN` as a repository Actions
-secret. The Rulesets require `codecov/project` and `codecov/patch` after their first
-successful appearance.
+`.github/codecov.yml` defines two statuses and a pull request comment:
+
+| Status | Rule |
+| --- | --- |
+| `codecov/project` | Total coverage may not drop more than 1% below the base |
+| `codecov/patch` | 70% of changed lines covered, with 2% tolerance |
+
+Codecov reports without waiting for other CI statuses
+(`require_ci_to_pass: false`), because `CI Success` and the coverage statuses
+would otherwise wait on each other. On recent pull requests only `codecov/patch`
+has appeared; see [GitHub Rulesets](./rulesets#before-importing).
 
 See Codecov's [GitHub onboarding](https://docs.codecov.com/docs/github-2-getting-a-codecov-account-and-uploading-coverage)
 and [token setup](https://docs.codecov.com/docs/adding-the-codecov-token).

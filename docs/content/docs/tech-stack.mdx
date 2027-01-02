@@ -4,15 +4,19 @@ description: Every technology used in the Royal Glow platform and why it was cho
 icon: boxes
 ---
 
-Royal Glow is built for scale (20k–50k users), premium feel, and long-term maintainability by a single developer. Every technology choice is made with that constraint in mind.
+Royal Glow is built for a premium feel, several branches, and long-term
+maintainability by a single developer. Every technology choice is made with that
+constraint in mind. Exact versions live in each workspace's `package.json` and
+the committed `bun.lock`; this page names the major versions.
 
 <Info>
-  **Total monthly infrastructure cost at launch was designed to stay near free-tier levels.** The stack remains India-first (DPDP, IST, paise, GST 18%) and optimized so one developer can operate it with minimal overhead. CloudFront provides application edge delivery; Cloudflare remains DNS and R2 storage only.
+  **Infrastructure was chosen to stay near free-tier levels at launch.** The
+  stack is India-first (DPDP, IST, paise, GST per branch and SAC code) and kept
+  small enough for one developer to operate. CloudFront delivers the web and
+  admin apps; Cloudflare provides DNS, R2 storage and the invoice portal Worker.
 </Info>
 
 ## The Stack by Layer
-
-Browse each layer of the platform. Every choice below is in production use.
 
 <Tabs>
 
@@ -20,18 +24,15 @@ Browse each layer of the platform. Every choice below is in production use.
 
 | Layer | Technology | Why |
 | --- | --- | --- |
-| Runtime | **Bun** | Faster than Node.js for installs, test runs, and scripts |
-| Language | **TypeScript** (strict) | Type safety across the full stack — catches ~40% of bugs before tests run |
-| Framework | **Next.js 16.2.9** (App Router) | SSR, SSG, API routes, and React Server Components. `params`/`searchParams` are Promises in v16. |
-| UI | **React** | Component model, ecosystem |
-| Styling | **Tailwind CSS v4** | Utility-first, design tokens, fast iteration |
-| Components | **shadcn/ui** | Copy-paste Radix-based components — fully owned, zero runtime overhead |
-| Animation | **motion** (motion.dev) | Page transitions, staggered reveals, micro-interactions — free tier |
-| Monorepo | **Turborepo + Bun workspaces** | Bun manages packages; Turborepo handles task orchestration + incremental caching |
-
-<Info>
-  **Why shadcn/ui:** components are copy-pasted into your repo — you own 100% of the code. Built on Radix UI primitives for production-tested accessibility, with zero runtime overhead.
-</Info>
+| Package manager and scripts | **Bun** (`bun@1.4.5`) | Fast installs, scripts and test runs across workspaces |
+| Language | **TypeScript 7** (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) | Type safety across the full stack |
+| Framework | **Next.js 16** (App Router) for web, admin and CMS | SSR, SSG, route handlers and React Server Components. `params`/`searchParams` are Promises in v16. |
+| UI | **React 19** | Component model and ecosystem |
+| Styling | **Tailwind CSS v4** with shared brand tokens in `@rgss/ui` | Utility-first, design tokens, fast iteration |
+| Components | **shadcn/ui-style** app-local components on Radix primitives | Fully owned code with accessible primitives |
+| Animation | **motion** (motion.dev) | Page transitions and micro-interactions, respecting reduced motion |
+| Charts | **Recharts** (admin) | Dashboard and report charts |
+| Monorepo | **Turborepo + Bun workspaces** | Bun manages packages; Turborepo runs tasks with incremental caching |
 
 </Tab>
 
@@ -39,16 +40,22 @@ Browse each layer of the platform. Every choice below is in production use.
 
 | Tool | Role |
 | --- | --- |
-| **Neon PostgreSQL 16** | Serverless Postgres with branching — 1 project, 4 environment branches, free tier |
-| **Drizzle ORM** | Pure TypeScript, no runtime binary — portable across local development, AWS Lambda, and Render. |
-| **Better Auth** | Primary auth library — Google OAuth, RBAC plugin, session management |
-| **Better Auth Cloud** | Free dashboard, audit logs, user management UI |
+| **Neon PostgreSQL** | Serverless Postgres with branching — one project, four environment branches (`dev`, `test`, `pprd`, `prod`) |
+| **Drizzle ORM** and **drizzle-kit** | Pure TypeScript schema and queries, generated forward-only migrations |
+| **Neon serverless driver** | HTTP queries and `db.batch()` transactions from Lambda |
+| **Better Auth** | Google OAuth sign-in and sessions shared across `.theroyalglow.in` |
+| **Zod 4** | Every API input validated with `.safeParse()` against shared schemas in `@rgss/types` |
+| **Payload CMS v3** | Its own `cms` schema in the same Neon database, with its own migrations |
 
 <Warning>
-  **Why Drizzle over Prisma:** Drizzle is pure TypeScript with no runtime query-engine binary. That keeps Lambda packaging small and the data layer portable across local development, AWS, and the Render-hosted CMS.
+  **Why Drizzle over Prisma:** Drizzle is pure TypeScript with no runtime
+  query-engine binary. That keeps Lambda packaging small and the data layer
+  portable across local development, AWS, and the Render-hosted CMS.
 </Warning>
 
-Google OAuth only — no email/password. This eliminates credential stuffing, weak passwords, and reset flows. All salon customers in India have Google accounts.
+Google OAuth only — no email/password. This eliminates credential stuffing, weak
+passwords and reset flows. Branch roles are database relationships, re-read on
+every admin request.
 
 </Tab>
 
@@ -56,27 +63,33 @@ Google OAuth only — no email/password. This eliminates credential stuffing, we
 
 | Layer | Technology |
 | --- | --- |
-| Web + Admin Compute | **AWS Lambda (ARM64) + CloudFront** through SST `sst.aws.Nextjs`; OpenNext packages each Next.js app |
-| Infrastructure as Code | **SST v3** (`sst.config.ts`) |
-| Authoritative DNS | **Cloudflare DNS** — SST manages required ACM validation and web/admin alias records; no application compute |
-| CMS Hosting | **Render** (Singapore — `rgss-cms`, `cms.theroyalglow.in`) |
-| PDF Rendering | **Google Cloud Run** (`apps/invoicing`) |
-| Database | **Neon DB** (PostgreSQL, 4 branches) |
-| Realtime | **Ably** (6M messages/mo free) |
-| File Storage | **Cloudflare R2** (10 GB free, zero egress) |
-| Rate Limiting + Queue | **Upstash Redis + QStash**; Redis stores distributed API rate-limit state and QStash runs background jobs. Five-minute catalogue/availability caches are planned, not implemented. |
-| CMS | **Payload CMS v3** (self-hosted on Render, media to R2) |
+| Web + Admin compute | **AWS Lambda (ARM64) + CloudFront + S3** in `ap-southeast-1`, through SST `sst.aws.Nextjs` (OpenNext packages each app) |
+| Infrastructure as code | **SST** (`sst.config.ts`), deployed by `.github/workflows/deploy-aws.yml` with GitHub OIDC |
+| Authoritative DNS | **Cloudflare DNS** — SST manages the web/admin aliases and ACM validation records, DNS-only |
+| CMS hosting | **Render** (Singapore — `rgss-cms`, `cms.theroyalglow.in`) |
+| Invoice portal | **Cloudflare Workers** with Hono, D1, R2 and Durable Objects, behind Cloudflare Access (staging deployed) |
+| PDF rendering | **Takumi** (`takumi-pdf`) in the Worker's Durable Object, or **@react-pdf/renderer** in the Node renderer (`apps/invoice/src/node`) |
+| Database | **Neon** (PostgreSQL, 4 branches) |
+| Realtime | **Ably** with branch-scoped, revocable tokens |
+| File storage | **Cloudflare R2** — `rgss-uploads` (media), `rgss-invoices` (private PDFs), `rgss-backups` (private backups) |
+| Rate limiting + jobs | **Upstash Redis** (distributed rate limits) and **QStash** (scheduled and delayed jobs) |
 | Documentation | **Mintlify** — `docs.theroyalglow.in` |
+
+Service catalogue and availability reads go straight to Neon. A five-minute
+Upstash cache is planned, not implemented.
 
 </Tab>
 
-<Tab title="Email">
+<Tab title="Email & notifications">
 
 | Tool | Role |
 | --- | --- |
-| **Resend** | Transactional emails (invoices, booking confirmations) |
-| **React Email** | Email templates in React/TypeScript |
-| **Brevo** | Marketing/bulk emails with unsubscribe management |
+| **Resend** | Every email: booking changes, reminders, invoices with PDFs, reports, marketing messages |
+| **Web Push (VAPID)** | Browser push through the customer site's service worker |
+| **Slack webhook** | The Developer's all-branch daily and weekly summary |
+
+Email bodies are built as escaped HTML strings in the apps. Brevo was planned for
+marketing mail and is not integrated.
 
 </Tab>
 
@@ -84,41 +97,45 @@ Google OAuth only — no email/password. This eliminates credential stuffing, we
 
 | Tool | Purpose |
 | --- | --- |
-| **Biome + Ultracite** | Linting + formatting (replaces ESLint + Prettier — 100x faster) |
-| **Vitest** | Unit & integration testing |
-| **React Testing Library** | Component testing |
-| **Playwright** | End-to-end testing (5 browsers) |
-| **MSW** | API mocking (network-level, works in browser + Node) |
-| **k6** | Load testing (target: 50 concurrent on pprd) |
-| **Lighthouse CI** | Performance gate — ≥95 score required to merge |
-| **Trivy + Semgrep + Socket.dev** | Security scanning (deps, SAST, supply chain) |
-| **Husky + lint-staged** | Pre-commit hooks (lint + format on staged files) |
-| **Checkly** | Synthetic monitoring (real Playwright scripts in prod) |
+| **Biome** | Linting + formatting (replaces ESLint + Prettier) |
+| **Vitest** | Unit, component, property and live integration suites (separate configs) |
+| **React Testing Library** + jsdom | Component testing |
+| **fast-check** | Property-based tests |
+| **MSW** | Network-level API mocking |
+| **Playwright** | End-to-end tests (Chromium) for web and admin |
+| **Lighthouse** | Web performance and accessibility gate in CI |
+| **k6** + **OWASP ZAP** | Load test and passive security scan |
+| **Trivy**, **Socket**, **CodeQL**, `bun audit` | Dependency, supply-chain and code scanning |
+| **Husky + lint-staged** | Pre-commit formatting and lint on staged files |
+| **Checkly** | Synthetic checks (`tests/synthetic/`) |
+| **Renovate** | Dependency update PRs under a written policy |
 
 </Tab>
 
 <Tab title="Observability">
 
-| Layer | Tool | Free Tier |
-| --- | --- | --- |
-| Error monitoring | **Sentry** | 5k errors/mo |
-| Uptime + status + jobs + logs | **BetterStack** | 10 monitors, 1 GB logs/mo |
-| Product analytics | **PostHog** | 1M events/mo |
-| Heatmaps + session recordings | **Microsoft Clarity** | Free forever |
+| Layer | Tool |
+| --- | --- |
+| Error monitoring | **Sentry** — separate web and admin projects |
+| Uptime, status page and job heartbeats | **Better Stack** |
+| Product analytics | **PostHog** (after analytics consent) |
+| Heatmaps + session recordings | **Microsoft Clarity** (after analytics consent) |
+| Runtime logs | CloudWatch for Lambda, Render logs for the CMS, Workers logs for the invoice portal |
 
 </Tab>
 
-<Tab title="CRM & Leads">
+<Tab title="Marketing & Leads">
 
 | Tool | Role |
 | --- | --- |
-| **AiSensy** | WhatsApp lead management — shared team inbox, Meta Click-to-WhatsApp |
-| **Meta Pixel** | Browser-side event tracking |
-| **Meta Conversions API (CAPI)** | Server-side event tracking — reliable, unaffected by iOS privacy |
-| **Custom `/admin/leads`** | In-house lead pipeline — reads directly from Neon DB |
+| **Meta Pixel** | Browser-side events, after marketing consent |
+| **Meta Conversions API** | A server-side `Lead` client exists but no route calls it yet |
+| **Admin lead pipeline** | In-house pipeline reading directly from Neon |
 
 <Info>
-  **Why no external CRM:** all customer and booking data lives in Neon DB. An external CRM would require a continuous sync pipeline, creating two sources of truth. The CRM is built as admin views inside the app.
+  **Why no external CRM:** all customer and booking data lives in Neon. An
+  external CRM would need a continuous sync pipeline and create two sources of
+  truth, so the CRM is built as admin views inside the app.
 </Info>
 
 </Tab>
@@ -127,20 +144,18 @@ Google OAuth only — no email/password. This eliminates credential stuffing, we
 
 ## Design Principles
 
-- **Lighthouse gates:** performance ≥ 95; accessibility, best practices, and SEO = 100
+- **Lighthouse targets:** performance ≥ 95; accessibility, best practices, and SEO = 100
 - **Premium feel** — rich, high-end aesthetic matching the brand
-- **CloudFront-backed delivery** — static assets served near users; dynamic requests route to Lambda
+- **CloudFront-backed delivery** — static assets served near users; dynamic requests route to Lambda in Singapore, next to Neon
 - **Single developer** — tooling must minimise ops overhead
-- **₹0/month at launch** — every service on a free tier
+- **Free tiers at launch** — every external service starts on a free plan
 
 ## Technology Decision Log
-
-Key decisions where alternatives were seriously considered. Expand each to see what was rejected and why.
 
 <AccordionGroup>
 
 <Accordion title="Auth → Better Auth (rejected: Clerk, Auth.js)">
-Self-hosted, the Google consent screen shows **your** domain, and it ships a built-in RBAC plugin. Clerk and Auth.js were rejected on hosting/branding and missing native RBAC.
+Self-hosted, the Google consent screen shows **your** domain, and the data stays in your own Neon database. Clerk and Auth.js were rejected on hosting/branding and missing native RBAC.
 </Accordion>
 
 <Accordion title="ORM → Drizzle (rejected: Prisma)">
@@ -148,23 +163,27 @@ Drizzle is pure TypeScript with no runtime query-engine binary, keeping Lambda p
 </Accordion>
 
 <Accordion title="Database → Neon (rejected: Supabase, PlanetScale)">
-Git-like branching (10 free branches), serverless scale-to-zero, and all scheduled work driven via QStash HTTP routes.
+Git-like branching, serverless scale-to-zero, and all scheduled work driven via QStash HTTP routes that wake the compute.
 </Accordion>
 
 <Accordion title="Compute → AWS Lambda + CloudFront through SST">
-`apps/web` and `apps/admin` each deploy as an SST `sst.aws.Nextjs` component. OpenNext packages the application, Lambda runs SSR/API compute, and CloudFront delivers each app. Cloudflare remains authoritative DNS and R2 storage; Payload CMS stays on Render and invoicing stays on Cloud Run.
+`apps/web` and `apps/admin` each deploy as an SST `sst.aws.Nextjs` component. OpenNext packages the application, Lambda runs SSR/API compute, and CloudFront delivers each app. Payload CMS stays on Render. Cloudflare remains authoritative DNS and R2 storage.
+</Accordion>
+
+<Accordion title="Invoice portal → Cloudflare Workers">
+The portal is a separate, small app for Owners, Managers and the accountant. Workers, D1 and Durable Objects run it on the free plan, Cloudflare Access handles Google sign-in, and the private PDFs already live in R2.
 </Accordion>
 
 <Accordion title="Realtime → Ably (rejected: Pusher)">
-6M messages/mo free versus Pusher's 200k/day.
+A generous free tier and token capabilities that can be scoped to a person's branches and revoked.
 </Accordion>
 
 <Accordion title="Analytics → PostHog (rejected: Google Analytics)">
-DPDP Act concerns with GA. PostHog offers 1M events/mo plus feature flags.
+DPDP Act concerns with GA. PostHog offers product analytics plus feature flags.
 </Accordion>
 
 <Accordion title="Linting → Biome (rejected: ESLint + Prettier)">
-~100x faster, a single config file, and native TypeScript support.
+Much faster, a single config file, and native TypeScript support.
 </Accordion>
 
 </AccordionGroup>
@@ -176,7 +195,7 @@ DPDP Act concerns with GA. PostHog offers 1M events/mo plus feature flags.
   How these technologies fit together as a layered monorepo
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
-  The 53-table Drizzle schema running on Neon
+  The 59-table Drizzle schema running on Neon
 </Card>
   <Card title="System Design" href="/content/docs/system-design/index">
   High-level and low-level design documents

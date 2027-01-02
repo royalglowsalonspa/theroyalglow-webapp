@@ -1,6 +1,6 @@
 ---
 title: Bookings
-description: Customer endpoints to create, list, view, and cancel bookings.
+description: Customer endpoints to create, list, view, cancel, and reschedule bookings.
 icon: calendar
 ---
 
@@ -48,7 +48,8 @@ Validated by `createBookingSchema` (`@rgss/types`).
 | `startTime` | `string` | Yes | HH:mm (24-hour). |
 | `serviceIds` | `string[]` | Yes | At least one non-empty id. De-duplicated server-side; every id must be an existing, active service of the matching serviceType. |
 | `notes` | `string` | No | Max 500 characters. |
-| `leadId` | `string` | No | Optional Meta-ad lead id for attribution. |
+| `leadId` | `string` | No | Optional Meta-ad lead id. It sets the customer's first-touch source at onboarding; it doesn't link the lead to the booking. |
+| `idempotencyKey` | `string` (UUID) | No | Makes the request safe to retry. See below. |
 
 ```json
 {
@@ -79,6 +80,14 @@ booking number, and status.
 
 The booking number format is `BK-{branchCode}-{YYMM}-{H|S}-{5 digits}` —
 `H` for salon, `S` for spa.
+
+With an `idempotencyKey`, the key is stored with a fingerprint of the request
+(branch, type, date, time, services, notes and lead). Sending the same key again
+with the same details returns the booking already created, with `200` and
+status `pending`, and writes nothing. The same key with different details is
+`409 CONFLICT`. The booking dialog creates one key per selection and reuses it
+when the customer retries the same selection, so a lost response never creates
+a second booking.
 
 ### Errors
 
@@ -146,8 +155,14 @@ includes its `services` (the `booking_service` snapshot rows, ordered by
 **Minimum role:** `customer` (`requireSession`)
 
 ```http
-GET /api/bookings
+GET /api/bookings?status=confirmed
 ```
+
+### Query parameters
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `status` | `enum` | No | Only bookings with this status: `pending`, `confirmed`, `rejected`, `in_progress`, `completed`, `cancelled`, `no_show` or `rescheduled`. Any other value is `400`. |
 
 ### Response
 
@@ -282,10 +297,29 @@ GET /api/bookings/bk_8f2a1c9e4d
           "displayOrder": 0
         }
       ]
-    }
+    },
+    "terms": {
+      "cancel": { "late": false, "cutoffHours": 4 },
+      "reschedule": { "allowed": true, "remaining": 2, "cutoffHours": 1 }
+    },
+    "policyRevision": 3
   }
 }
 ```
+
+`terms` applies the branch's current booking rules to this booking, so the page
+can show them before the customer acts:
+
+- `cancel` is `null` when the booking can't be cancelled. Otherwise `late` says
+  whether the appointment is within the branch's cancellation cut-off
+  (`cutoffHours`). A late cancellation is allowed and never charged, but counted.
+- `reschedule` is `{ allowed: true, remaining, cutoffHours }`, or
+  `{ allowed: false, code, message }` with `code` `NOT_RESCHEDULABLE`,
+  `MAX_RESCHEDULES` or `WINDOW_PASSED`.
+
+`policyRevision` is the branch settings revision the terms come from; send it
+back when cancelling or rescheduling. Both are `null` when the branch has no
+valid settings.
 
 ### Errors
 
@@ -336,10 +370,12 @@ body is accepted.
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `reason` | `string` | No | Max 500 characters. Stored as the cancellation reason. |
+| `confirmedTerms` | `object` | No | `{ policyRevision, late }` as shown to the customer from `GET /api/bookings/[id]`. When they no longer match, the cancellation is refused. |
 
 ```json
 {
-  "reason": "Plans changed, will rebook next week."
+  "reason": "Plans changed, will rebook next week.",
+  "confirmedTerms": { "policyRevision": 3, "late": false }
 }
 ```
 
@@ -351,10 +387,15 @@ body is accepted.
   "data": {
     "id": "bk_8f2a1c9e4d",
     "status": "cancelled",
-    "cancelledAt": "2026-06-02T09:20:00.000Z"
+    "cancelledAt": "2026-06-02T09:20:00.000Z",
+    "late": false
   }
 }
 ```
+
+`late` is `true` when the cancellation fell within the branch's cut-off. It adds
+one to the customer's `late_cancellation_count`, which staff see in the CRM; no
+fee is ever charged.
 
 ### Errors
 
@@ -371,13 +412,135 @@ Booking does not exist or is not owned by the caller.
 </Accordion>
 <Accordion title="BOOKING_ALREADY_CANCELLED — 409">
 
-Booking is not in a cancellable status (`pending` or `confirmed`) — e.g. already
-`cancelled`, `completed`, `in_progress`, `no_show`, or `rejected`.
+The booking is already cancelled.
+
+</Accordion>
+<Accordion title="BOOKING_INVALID_STATUS_TRANSITION — 409">
+
+The booking is in another status that can't be cancelled: `completed`,
+`in_progress`, `no_show` or `rejected`.
+
+</Accordion>
+<Accordion title="BOOKING_TERMS_CHANGED — 409">
+
+`confirmedTerms` no longer matches: the branch's settings changed, or the
+appointment moved inside the cut-off. Show the new terms and ask again.
 
 </Accordion>
 <Accordion title="INTERNAL_ERROR — 500">
 
 Unexpected/transient failure. `retryable: true`.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## POST /api/bookings/[id]/reschedule
+
+Moves a booking owned by the signed-in customer to a new date and time. The
+booking keeps its id, status and services: a `pending` booking stays pending
+and a `confirmed` one stays confirmed. The `rescheduled` status is never set.
+
+**Minimum role:** `customer` (`requireSession`)
+
+```http
+POST /api/bookings/bk_8f2a1c9e4d/reschedule
+Content-Type: application/json
+```
+
+The branch's current rules decide whether the booking can move: only `pending`
+and `confirmed` bookings move, at most the branch's reschedule limit
+(`maxReschedulesPerBooking`, default 2), and not within its reschedule cut-off
+before the appointment (`rescheduleCutoffHours`, default 1 hour). The new slot must pass the same checks as a new
+booking: the branch open that day, inside its hours, on the 30-minute grid, after
+its lead time and within its booking window. The duration stays the booking's
+frozen total.
+
+When a confirmed booking's assigned person can't take the new time (leave, their
+weekly schedule, another booking), the move still succeeds: they are taken off
+the booking and it is listed for reassignment. A new no-show check is queued for
+the new time.
+
+### Request body
+
+Validated by `rescheduleBookingSchema`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `bookingDate` | `string` | Yes | YYYY-MM-DD. |
+| `startTime` | `string` | Yes | HH:mm (24-hour). |
+| `expectedPolicyRevision` | `integer` | No | The `policyRevision` the customer saw. A different current revision is refused. |
+
+```json
+{
+  "bookingDate": "2026-06-18",
+  "startTime": "15:30",
+  "expectedPolicyRevision": 3
+}
+```
+
+### Response
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "bk_8f2a1c9e4d",
+    "status": "confirmed",
+    "bookingDate": "2026-06-18T00:00:00.000Z",
+    "startTime": "15:30:00",
+    "endTime": "16:30:00",
+    "rescheduleCount": 1
+  }
+}
+```
+
+Sending the slot the booking already has returns it unchanged, without using a
+reschedule, so a retried request is safe.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+The body fails `rescheduleBookingSchema`.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+The booking doesn't exist or isn't the caller's.
+
+</Accordion>
+<Accordion title="BOOKING_INVALID_STATUS_TRANSITION — 409">
+
+The booking isn't `pending` or `confirmed`.
+
+</Accordion>
+<Accordion title="BOOKING_MAX_RESCHEDULES — 409">
+
+The booking has used all its reschedules.
+
+</Accordion>
+<Accordion title="BOOKING_RESCHEDULE_WINDOW_PASSED — 409">
+
+The appointment is within the branch's reschedule cut-off.
+
+</Accordion>
+<Accordion title="BOOKING_TERMS_CHANGED — 409">
+
+`expectedPolicyRevision` is no longer the branch's current revision.
+
+</Accordion>
+<Accordion title="BOOKING_SLOT_UNAVAILABLE — 409">
+
+The branch is closed on the new date, or the new slot breaks its hours, grid,
+lead time or booking window. The message says which.
+
+</Accordion>
+<Accordion title="BRANCH_SETTINGS_INCOMPLETE — 409">
+
+The branch has no valid booking settings.
 
 </Accordion>
 </AccordionGroup>

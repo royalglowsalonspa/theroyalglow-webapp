@@ -1,14 +1,14 @@
 ---
 title: Business Overview
-description: What Royal Glow is, the problem the platform solves, every module, who uses it, and how the business works — for any reader.
+description: What Royal Glow is, the problem the platform solves, every module, who uses it, and how the business works across its branches — for any reader.
 icon: briefcase
 ---
 
 <Info>
-  **In plain language:** Royal Glow is a premium salon and spa in Bengaluru. This
-  platform is its complete digital operations system — website, booking, admin
-  portal, billing, memberships, loyalty, CRM, marketing, and automation — all in
-  one connected product with a single source of truth.
+  **In plain language:** Royal Glow is a premium salon and spa in Bengaluru with
+  more than one branch. This platform is its complete digital operations system —
+  website, booking, admin portal, billing, memberships, loyalty, CRM, marketing,
+  and automation — all in one connected product with a single source of truth.
 </Info>
 
 Royal Glow Salon & Spa is a premium salon and spa in Bengaluru, India. This
@@ -28,22 +28,25 @@ polished, and trustworthy.
 | Fact | Detail |
 | --- | --- |
 | Business | Royal Glow Salon & Spa |
-| Location | Rayasandra, Bengaluru, Karnataka, India (single branch at launch, multi-branch ready) |
+| Location | Bengaluru, Karnataka, India |
+| Branches | Rayasandra (operational) and Marathahalli (opening soon) in the seed data; more, including franchises, can be added without code changes |
 | Website | theroyalglow.in |
-| Reputation | 4.9★ on Google with 86 reviews |
-| Hours | Mon–Fri 10:00–21:00, Sat–Sun 10:00–22:00 |
+| Default hours | Mon–Fri 10:00–21:00, Sat–Sun 10:00–22:00 (each branch sets its own) |
 
 ## The problem it solves
 
 Most salons juggle a notebook for bookings, a separate billing app, a
 spreadsheet for customers, and WhatsApp for marketing. Information lives in
-different places, nothing reconciles, and reporting is guesswork.
+different places, nothing reconciles, and reporting is guesswork. With more than
+one branch it gets worse: who sold a membership, where it was used, and which
+branch's tax number goes on the invoice.
 
 Royal Glow replaces all of that with **one connected platform**. When a service
-is completed, the same action confirms the booking, creates a GST-compliant
-invoice, awards loyalty points, updates the customer's lifetime value, and feeds
-the day's revenue report. There is a single source of truth, so the owner can
-trust the numbers and the team spends less time on admin.
+is completed, the same action confirms the payment, issues the branch's GST
+invoice, awards loyalty points, updates the customer's lifetime value, records
+anything one branch owes another, and feeds the day's revenue report. There is a
+single source of truth, so the owner can trust the numbers and the team spends
+less time on admin.
 
 <Info>
   The guiding principle: a customer or staff member should never have to enter
@@ -53,52 +56,51 @@ trust the numbers and the team spends less time on admin.
 
 ## The modules
 
-The platform is made of modules that work together. Each one is a clear part of
-the business.
-
 | Module | What it does in plain language |
 | --- | --- |
-| **Customer website** | The public face — homepage, services, prices, offers, about, contact, blog, FAQ. Where customers discover the salon and start a booking. |
-| **Booking** | The online appointment system. Customers book through a simple 4-step dialog; staff confirm and assign it. |
-| **Admin portal** | The internal tool the team uses to run the day — managing bookings, customers, billing, and everything else. Access depends on your role. |
-| **CRM** | The customer database — profiles, visit history, spend, tags, and notes. Helps the team understand and look after each customer. |
-| **Billing & invoicing** | Generates branded, GST-compliant invoices, emails them as PDFs, and keeps records ready for the accountant. |
-| **SPA memberships** | Prepaid packages of spa hours (Silver, Gold, Platinum) that customers buy and draw down over time. |
-| **Loyalty (gems)** | A rewards programme. Customers earn "gems" on what they spend and redeem them against catalogue services. |
-| **Marketing & leads** | Captures prospects from Meta/Instagram ads, tracks them through a pipeline, and connects to WhatsApp for follow-up. |
-| **Scheduling** | Staff working hours and leave requests, so bookings only land on available people. |
-| **Notifications** | Keeps customers and staff informed by web push and email (confirmations, reminders, alerts). |
-| **Analytics** | Reports on revenue, services, spa, staff performance, and where customers come from. |
+| **Customer website** | The public face — homepage, services, prices, offers, gallery, about, contact, blog, FAQ. Where customers discover the salon and start a booking. |
+| **Booking** | The online appointment system. Customers pick a branch and book through a simple 4-step dialog; the branch confirms and assigns the right person. |
+| **Admin portal** | The internal tool the team uses to run each branch — bookings, customers, billing, staff and everything else, one branch at a time. Access depends on your role at that branch. |
+| **Branches** | Each branch has its own hours, booking rules, tax rates, staff, closures and reports. |
+| **CRM** | The shared customer database — profiles, visit history, tags, and notes — with money kept private to each branch. |
+| **Billing & invoicing** | GST invoices from each branch, with its own invoice numbers and tax rates, PDFs and email. |
+| **Invoice portal** | A separate site for each branch's Owner, Manager and chartered accountant to review invoices and download registers. |
+| **SPA memberships** | Prepaid pools of spa hours, sold at a negotiated price and used at any branch. |
+| **Loyalty (gems)** | A rewards programme. Customers earn "gems" on what they spend and redeem them for catalogue services at any branch. |
+| **Settlements** | Monthly statements of what branches owe each other when memberships or gems are used at another branch. |
+| **Marketing & leads** | Captures prospects from Meta/Instagram ads and tracks them through a pipeline. |
+| **Scheduling** | Staff working hours and leave, so bookings only land on people who can take them. |
+| **Notifications** | Keeps customers and staff informed in the app, by web push and by email. |
+| **Content (CMS)** | Payload CMS, where the team edits services, prices, offers, the blog, gallery and other website content. |
 
 Each of these has a full reference in the [Features](/content/docs/features/index) section.
 
 ## Who uses it
 
-There are two broad groups of people: **customers** and the **salon team**. The
-team is split into roles, and each role sees only what it needs.
+There are two broad groups of people: **customers** and the **salon team**.
 
 ### Customers
 
 Anyone who books a service. They use the website and their own account to browse
-services, book appointments, manage memberships, and track loyalty gems. They
-never see the admin portal.
+services, book appointments, follow their membership, and track loyalty gems.
+One account works at every branch. They never see the admin portal.
 
-### The team (six roles)
+### The team
 
-The platform uses six access levels, each with more capability than the one
-before it.
+Team roles belong to a branch: a person is the Receptionist *at* Rayasandra, or
+the Manager *of* two branches. Each person sees only the branches they work at.
 
 | Role | In plain language | Typical access |
 | --- | --- | --- |
-| **Customer** | The end user booking services. | Public website + their own account |
-| **Staff** (Stylist / Therapist) | Performs the services. | Only their own appointments and their own leave |
-| **Receptionist** | Runs the front desk and the day. | Bookings, billing, memberships, CRM, leads, leave approvals |
-| **Manager** | Oversees operations. | Everything a receptionist can do, plus prices, offers, reports, staff, and settings |
-| **Owner** | Runs the business. | Everything a manager can do, plus managing user accounts |
-| **Developer** | Maintains the software. | Full access, plus integrations and system logs |
+| **Staff** (Stylist / Therapist) | Performs the services at one branch. | Their own schedule and leave |
+| **Receptionist** | Runs the front desk of one branch. | Bookings, walk-ins, checkout, memberships, customers, leads, leave approvals |
+| **Manager** | Runs one or more branches. | Everything reception does, plus Stylists and Therapists, schedules, closures and reports; edits services and offers in Payload CMS |
+| **Owner** | Owns one or more branches. | Everything a manager does at their branches, plus choosing the Manager and Receptionist, and settlement statements |
+| **Developer** | Maintains the software. | Every branch, plus branch setup, booking settings, tax rates, integrations and logs |
 
 The full breakdown of what each role can and cannot do is in the
-[Admin & Staff Guide](/content/docs/product/admin-staff-guide).
+[Admin & Staff Guide](/content/docs/product/admin-staff-guide) and
+[Branches & Roles](/content/docs/features/branches).
 
 ## How the business works
 
@@ -106,34 +108,35 @@ The full breakdown of what each role can and cannot do is in the
 
 | Source | How it works |
 | --- | --- |
-| **Services** | The core income — haircuts, facials, massages, and so on. Paid at the counter after the service (cash, UPI, or card). There is no online payment gateway at launch. |
-| **SPA memberships** | Customers buy a block of spa hours upfront (e.g. 15 hours for ₹15,000) and use them across multiple visits over 90 days. |
+| **Services** | The core income — haircuts, facials, massages, and so on. Paid at the counter after the service by cash, UPI, card, or a split of two. There is no online payment gateway. |
+| **SPA memberships** | Customers buy a pool of spa hours upfront at a price agreed at the counter (for example 8 hours for ₹10,000) and use them across visits until the expiry date. |
 | **Loyalty (gems)** | Not a payment, but a retention tool — customers earn gems on spend and redeem them for services, encouraging repeat visits. |
 
 ### How a typical visit flows
 
 <Steps>
 <Step title="Book">
-A customer books online (or walks in, and the receptionist creates the booking).
+A customer picks a branch and books online, or walks in and reception creates
+the booking.
 </Step>
 <Step title="Confirm">
-The front desk confirms the booking and assigns the right staff member.
+The branch confirms the booking and assigns the person who will do it.
 </Step>
 <Step title="Service">
-The service is performed.
+Reception starts the booking when the customer sits down, and the service is
+performed.
 </Step>
 <Step title="Checkout">
-At checkout, the receptionist takes payment, and the system generates the invoice and awards gems.
+Reception takes payment, and the system issues the branch's invoice and awards
+gems.
 </Step>
 <Step title="After">
-The invoice is emailed to the customer; their profile and the day's reports update automatically.
+The invoice is emailed to the customer; their profile and the branch's reports
+update automatically.
 </Step>
 </Steps>
 
 ## Key facts to remember
-
-These rules apply everywhere in the product. They reflect that Royal Glow is an
-India-first business.
 
 <AccordionGroup>
 <Accordion title="Currency is INR (stored in paise)">
@@ -141,8 +144,14 @@ All prices are in Indian Rupees. Internally money is stored in **paise** (₹1 =
 100 paise) to avoid rounding errors; it's only converted to rupees for display.
 </Accordion>
 <Accordion title="Prices include GST">
-Every price shown to a customer already includes **18% GST**. The invoice shows
-the tax split, but the customer pays exactly the displayed price.
+Every price shown to a customer already includes GST. Each branch has its own
+rates per service type (SAC code), set by the Developer after the tax review.
+The invoice shows the tax split, but the customer pays exactly the displayed
+price.
+</Accordion>
+<Accordion title="Prices and offers are the same everywhere">
+Every branch charges the same prices and runs the same offers. A branch can
+choose not to offer a service.
 </Accordion>
 <Accordion title="Indian formatting">
 Money shows in Indian grouping (₹1,00,000.00) and dates as DD/MM/YYYY.
@@ -150,9 +159,9 @@ Money shows in Indian grouping (₹1,00,000.00) and dates as DD/MM/YYYY.
 <Accordion title="IST timezone">
 All times are Indian Standard Time. Timestamps are stored in UTC and displayed in IST.
 </Accordion>
-<Accordion title="₹0/month infrastructure at launch">
-The platform runs entirely on free service tiers, so there are no monthly
-software bills when the business starts.
+<Accordion title="Built on free tiers">
+External services are chosen to run on free tiers at launch, so the platform
+starts with minimal monthly software bills.
 </Accordion>
 </AccordionGroup>
 

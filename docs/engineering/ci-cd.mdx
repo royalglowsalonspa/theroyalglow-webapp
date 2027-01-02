@@ -1,41 +1,59 @@
 ---
 title: CI/CD
-description: Required checks, promotion workflows, and deployment boundaries.
+description: The workflows, what triggers them, the aggregate checks, and how promotion reuses them.
 icon: gauge
 ---
 
-## Fast-forward promotions
-
-Run **Promote validated commit** from `dev`. It validates one immutable commit, advances `test` and `pprd` in sequence, and requires explicit production confirmation by katbose before advancing `prod`. The same SHA and commit messages reach every branch. CI, CodeQL, Integration, and Load/Security are reusable workflows; they also validate PRs into dev. Direct force-pushes and promotion merge commits are prohibited.
-
-The Payload advisory exception is restricted to GHSA-jg8r-5jh2-v2xj on version 3.88.0; all other findings fail CI. Missing integration/load prerequisites still produce explicit skips.
+Every validation workflow runs on pull requests into any of the four branches and
+is also callable, so **Promote validated commit** reruns the same checks on the
+exact commit it promotes. [Testing](/content/docs/testing) describes what each
+job checks.
 
 ## Workflow map
 
-| Workflow                | Trigger                                         | Purpose                                                                           |
-| ----------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
-| `CI`                    | PRs to all long-lived branches; pushes to `dev` | Path-aware app builds, lint, typecheck, tests, audit, Lighthouse, and drift gates |
-| `Integration & E2E`     | PRs to `test`, `pprd`, `prod`                   | Database integration and Playwright validation                                    |
-| `Load & Security`       | PRs to `pprd`, `prod`                           | Trivy plus optional k6 and ZAP against pre-production                             |
-| `CodeQL`                | All PRs, pushes to `prod`, weekly               | JavaScript/TypeScript security analysis                                           |
-| `Release Please`        | Pushes to `dev` and `prod`; explicit dispatch | Prepare release PR on dev; publish after production promotion                       |
-| `Deploy AWS Production` | Pushes to `prod`                                | Production deployment through AWS OIDC                                            |
+| Workflow | Triggers | Purpose |
+| --- | --- | --- |
+| `CI` (`ci.yml`) | PRs to `dev`, `test`, `pprd`, `prod`; push to `dev`; called by promotion | Per-app lint, types, tests and builds; repository lint and types; unit coverage; `bun audit`; Lighthouse; drift and design gates |
+| `Integration & E2E` (`integration.yml`) | PRs to the four branches; dispatch; called by promotion | Live suites and Playwright against a throwaway PostgreSQL 18 on the runner |
+| `Load & Security` (`load-test.yml`) | PRs to the four branches; dispatch; called by promotion | k6 and passive OWASP ZAP against a web build on the runner; Trivy filesystem scan |
+| `CodeQL` (`codeql.yml`) | PRs to the four branches; push to `prod`; Mondays 03:17 UTC; dispatch; called by promotion | JavaScript/TypeScript analysis with `security-extended` queries |
+| `Promote validated commit` (`promote.yml`) | Dispatch from `dev` | Reruns the checks and fast-forwards `test`, `pprd` and `prod` |
+| `Deploy AWS` (`deploy-aws.yml`) | Push to `prod` on app paths; dispatch with `git_ref`; dispatched by promotion | `sst deploy` of web and admin |
+| `Release Please` (`release-please.yml`) | Push to `dev` and `prod`; dispatch | Release pull request on `dev`; publication after promotion |
+| `Migrate`, `CMS migrate` | Dispatch per environment | Drizzle and Payload migrations |
+| `Register QStash Schedules` | Dispatch from `prod` | Register, verify or probe production schedules |
+| Backups (`weekly-backup.yml`, `monthly-backup-test.yml`, `pre-migration-backup.yml`) | Schedule or dispatch | Database capture and isolated restore |
+| `Backup verify CI` (`backup-verify-ci.yml`) | PRs touching the backup workflows or `scripts/backup` | Exercises capture, restore and manifest checks with fixtures |
+| `Replicate Prod to pprd` | Daily 01:00 UTC; dispatch | Resets and anonymises `pprd` (skips while unconfigured) |
+| `Renovate schedule` | Monday, Wednesday, Friday 00:00 UTC | Requests a hosted Renovate run |
 
-## Stable required checks
+None of the validation workflows needs a hosted test database or pre-production
+URL: the integration, browser, load and ZAP jobs build their own database and
+servers on the runner.
 
-Rulesets require aggregate jobs rather than every conditional job:
+## Aggregate checks
 
-- `CI Success`
-- `Integration Success` on promotion branches
-- `Load & Security Success` on `pprd` and `prod`
+Each validation workflow ends in one aggregate job, so rulesets can require a
+stable name instead of every conditional job:
 
-Each aggregate accepts only `success` or an intentional `skipped` result. A failure
-or cancellation fails the aggregate. External required checks are CodeQL, Socket,
-and Codecov project and patch coverage.
+| Aggregate | Passes when |
+| --- | --- |
+| `CI Success` | Every CI job succeeded or was skipped because its paths didn't change |
+| `Integration Success` | The live suites, web journeys and signed admin journeys all succeeded |
+| `Load & Security Success` | The runtime checks and the Trivy scan both succeeded |
 
-Integration/E2E needs `DATABASE_URL_TEST`. k6 and ZAP need `PPRD_URL`. Their
-preflight jobs emit an explicit notice when infrastructure is not configured;
-Trivy remains a hard gate regardless.
+A failure or cancellation fails the aggregate. When a workflow runs inside
+`promote.yml`, GitHub names its checks after the calling job, so the promotion
+reports `ci / CI Success`, `codeql / Analyze (javascript-typescript)`,
+`integration / Integration Success` and `load-security / Load & Security Success`.
+The environment rulesets name those prefixed checks.
+
+External checks reported on pull requests: `Socket Security: Pull Request Alerts`,
+`Socket Security: Project Report` and `codecov/patch`. `codecov/project` was
+missing on recent pull requests, including #320.
+
+`bun audit` runs with no allowlist or severity filter; the old Payload advisory
+exception has been removed.
 
 ## Local verification
 
@@ -44,5 +62,9 @@ bun install --frozen-lockfile
 bun run lint
 bun run typecheck
 bun run test:coverage
+bun audit
 bun run mcp:doctor
 ```
+
+`mcp:doctor` checks the generated MCP client configurations against
+`scripts/mcp/sources.json`.

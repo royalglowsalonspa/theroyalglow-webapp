@@ -1,0 +1,286 @@
+---
+title: Staff, Roles & Scheduling
+description: Admin endpoints for Users & Roles, the Staff page, weekly schedules, leave and the staff self-service portal.
+icon: calendar-clock
+---
+
+These admin endpoints run on `admin.theroyalglow.in` (no `/admin` prefix) and,
+apart from the `/api/me/*` self-service routes, act on the **active branch**
+(`requireBranchRole`). People from another branch are never listed, and writes
+carry `branchId`, the branch the page was rendered for (`409
+BRANCH_CONTEXT_CHANGED` after a switch).
+
+<Info>
+  **Roles and titles are separate.** A person's role (`user.role`: staff,
+  receptionist, manager, owner, developer) decides what they may do; a staff
+  profile's title (Stylist or Therapist) decides what work they can be assigned.
+  The Owner, Manager and Receptionist are chosen in Users & Roles; Stylists and
+  Therapists are added and removed on the Staff page. Every change re-reads
+  roles from the database, never the session's copy, and is audited.
+</Info>
+
+## Users & Roles
+
+### GET `/api/users/branch-roles`
+
+Who holds the active branch's Owner, Manager and Receptionist roles, and which
+of them the caller may change. The screen sends the current holder back as
+`expectedHolderId` when it changes one.
+
+**Minimum role:** `owner` at the active branch
+
+```json
+{
+  "success": true,
+  "data": {
+    "branch": { "id": "br_rayasandra01", "name": "Rayasandra", "code": "RS", "status": "operational" },
+    "owner": { "id": "usr_owner01", "name": "Roshini", "email": "roshini@example.com", "phone": "+919812345678" },
+    "manager": null,
+    "receptionist": { "id": "usr_rec01", "name": "Divya", "email": "divya@example.com", "phone": null },
+    "can": { "setOwner": false, "setManager": true, "setReceptionist": true }
+  }
+}
+```
+
+### GET `/api/users?search=…`
+
+Looks people up by name, email or phone (at least 3 characters, up to 10 matches)
+and says, for each, which roles they could be given at the active branch, or why
+not. A match never says which other branch someone works at.
+
+**Minimum role:** `owner` at the active branch
+
+The response is `{ branchId, users: [{ id, name, email, phone, here, actions,
+note }] }`: `here` is their role at this branch, `actions` the changes the caller
+could make, and `note` the reason when there are none.
+
+### POST `/api/users`
+
+Changes who holds a role at the active branch, in one transaction.
+
+**Minimum role:** `owner` at the active branch. Setting the Owner is the
+Developer's alone.
+
+| `kind` | Body | Who |
+| --- | --- | --- |
+| `set_owner` | `branchId`, `userId`, `expectedHolderId` | The Developer |
+| `set_manager` | `branchId`, `userId`, `expectedHolderId` | The branch's Owner or the Developer |
+| `set_receptionist` | `branchId`, `userId`, `expectedHolderId` | The branch's Owner or the Developer |
+| `remove` | `branchId`, `userId` | The branch's Owner or the Developer |
+
+`expectedHolderId` is the current holder the screen showed (`null` for none);
+when someone else changed the role meanwhile, the change is refused. The
+database keeps the role rules: an Owner owns a branch, a Manager manages one
+with an active profile, a Receptionist works at one with an active profile, and
+only one account is the Developer. A change that breaks them is refused.
+
+```json
+{
+  "success": true,
+  "data": {
+    "changed": true,
+    "liveUpdates": "stopped",
+    "reassignments": 2
+  }
+}
+```
+
+`reassignments` counts the replaced or removed person's confirmed bookings still
+to come at the branch, now listed for reception to reassign. `liveUpdates` is the
+realtime revocation for anyone who lost access (`stopped`, `retrying`,
+`not_configured` or `none`).
+
+<Note>
+  Nobody changes their own role, and nobody gives a role at or above their own.
+  Only the Developer makes someone an Owner; the old Owner returns to Customer
+  when they own no other branch. Nobody can give the Developer role or change the
+  Developer in the app: replacing the Developer is a one-transaction database
+  runbook in `knowledge-base/authentication.md`.
+</Note>
+
+## Staff
+
+### GET `/api/staff`
+
+The active branch's working staff for the assignment pickers:
+`{ branchId, staff: [{ id, name, designation }] }`.
+
+**Minimum role:** `receptionist` at the active branch
+
+Ask about a slot to get a `busy` reason for each person who can't take it (on
+leave, booked then, or still with another customer):
+
+| Query | Asks about |
+| --- | --- |
+| `booking=<id>` | That booking's own slot (a booking at another branch is `404`) |
+| `minutes=<n>&kind=salon\|spa` | A session starting now |
+| `minutes=<n>&kind=salon\|spa&date=YYYY-MM-DD&start=HH:MM` | A session booked ahead |
+
+A busy reason explains; the database still decides when the assignment is
+written.
+
+### POST `/api/staff`
+
+Adds a person, found with `GET /api/staff/candidates`, as a Stylist or Therapist
+at the active branch: role, profile, branch and audit entry in one transaction.
+Re-adding someone who was removed reactivates their earlier profile.
+
+**Minimum role:** `manager` at the active branch
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The rendered branch. |
+| `userId` | `string` | Yes | The person to add. |
+| `designation` | `enum` | Yes | `stylist` or `therapist`. |
+| `specialization` | `string` | No | Shown on their profile. |
+
+`201 Created` with `{ changed, liveUpdates }`.
+
+### GET `/api/staff/candidates?search=…`, GET `/api/staff/all`
+
+`candidates` finds existing accounts by name, email or phone (at least 3
+characters, up to 10) and says whether each can be added at the active branch:
+`{ branchId, people: [{ id, name, email, phone, available, reason }] }`. It never
+returns money, history or which other branch someone works at. A person without
+an account isn't found: they sign in once at theroyalglow.in first. `all` lists
+everyone who works at the branch, with their titles, for the Staff page.
+
+**Minimum role:** `manager` at the active branch
+
+### GET and PATCH `/api/staff/[id]`
+
+`GET` returns one staff member with their upcoming assignments. `PATCH` edits
+their profile:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `branchId` | `string` | Required: the rendered branch. |
+| `designation` | `enum` | `stylist` or `therapist`. Only a Stylist or Therapist changes title; the Manager and Receptionist follow their role. |
+| `phone` | `string` or `null` | Up to 20 characters. |
+| `bio` | `string` or `null` | Up to 1,000 characters. |
+| `specialization` | `string` | |
+| `hireDate` | `date` or `null` | |
+| `serviceIds` | `string[]` | The services they perform. |
+
+**Minimum role:** `manager` at the active branch. A Manager edits Stylists and
+Therapists only (`403` otherwise).
+
+### PUT `/api/staff/[id]/services`
+
+Replaces the services a person performs: `{ branchId, serviceIds }`. Answers
+`{ staffId, serviceIds }`.
+
+### POST `/api/staff/[id]/remove`
+
+Removes a Stylist or Therapist from the active branch: their profile is
+deactivated, they return to Customer and are signed out, in one transaction.
+Their account, customer data and history stay. Their confirmed bookings still to
+come are listed for reassignment. The Manager and Receptionist are removed in
+Users & Roles instead (`400`).
+
+**Minimum role:** `manager` at the active branch
+
+## Weekly schedule
+
+### GET `/api/schedule?weekStart=YYYY-MM-DD`
+
+The active branch's weekly grid: everyone who works there, their hours for each
+day, leave and booking counts, and the branch's own business hours for the time
+picker. The week defaults to the current one, starting on Sunday. A day another
+branch holds for a shared Manager shows as "elsewhere", without hours or the
+other branch's name. Booking counts are this branch's only.
+
+**Minimum role:** `manager` at the active branch
+
+### PUT `/api/schedule`
+
+Sets one person's seven-day week at the active branch.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The rendered branch. |
+| `staffId` | `string` | Yes | The staff member. |
+| `entries` | `array` | Yes | Exactly seven `{ dayOfWeek, isWorking, startTime, endTime }`; `dayOfWeek` 0 = Sunday. Times `HH:MM`, `null` on a day off; the start is before the end. |
+
+Saving takes the person off their bookings still to come, at every branch, that
+the new week no longer covers: confirmed ones are listed for reassignment,
+pending ones lose their tentative assignee. The answer is
+`{ ok: true, reassignments }`, the number of confirmed bookings that now need
+someone else.
+
+When a person has a row for a weekday, a confirmed booking of theirs that day
+must be at that row's branch and within its hours; the database refuses an
+assignment outside it. Without a row they work the branch's opening hours.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="SCHEDULE_DAY_ELSEWHERE — 409">
+
+A shared Manager already works at another branch that day, so this branch can't
+claim it; or their schedule changed while it was being edited.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+The staff member doesn't work at the active branch.
+
+</Accordion>
+</AccordionGroup>
+
+## Leave
+
+### GET `/api/leave?status=…`
+
+Leave requests of people who work at the active branch:
+`{ branchId, leave: [ … ] }`. `status` filters by `pending`, `approved` or
+`rejected`.
+
+**Minimum role:** `receptionist` at the active branch
+
+### PATCH `/api/leave/[id]`
+
+Decides a pending request.
+
+| Body | Effect |
+| --- | --- |
+| `{ "action": "approve", "branchId": "…" }` | Approves it. The person is taken off that day's bookings at every branch in the same transaction; the response lists this branch's confirmed ones, now waiting for someone else. |
+| `{ "action": "reject", "branchId": "…", "rejectionReason": "…" }` | Rejects it, with a reason of 1–500 characters shown to the person. |
+
+The person is notified either way. Nobody decides their own leave, and a
+Manager's leave needs the branch's Owner or the Developer (`403`). When two
+people decide at once, one wins and the other gets `409 LEAVE_ALREADY_DECIDED`.
+The response is `{ leave, conflicts }`.
+
+**Minimum role:** `receptionist` at the active branch
+
+Only approved leave blocks a person's bookings; a pending request doesn't.
+
+## Staff self-service
+
+These are the staff portal's own routes, for the signed-in person's staff
+profile. A Staff member can reach only `/me` pages and these routes.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/me/schedule` | Their own weekly schedule: `{ schedule }`. |
+| `GET /api/me/leave` | Their own leave requests: `{ leave }`. |
+| `POST /api/me/leave` | Asks for a day off: `{ leaveType, date, reason? }`, with `leaveType` `sick`, `casual`, `personal` or `other` and a reason up to 500 characters. Starts `pending`. A second request for the same date is `409`. |
+| `DELETE /api/me/leave/[id]` | Withdraws one of their own pending requests by deleting it. A decided request can't be withdrawn (`404`). |
+
+**Minimum role:** `staff`. An account without a staff profile gets `404`.
+
+<Note>
+  Submitting a leave request notifies nobody: reception sees it in the leave
+  queue. Only the decision notifies the person, and since browsers don't
+  subscribe to web push, the notification appears only in their in-app list.
+</Note>
+
+<Warning>
+  A Staff member can't load that list in the admin app. The admin
+  `GET /api/notifications` handler allows `staff`, but the middleware's route
+  table (`ROUTE_MIN_LEVEL` in `apps/admin/src/lib/rbac.ts`) has no entry for it,
+  so it falls under the Receptionist default and answers 403 to a Staff member's
+  notification bell. The same notifications are readable on
+  `theroyalglow.in/notifications`.
+</Warning>

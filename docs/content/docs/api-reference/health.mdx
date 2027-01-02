@@ -11,10 +11,17 @@ A liveness/health probe used by BetterStack, CI, and load balancers.
   endpoint, `GET /api/health` does **not** use the `{ success, data }` envelope —
   it returns its own documented `HealthStatus` contract and its own status codes.
   The response always sends `Cache-Control: no-store` and an `X-Health-Status`
-  header. The admin app exposes an identical probe at
-  `admin.theroyalglow.in/api/health`; this page documents the customer probe on
-  `theroyalglow.in`.
+  header. This page documents the customer probe on `theroyalglow.in`; the
+  admin probe is simpler (see below).
 </Info>
+
+## Admin probe
+
+`GET https://admin.theroyalglow.in/api/health` pings only the database and
+answers `{ "status": "healthy" }` with `200`, or `{ "status": "unhealthy" }` with
+`503`. It has no checks, version or uptime fields. The admin middleware skips
+this path, so it needs no session. Deploy AWS's health gate and the
+Better Stack monitor call both probes.
 
 ## GET /api/health
 
@@ -52,7 +59,7 @@ This endpoint takes no parameters.
 | --- | --- | --- | --- |
 | `status` | `enum` | Yes | Overall status: healthy, degraded, or unhealthy. |
 | `timestamp` | `string` | Yes | ISO-8601 timestamp of the check. |
-| `version` | `string` | Yes | Commit SHA from COMMIT_SHA, or "unknown" if unset. |
+| `version` | `string` | Yes | Commit SHA from `COMMIT_SHA`, or `"unknown"` if unset. The production deploy doesn't set it, so production reports `"unknown"`. |
 | `uptime` | `number` | Yes | Process uptime in seconds (0 if unavailable). |
 | `checks.database` | `object` | Yes | The database component check: `{ status, latencyMs, message? }`. |
 | `checks.redis` | `object` | Yes | The Redis component check: `{ status, latencyMs, message? }`. |
@@ -76,6 +83,10 @@ The dependency is configured but unreachable or errored. A `message` explains wh
 The dependency is not configured, so it was not checked. **Redis** reports
 `skip` when `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN` are unset; **R2**
 reports `skip` when `NEXT_PUBLIC_R2_PUBLIC_URL` is unset.
+
+The Redis check calls the Upstash REST `/ping`; the R2 check sends `HEAD` to
+`{NEXT_PUBLIC_R2_PUBLIC_URL}/.health`, an object kept in the media bucket for
+this purpose.
 
 </Accordion>
 </AccordionGroup>

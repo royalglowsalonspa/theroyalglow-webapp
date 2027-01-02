@@ -8,6 +8,7 @@ keywords:
   - salon platform
   - documentation
   - booking system
+  - multi-branch
   - Bengaluru
 ---
 
@@ -18,15 +19,15 @@ keywords:
   <p className="rg-hero-title">Everything that runs the salon, documented in one place.</p>
 
   <p className="rg-hero-lead">
-    Bookings, billing, memberships, loyalty, CRM, scheduling, and the automation behind
-    them. Written for engineers and operators alike — every page opens in plain language
-    before it goes deep.
+    Bookings, billing, memberships, loyalty, CRM, scheduling, branches, and the automation
+    behind them. Written for engineers and operators alike — every page opens in plain
+    language before it goes deep.
   </p>
 
   <ul className="rg-facts">
-    <li>60 pages</li>
-    <li>38 database tables</li>
-    <li>19 background jobs</li>
+    <li>Multi-branch</li>
+    <li>59 database tables</li>
+    <li>28 background jobs</li>
     <li>India-first</li>
   </ul>
 </div>
@@ -40,12 +41,12 @@ keywords:
   </Card>
 
   <Card title="Run it locally" icon="terminal" href="/content/docs/getting-started">
-    Install the monorepo and boot every app. Everything builds with zero secrets
-    configured, so you can be running in minutes.
+    Install the monorepo, configure the app you are changing, and start it on your
+    machine.
   </Card>
 
   <Card title="Go deeper on the build" icon="layers" href="/content/docs/architecture">
-    Architecture, the 53-table data model, and the API reference — how the system is
+    Architecture, the 59-table data model, and the API reference — how the system is
     actually put together.
   </Card>
 
@@ -60,13 +61,19 @@ keywords:
 Royal Glow Salon & Spa is a premium beauty and wellness business in Bengaluru,
 India. This platform is its full digital operations system — a single,
 integrated product covering the customer-facing website and booking experience,
-the staff and admin portal, and all the automation behind the scenes.
+the staff and admin portal, the invoice portal for owners and the accountant,
+and all the automation behind the scenes.
+
+The platform supports several branches. Customers, their gems and their SPA
+memberships are shared by every branch; bookings, invoices, reports and staff
+belong to one branch, and each person on the team sees only the branches they
+work at.
 
 ## Find your way around
 
 <Columns cols={3}>
   <Card title="Project status" icon="activity" href="/content/docs/project-status">
-    Build and production-readiness snapshot — what is done and what is left.
+    What is released, what is in rollout, and what is still to do before launch.
   </Card>
 
   <Card title="Product" icon="users" href="/content/docs/product/index">
@@ -74,7 +81,8 @@ the staff and admin portal, and all the automation behind the scenes.
   </Card>
 
   <Card title="Features" icon="sparkles" href="/content/docs/features/index">
-    Booking, memberships, gems, offers, CRM, billing, and the rest, feature by feature.
+    Booking, branches, memberships, gems, offers, CRM, billing, settlement, and the
+    rest, feature by feature.
   </Card>
 
   <Card title="Getting started" icon="terminal" href="/content/docs/getting-started">
@@ -94,15 +102,16 @@ the staff and admin portal, and all the automation behind the scenes.
   </Card>
 
   <Card title="API reference" icon="plug" href="/content/docs/api-reference/index">
-    Every endpoint, with requests, responses, and error codes.
+    The customer, admin and job endpoints, with requests, responses, and error codes.
   </Card>
 
   <Card title="Data model" icon="database" href="/content/docs/data-model">
-    The 53-table schema — tables, enums, and the conventions that govern them.
+    The 59-table schema — tables, enums, and the rules the database enforces.
   </Card>
 
   <Card title="Security & compliance" icon="shield-check" href="/content/docs/security">
-    How customer data is protected and India's DPDP Act is honoured.
+    How customer data is protected, branches are kept apart, and India's DPDP Act is
+    honoured.
   </Card>
 
   <Card title="Operations" icon="wrench" href="/content/docs/operations">
@@ -122,24 +131,25 @@ The sidebar splits into three tabs. Pick the one that matches what you came for.
 | --- | --- | --- |
 | **Documentation** | Everyone | Overview, the product and the people who use it, every feature, plus the glossary and FAQ |
 | **Engineering** | Developers | Setup, stack, architecture, system design, standards, application surface, platform services, quality and security, operations |
-| **API reference** | Developers and agents | All ten endpoint groups, with the shared JSON envelope and error codes |
+| **API reference** | Developers and agents | The customer website, admin portal and background-job endpoints, with the shared JSON envelope and error codes |
 
 ## At a glance
 
 <Columns cols={2}>
   <Card title="Four apps" icon="grid-2x2">
-    The customer site (`apps/web`), the admin portal (`apps/admin`), the marketing CMS
-    (`apps/cms`), and the invoicing service (`apps/invoicing`) — plus shared `packages/`.
+    The customer site (`apps/web`), the admin portal (`apps/admin`), the Payload CMS
+    (`apps/cms`), and the invoice portal and PDF renderer (`apps/invoice`) — plus shared
+    `packages/`.
   </Card>
 
   <Card title="India-first" icon="indian-rupee">
-    INR pricing held in paise, GST 18% inclusive, IST timezone, DD/MM/YYYY dates, and
-    DPDP Act compliance.
+    INR held in paise, GST-inclusive prices taxed at each branch's rate for the
+    service's SAC code, IST business days, DD/MM/YYYY dates, and DPDP Act consent.
   </Card>
 
-  <Card title="₹0 per month at launch" icon="piggy-bank">
-    Every external service runs on a free tier, and this documentation site is hosted by
-    Mintlify at no cost.
+  <Card title="Built on free tiers" icon="piggy-bank">
+    External services are chosen to run on free tiers at launch, and this
+    documentation site is hosted by Mintlify at no cost.
   </Card>
 
   <Card title="Built by one developer" icon="user">

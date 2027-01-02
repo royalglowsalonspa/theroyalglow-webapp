@@ -1,37 +1,62 @@
 ---
 title: Release Process
-description: Release Please, changelog, tags, and GitHub Releases.
+description: How Release Please prepares a version on dev and publishes it after promotion to prod.
 icon: package-check
 ---
 
-Release Please prepares version and changelog PRs against **dev**. Release metadata
-is validated and promoted with application code, preserving identical commits on
-all four branches.
+Release Please keeps one version and one changelog for the whole platform. It
+opens its version pull request against **dev**, and the release commit is
+promoted to `prod` with everything else, so all four branches keep identical
+commits.
 
 ## Normal release
 
-1. Merge reviewed feature and dependency changes into dev.
-2. Review the Release Please PR titled `chore(release): release X.Y.Z` against dev.
-3. Confirm synchronized workspace versions and merge after checks pass.
-4. Run **Promote validated commit** from dev with target prod.
-5. Confirm production approval at dispatch; the workflow advances prod only after checks pass.
-6. Confirm the production deployment and GitHub Release.
+1. Merge reviewed changes into `dev`. On each push to `dev`, Release Please
+   updates the pull request titled `chore(release): release X.Y.Z`.
+2. Review that pull request: the version, the changelog entries in
+   `docs/releases/changelog.mdx` and the synchronised workspace versions.
+   Merge it once its checks pass.
+3. Run **Promote validated commit** from `dev` with target `prod` and
+   `approve_production` ticked.
+4. After fast-forwarding `prod`, the workflow dispatches **Deploy AWS** and
+   **Release Please** on `prod`. The `prod` run creates the `vX.Y.Z` tag and the
+   GitHub Release, then adds the contributors to it.
+5. Check the deployment and the GitHub Release.
 
-The dev workflow updates the release PR without publishing a release. The prod
-workflow publishes without opening another PR, and only while dev and prod match
-the run SHA. If dev has advanced, publication waits for a later matching run.
-There is no prod-only version commit or reverse-sync PR.
+When the promotion is run with `defer_production_deploy`, neither is dispatched.
+After the migrations and checks pass, deploy the promoted SHA by hand and run
+`release-please.yml` on `prod`.
+
+## Safeguards
+
+- The `prod` run publishes only while `dev` and `prod` point at the run's
+  commit. When `dev` has moved on, publication waits for a later matching run;
+  there is never a release commit made only on `prod`, and no `prod → dev` sync.
+- Before running, the workflow checks that the current version's tag is in the
+  commit's history. A tag left outside history, as happened after a force push
+  in September 2026, would otherwise make Release Please rebuild old changes
+  into a new version.
+- Runs on `dev` and `prod` are serialised. While a merged release pull request
+  still carries `autorelease: pending`, the `dev` run waits for publication, so
+  the same changes aren't released twice.
+- `commit-batch-size` is 1 and read queries are retried, working around GitHub
+  GraphQL internal errors seen on larger pages.
+- CI lints the changelog MDX (`check:changelog-mdx`) and checks that every
+  workspace carries the same version (`release:check`).
+
+On 1 December 2026 the latest release was **0.4.0** (24 November 2026). `dev`
+had moved past `prod`, so no publication was due.
 
 ## Authentication
 
-Add a fine-grained `RELEASE_PLEASE_TOKEN` Actions secret with repository Contents,
-Pull requests, and Issues read/write access. The workflow falls back to
-`GITHUB_TOKEN`, but PRs created with that token do not trigger other Actions, so the
-dedicated token is required before enabling the production Ruleset.
+The workflow uses the `RELEASE_PLEASE_TOKEN` Actions secret, a fine-grained token
+with Contents, Pull requests and Issues read/write. It falls back to
+`GITHUB_TOKEN`, but pull requests created with that token don't start other
+workflows, so their checks wouldn't run.
 
-The bootstrap SHA in `release-please-config.json` prevents historical commits from
-being pulled into the first release proposal. Remove or update it only after reviewing
-Release Please's documented bootstrap behavior.
+`bootstrap-sha` in `release-please-config.json` stops commits from before the
+first release being pulled into a proposal. Change it only after reviewing
+Release Please's bootstrap behaviour.
 
 ## Commit examples
 
@@ -41,7 +66,13 @@ fix(auth): retain the return URL after sign-in
 docs(platform): document the release process
 ```
 
-Breaking changes use `!` and a `BREAKING CHANGE:` footer.
+Breaking changes use `!` after the type and a `BREAKING CHANGE:` footer. See
+[Versioning](./versioning) for how each type affects the version.
+
+<Note>
+  Release Please owns `docs/releases/changelog.mdx`. Don't edit it by hand, and
+  don't edit generated tags or GitHub Releases.
+</Note>
 
 See the official [Release Please Action](https://github.com/googleapis/release-please-action)
 and [manifest configuration](https://github.com/googleapis/release-please/blob/main/docs/manifest-releaser.md).

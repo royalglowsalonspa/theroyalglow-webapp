@@ -16,31 +16,31 @@ icon: circle-question-mark
 <Accordion title="What is this platform?">
 
 It's the complete digital operations system for Royal Glow Salon & Spa — covering
-the customer website, online booking, admin portal, billing, memberships, loyalty
-programme, CRM, and all the automation behind the scenes.
+the customer website, online booking, the admin portal, billing and the invoice
+portal, memberships, the loyalty programme, CRM, settlements between branches,
+and all the automation behind the scenes.
 
 </Accordion>
 
 <Accordion title="Who built this?">
 
-Single developer project. The entire platform — 38 database tables, 104 pages, 35
-APIs, 19 background jobs — was built by one developer using AI-assisted
-development tools.
+A single developer, using AI-assisted development tools. The platform has four
+apps, 59 database tables, 46 migrations and 28 background-job routes.
 
 </Accordion>
 
 <Accordion title="How much does it cost to run?">
 
-₹0/month at launch. Every external service (Cloudflare, Neon, Ably, Upstash,
-Resend, PostHog, Sentry, BetterStack) runs on a free tier generous enough for a
-salon at this scale.
+The services were chosen to run on free tiers at launch: Neon, Upstash, Ably,
+Resend, PostHog, Sentry, Better Stack, Cloudflare (DNS, R2 and the invoice
+Worker), Render for the CMS, and AWS for the web and admin apps.
 
 </Accordion>
 
 <Accordion title="What happens when the business grows and free tiers aren't enough?">
 
-Each service has a clear upgrade path. The first upgrades needed would be Sentry
-($26/mo) and BetterStack ($24/mo) — triggered by growth, not required at launch.
+Each service has a clear upgrade path, triggered by growth rather than required
+at launch.
 
 </Accordion>
 
@@ -52,59 +52,64 @@ Each service has a clear upgrade path. The first upgrades needed would be Sentry
 
 <Accordion title="How do customers book appointments?">
 
-Customers click "Book Now" on the homepage, which opens a 4-step booking dialog.
-They can also book via the Google Maps listing (which uses a special link that
-tracks the source) or by scanning the in-store QR code.
+Customers click "Book Now" on the homepage, which opens a 4-step booking dialog:
+branch, date and time; categories; services; summary. They can also arrive from a
+branch's Google Maps listing or the in-store QR code, which use special links that
+track the source.
 
 </Accordion>
 
 <Accordion title="What happens after a customer books?">
 
-The booking is created with status "Pending". The receptionist sees it in the
-admin portal, assigns a staff member, and confirms it. The customer gets a
-confirmation notification. 15 minutes before the appointment, they get a reminder.
+The booking is created as "Pending" at the chosen branch. That branch's front
+desk assigns the person who will do it and approves it, and the customer gets a
+notification and an email with the branch's details. Reminders follow 24 hours
+and 1 hour before the appointment.
 
 </Accordion>
 
 <Accordion title="How does the SPA membership work?">
 
-A customer buys a membership (Silver: 8 hrs/₹10k, Gold: 15 hrs/₹15k, Platinum:
-custom). Each SPA session deducts hours from their balance. The membership expires
-after 90 days regardless of remaining hours. Reminders are sent at 30, 7, and 1
-day before expiry.
+The salon sells a pool of SPA hours at a price agreed with the customer, with an
+expiry date (tiers such as Silver and Gold only prefill the sale). Each session
+holds its minutes when booked and uses them when completed. Memberships work at
+every branch, expire on their date regardless of remaining hours, and remind the
+customer 30, 7 and 1 day before.
 
 </Accordion>
 
 <Accordion title="How does the loyalty programme work?">
 
 Customers earn 1 gem per ₹100 spent on services (floor, not rounded). Gems expire
-after 365 days. They can be redeemed against specific catalogue services — not as
-a general discount. Gems cannot be combined with offers.
+after 365 days and can be redeemed against specific catalogue services at any
+branch — not as a general discount. Gems cannot be combined with offers.
 
 </Accordion>
 
 <Accordion title="How are Meta/Instagram ad leads handled?">
 
 Customers who click a Meta ad land on `/book` — a simple 3-field form (name,
-phone, service interest). This creates a lead in the CRM. The receptionist follows
-up via WhatsApp (AiSensy). When the lead books, the lead is marked as converted.
+phone, service interest). This creates a lead at the ad's branch. Reception
+follows up by phone or WhatsApp and moves the lead through the pipeline in the
+admin portal.
 
 </Accordion>
 
 <Accordion title="How are invoices generated?">
 
-When a receptionist marks a booking as completed, the system automatically
-generates a GST-compliant invoice (18% inclusive, SAC 999721), creates a PDF,
-uploads it to Cloudflare R2, and emails it to the customer via Resend — all within
-the same API request.
+When reception completes a booking at checkout, one transaction issues the
+branch's GST invoice: its next invoice number, its rates for each service's SAC
+code, and its legal details. A background job then renders the PDF, stores it
+privately in Cloudflare R2, and emails it to the customer.
 
 </Accordion>
 
 <Accordion title="Can the platform handle multiple branches?">
 
-Yes. The database is designed for multi-branch from day one. Each booking,
-invoice, and staff member is scoped to a branch. A second branch is already in the
-seed data with status "Opens Soon".
+Yes. Each branch has its own hours, booking rules, tax rates, staff, closures,
+invoice numbers and reports, and people see only the branches they work at.
+Customers, gems and memberships are shared. When one branch delivers a service
+paid for at another, monthly settlement statements record what is owed.
 
 </Accordion>
 
@@ -116,17 +121,19 @@ seed data with status "Opens Soon".
 
 <Accordion title="How do I run the project locally?">
 
-See [Getting Started](/content/docs/getting-started). Short version: `bun install`, copy
-`.env.example` to `.env.local`, fill in the keys, `bun run dev --filter=@rgss/web`.
+See [Getting Started](/content/docs/getting-started). Short version:
+`bun install --frozen-lockfile`, create the app's `.env.local` from its
+`.env.example`, then `bun run --filter=@rgss/web dev` (or the app you need).
 
 </Accordion>
 
 <Accordion title="Do I need every environment variable to run locally?">
 
-No. Every external integration is a guarded extension point — with a key absent it
-no-ops and logs. Set `SKIP_ENV_VALIDATION=1` to bypass build-time validation while
-getting started. You only need `DATABASE_URL` and `BETTER_AUTH_SECRET` for core
-functionality.
+No. Each app validates its own variables in its `env.ts`, and most integrations
+are optional: with a key absent they skip and log. Web and admin need a database
+URL and the shared `BETTER_AUTH_SECRET`, plus Google OAuth for real sign-in.
+`SKIP_ENV_VALIDATION` is a build escape hatch, not a way to supply working
+credentials.
 
 </Accordion>
 
@@ -154,14 +161,15 @@ attribution tracking.
 
 </Accordion>
 
-<Accordion title="How do I add a new API route?">
+<Accordion title="How do I add a new admin API route?">
 
 <Steps>
-<Step>Create the file in `apps/web/src/app/api/`</Step>
+<Step>Create the file under `apps/admin/src/app/api/`</Step>
 <Step>Wrap the handler with `withErrorHandler`</Step>
-<Step>Validate input with a Zod schema from `packages/types/`</Step>
-<Step>Call business logic from `packages/business/`</Step>
-<Step>Return `apiSuccess(data)` or throw `AppError`</Step>
+<Step>Authorize with `requireBranchRole(...)` for branch-owned data, or `requireCurrentRole(...)` for shared data</Step>
+<Step>Validate input with a Zod schema from `packages/types/`, including the rendered `branchId` for writes</Step>
+<Step>Call business logic from `packages/business/` and queries from `packages/db/` scoped by `ctx.branch.id`</Step>
+<Step>Classify the route in `apps/admin/src/lib/api/route-policy.ts`, or its test fails</Step>
 </Steps>
 
 </Accordion>
@@ -169,11 +177,11 @@ attribution tracking.
 <Accordion title="How do I add a new background job?">
 
 <Steps>
-<Step>Create the route in `apps/admin/src/app/api/jobs/`</Step>
-<Step>Verify the QStash signature using `verifyQStashSignature`</Step>
-<Step>Do the work, ping the BetterStack heartbeat on success</Step>
-<Step>Schedule it in QStash (all jobs run as QStash HTTP routes)</Step>
-<Step>Add the heartbeat URL to the environment variables</Step>
+<Step>Create the route in `apps/admin/src/app/api/jobs/` and verify the QStash signature with `verifyQStashSignature`</Step>
+<Step>Keep the work idempotent, because QStash delivers at least once</Step>
+<Step>Ping its Better Stack heartbeat on success (`pingHeartbeat`)</Step>
+<Step>Add a scheduled job to `JOB_SCHEDULES`, classify the route in `route-policy.ts`, and update the job lists in `admin-web-separation.invariants.test.ts`</Step>
+<Step>Document it in `knowledge-base/background-jobs.md` and the [jobs reference](/content/docs/api-reference/jobs), then register it with the **register-schedules** workflow</Step>
 </Steps>
 
 </Accordion>
@@ -188,33 +196,34 @@ business logic pure and testable.
 
 <Accordion title="How do I run just the unit tests?">
 
-`bun run test:unit` — runs Vitest excluding integration tests and E2E.
+`bun run test:unit` — runs Vitest excluding the live integration suites and
+Playwright.
 
 </Accordion>
 
 <Accordion title="How do I check if my changes break the build?">
 
-`bun run typecheck && bun run lint && bun run test:unit` — the three gates that run
-on every PR to `dev`.
+`bun run typecheck && bun run lint && bun run test:unit` — the core gates that run
+on every pull request, alongside the dependency audit and the schema drift gate.
 
 </Accordion>
 
 <Accordion title="What's the difference between APP_ENV and NODE_ENV?">
 
-`NODE_ENV` is always `development` or `production` (Next.js convention). `APP_ENV`
-is `dev`, `test`, `pprd`, or `prod` — our four deployment environments. Use
-`APP_ENV` for environment-specific logic like data seeding guards.
+`NODE_ENV` is `development` or `production` (Next.js convention). `APP_ENV`
+(`dev`, `test`, `pprd` or `prod`) tells the seed scripts which environment they
+are seeding.
 
 </Accordion>
 
 <Accordion title="How do I add a new database table?">
 
 <Steps>
-<Step>Add the schema in `packages/db/src/schema/`</Step>
-<Step>Add relations in `packages/db/src/schema/relations/`</Step>
-<Step>Export from `packages/db/src/schema/index.ts`</Step>
-<Step>Run `bunx drizzle-kit generate` to create the migration</Step>
-<Step>Apply with `bunx drizzle-kit migrate`, then add seed data if needed</Step>
+<Step>Add the schema in `packages/db/src/schema/` and its relations in `packages/db/src/schema/relations/`</Step>
+<Step>Export it from `packages/db/src/schema/index.ts`</Step>
+<Step>Run `bun run generate` in `packages/db` and review the emitted SQL</Step>
+<Step>Run `bun run drift:reference`, then commit the schema, SQL, snapshot, journal and reference together</Step>
+<Step>Apply with `bun run migrate` over `DATABASE_URL_UNPOOLED`, branch by branch: `dev → test → pprd → prod`</Step>
 </Steps>
 
 </Accordion>
@@ -222,9 +231,9 @@ is `dev`, `test`, `pprd`, or `prod` — our four deployment environments. Use
 <Accordion title="Why does the docs site use Mintlify instead of a self-hosted docs app?">
 
 Mintlify hosts the site itself at no cost and ships built-in search, so we run no
-infrastructure of our own for the docs. The previous self-hosted docs app was
-removed to cut infrastructure spend. Content stays as MDX in the repo, with
-navigation and redirects in `docs/docs.json`.
+infrastructure of our own for the docs. Content stays as MDX in the repo, with
+navigation and redirects in `docs/docs.json`, and the site publishes from the
+`prod` branch.
 
 </Accordion>
 
@@ -236,44 +245,47 @@ navigation and redirects in `docs/docs.json`.
 
 <Accordion title="How do I know if the site is down?">
 
-BetterStack monitors all key endpoints and sends alerts via Slack and email. The
-public status page is at `status.theroyalglow.in`.
+Better Stack monitors the health endpoints and sends alerts. The public status
+page is at `status.theroyalglow.in`.
 
 </Accordion>
 
 <Accordion title="How do I know if a scheduled job failed?">
 
-BetterStack heartbeat monitors alert if a job doesn't ping within its expected
-window. Check the BetterStack dashboard for heartbeat status.
+Better Stack heartbeat monitors alert when a job doesn't ping within its expected
+window. A heartbeat only works once its URL is loaded into the admin's SST stage.
 
 </Accordion>
 
 <Accordion title="How do I roll back a bad deployment?">
 
-Redeploy the last known-good tag or SHA through the **Deploy AWS** workflow by setting its `git_ref` input. SST replaces the Lambda + CloudFront release in about 3–5 minutes. If a deploy fails, inspect SST/Pulumi state and both health endpoints because an update may be partially applied; redeploy the known-good ref when needed. Use a PostHog flag first when it can contain the issue.
+Redeploy the last known-good tag or SHA through the **Deploy AWS** workflow by setting its `git_ref` input. SST replaces the Lambda + CloudFront release in about 3–5 minutes. A rollback doesn't undo migrations, and a build from before the multi-branch release can't run against the current schema. Use a PostHog flag first when it can contain the issue.
 
 </Accordion>
 
 <Accordion title="How do I restore the database from backup?">
 
-Weekly backups are stored in Cloudflare R2 (`backups/weekly/`). Download the
-backup, restore to a new Neon branch, verify the data, then swap the connection
-string. See [Operations](/content/docs/operations) for the full procedure.
+Weekly and release backups are stored in the private `rgss-backups` R2 bucket
+with a manifest. The **Monthly Backup Restore Test** workflow restores a named
+manifest into an isolated database and verifies it. For a real recovery, see
+[Operations](/content/docs/operations).
 
 </Accordion>
 
 <Accordion title="How do I add a new staff member?">
 
-Sign in to the admin portal at `/users` (requires Owner role). Create the user and
-assign the appropriate role. The staff member signs in with their Google account.
+The person signs in once at theroyalglow.in. Then the branch's Manager or Owner
+adds a Stylist or Therapist on the **Staff** page; the Owner chooses the Manager
+and Receptionist in **Users & Roles**.
 
 </Accordion>
 
 <Accordion title="How do I update service prices?">
 
-Sign in to the admin portal at `/services` (requires Manager role). Edit the
-service price. The new price applies to all future bookings. Existing bookings and
-invoices are unaffected (prices are snapshotted at booking time).
+In Payload CMS at `cms.theroyalglow.in` (Services), signed in as the Manager, the
+Owner or the Developer. The save updates the booking catalogue in the same
+transaction. Existing bookings and invoices are unaffected, because prices are
+snapshotted.
 
 </Accordion>
 

@@ -6,61 +6,72 @@ mode: wide
 ---
 
 This section explains everything the Royal Glow platform does — booking,
-memberships, loyalty gems, offers, CRM, billing, scheduling, notifications, and
-more. Each page opens with a plain-language summary anyone can read, then goes
-deeper into the rules, data, and API endpoints for engineers.
+branches, memberships, loyalty gems, offers, CRM, billing, settlement,
+scheduling, notifications, and more. Each page opens with a plain-language
+summary anyone can read, then goes deeper into the rules, data, and API
+endpoints for engineers.
 
 <Info>
-  Money is always shown in Indian Rupees (₹) and is GST-inclusive (18%, SAC
-  999721). Internally the system stores money in **paise** (₹1,000.00 =
-  `100000`) and never uses floating point. Dates display as DD/MM/YYYY (IST).
+  Money is always shown in Indian Rupees (₹) and every price is GST-inclusive.
+  The rate comes from the branch's tax version for the service's SAC code, and
+  there is no built-in rate. Internally the system stores money in **paise**
+  (₹1,000.00 = `100000`) and never uses floating point. Dates display as
+  DD/MM/YYYY and business days are IST.
 </Info>
 
 ## Browse the features
 
 <Columns cols={2}>
   <Card title="Booking System" icon="calendar-check" href="/content/docs/features/booking">
-    The 4-step booking dialog, entry points, and the full booking lifecycle.
+    The branch-first booking dialog, entry points, and the full booking lifecycle.
   </Card>
 
   <Card title="Booking Rules" icon="settings-2" href="/content/docs/features/booking-rules">
-    Lead time, advance window, cancellation cut-off, and the per-customer cap.
+    Each branch's hours, lead time, booking window, cut-offs and per-customer limits.
+  </Card>
+
+  <Card title="Branches & Roles" icon="store" href="/content/docs/features/branches">
+    Branch details and status, who holds which role where, closures and shutdown.
   </Card>
 
   <Card title="SPA Memberships" icon="crown" href="/content/docs/features/memberships">
-    Hour-based Silver, Gold, and Platinum tiers with session tracking.
+    Prepaid SPA hours sold at the counter and used at any branch.
   </Card>
 
   <Card title="Loyalty — Gems" icon="gem" href="/content/docs/features/loyalty-gems">
-    Earn gems on spend and redeem them for catalogue services.
+    Earn gems on spend and redeem them for catalogue services at any branch.
   </Card>
 
   <Card title="Offers & Combos" icon="ticket-percent" href="/content/docs/features/offers">
-    Percentage, flat, and combo-price promotions applied at checkout.
+    Percentage, flat, and combo-price promotions authored in Payload and applied at checkout.
   </Card>
 
   <Card title="CRM & Lead Pipeline" icon="contact" href="/content/docs/features/crm-leads">
-    Customer profiles plus the Meta-ad lead funnel and WhatsApp follow-up.
+    Shared customer profiles, branch-private money and notes, and the Meta-ad lead funnel.
   </Card>
 
   <Card title="Scheduling & Leave" icon="calendar-days" href="/content/docs/features/scheduling-leave">
-    Staff schedules and the leave request, review, and approval workflow.
+    Weekly schedules, leave decisions, double-booking protection and overrun alerts.
   </Card>
 
   <Card title="Billing & Invoicing" icon="receipt-indian-rupee" href="/content/docs/features/billing-invoicing">
-    GST-compliant invoices, PDF generation, and email delivery.
+    GST invoices per branch and SAC code, split payments, PDFs, email and the invoice portal.
+  </Card>
+
+  <Card title="Settlements" icon="scale" href="/content/docs/features/settlements">
+    What branches owe each other for sessions and gems used elsewhere.
   </Card>
 
   <Card title="Notifications" icon="bell" href="/content/docs/features/notifications">
-    Web Push and email across the booking and membership journey.
+    In-app, web push and email across the booking, membership and team journeys.
   </Card>
 
   <Card title="No-Show Policy" icon="user-x" href="/content/docs/features/no-show-policy">
-    How repeated no-shows are tracked, escalated, and recovered.
+    How missed appointments are alerted, marked and recorded.
   </Card>
 
   <Card title="Favourite Services" icon="heart" href="/content/docs/features/favourite-services">
-    Let customers save services for faster repeat booking.
+    Planned: let customers save services for faster repeat booking.
   </Card>
 </Columns>
 

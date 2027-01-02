@@ -1,0 +1,519 @@
+---
+title: Branches & Settings
+description: Admin endpoints for the branch switcher, branches and their shutdown, closures, each branch's hours and booking rules, the shared invoicing and settlement settings, and tax rates.
+icon: building-2
+---
+
+These admin endpoints run on `admin.theroyalglow.in` (no `/admin` prefix). Some
+act on the **active branch**, the one chosen in the branch switcher
+(`requireBranchRole`); others aren't branch data and check the account's role
+as stored now (`requireCurrentRole`). Writes to branch data carry `branchId`,
+the branch the page was rendered for; when it is no longer the active branch
+they are refused with `409 BRANCH_CONTEXT_CHANGED`.
+
+<Info>
+  **Who does what.** Only the Developer creates, edits, shuts down or deletes
+  branches, saves settings and manages tax rates. Owners can list their
+  branches. A branch's Manager, Owner and the Developer manage its closures; only
+  the Developer closes every branch at once. Dates are IST calendar dates
+  (`YYYY-MM-DD`); times are 24-hour `HH:MM` in IST. The customer site's public
+  `GET /api/branches` is documented in
+  [Services & Availability](/content/docs/api-reference/services).
+</Info>
+
+## GET and PUT `/api/me/branch`
+
+The branch switcher. `GET` returns the branches the signed-in person may act on,
+each with their role there, and the active one. `PUT` makes another of them
+active by setting the switcher cookie. The cookie is only a preference: every
+request re-reads the person's branches from the database and ignores a branch
+they can't act on.
+
+**Minimum role:** `staff` (`requireSession`)
+
+```http
+PUT /api/me/branch
+Content-Type: application/json
+
+{ "branchId": "br_marathahalli01" }
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "active": {
+      "id": "br_marathahalli01",
+      "name": "Marathahalli",
+      "code": "MH",
+      "status": "operational",
+      "isPrimary": false,
+      "role": "owner"
+    }
+  }
+}
+```
+
+`GET` answers `{ active, branches }` with the same branch shape. A `PUT` for a
+branch the person can't act on is `404 NOT_FOUND`.
+
+---
+
+## GET `/api/branches`
+
+Lists the branches the caller may act on, with their full details.
+`canEdit` is `true` only for the Developer.
+
+**Minimum role:** `owner` (`requireCurrentRole('owner')`)
+
+```json
+{
+  "success": true,
+  "data": {
+    "branches": [
+      {
+        "id": "br_rayasandra01",
+        "number": 1,
+        "code": "RS",
+        "name": "Rayasandra",
+        "status": "operational",
+        "isPrimary": true,
+        "legalName": "Royal Glow Salon & Spa",
+        "gstin": null,
+        "invoicePrefix": "RS"
+      }
+    ],
+    "canEdit": false
+  }
+}
+```
+
+The example shows only some fields; each branch carries every column of the
+`branch` table, including its address, phone, map links and Owner.
+
+---
+
+## POST `/api/branches`
+
+Creates a branch and names its Owner in one transaction. The Owner must be an
+existing Owner, or a customer with no active staff profile, who becomes Owner. A
+new branch copies the primary branch's current tax rates and settings.
+
+**Minimum role:** `developer` (`requireCurrentRole('developer')`)
+
+### Request body
+
+Validated by `branchCreateSchema`.
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ownerUserId` | `string` | Yes | The Owner's user id. Find candidates with `GET /api/branches/owner-candidates`. |
+| `name` | `string` | Yes | 1–120 characters. |
+| `addressLine1` | `string` | Yes | 1–200 characters. |
+| `addressLine2` | `string` | No | Up to 200 characters. |
+| `city`, `state` | `string` | No | Up to 80 characters. |
+| `pincode` | `string` | Yes | 6 digits, not starting with 0. |
+| `phone` | `string` | Yes | 10–18 digits, spaces or dashes, optional `+`. |
+| `email` | `string` | No | A valid email. |
+| `googleMapsUrl`, `googleMapsPlaceId` | `string` | No | The branch's Google Maps listing; the post-service follow-up email links it. |
+| `latitude`, `longitude` | `string` | No | Decimal degrees, up to 7 decimals. |
+| `status` | `enum` | No | `operational`, `temporarily_closed`, `opens_soon` or `shutdown`. |
+| `openingDate`, `closingDate` | `date` | No | |
+| `temporaryCloseReason` | `string` | No | Up to 300 characters. |
+| `isPrimary` | `boolean` | No | The primary branch is the default for bookings and leads. |
+| `displayOrder` | `integer` | No | 0–9999. |
+| `legalName` | `string` | No | The issuer name on invoices, up to 160 characters. Required before live invoicing. |
+| `gstin` | `string` | No | The branch's GSTIN, or `""` to clear it. |
+| `invoicePrefix` | `string` | No | 1–4 capitals or digits, starting with a letter: `RS` in `RS/2627/000123`. Fixed once the branch has issued an invoice. |
+
+### Response
+
+`201 Created` with `{ "branch": { … } }`.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+The body fails `branchCreateSchema`.
+
+</Accordion>
+<Accordion title="CONFLICT — 409">
+
+The chosen person holds another role ("That person can't own a branch: they hold
+another role. Remove it first, or choose another Owner.").
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## PATCH `/api/branches/[id]`
+
+Changes a branch's details or status. The Owner is never changed here: that is
+the Owner handover in Users & Roles. Every change is audited.
+
+**Minimum role:** `developer` (`requireCurrentRole('developer')`)
+
+The body takes any of the fields above except `ownerUserId`, plus
+`expectedStatus`. To change `status`, send `expectedStatus` with the status the
+page showed; when it no longer matches, the change is refused so two people
+can't change a status over each other.
+
+Setting `status` to `shutdown` first checks that nothing is left open there. The
+same checks are available read-only from `GET /api/branches/[id]/shutdown-check`:
+
+| Blocker | What to do |
+| --- | --- |
+| A Manager | Move them in Users & Roles |
+| Receptionists, Stylists or Therapists | Remove or move them |
+| Bookings still to happen | Complete, cancel or move them |
+| Unpaid invoices | Settle them |
+| Waitlist entries | Resolve them |
+
+A shut-down branch is left out of the booking dialog, refuses new bookings and
+invoices, and keeps its history.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="NOT_FOUND — 404">
+
+No such branch.
+
+</Accordion>
+<Accordion title="CONFLICT — 409">
+
+The branch changed while it was being edited ("Rayasandra changed while you were
+editing it. Reload and try again.").
+
+</Accordion>
+<Accordion title="BRANCH_SHUTDOWN_BLOCKED — 409">
+
+Something is still open. `details.lines` lists what to resolve, and
+`details.blockers` has the counts and names.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## GET `/api/branches/[id]/shutdown-check`
+
+**Minimum role:** `developer`
+
+```json
+{
+  "success": true,
+  "data": {
+    "branchId": "br_marathahalli01",
+    "clear": false,
+    "lines": ["Complete, cancel or move 2 bookings still to happen."],
+    "blockers": {
+      "manager": null,
+      "people": [],
+      "bookings": { "count": 2 },
+      "unpaidInvoices": { "count": 0 },
+      "waitlist": { "count": 0 }
+    }
+  }
+}
+```
+
+---
+
+## DELETE `/api/branches/[id]`
+
+Removes a shut-down branch that has no records at all. A branch with bookings,
+invoices or other history stays as a shut-down branch. When the branch's Owner
+owns no other branch, they become a customer again and their realtime access is
+revoked.
+
+**Minimum role:** `developer`
+
+```json
+{
+  "success": true,
+  "data": {
+    "deleted": true,
+    "ownerReturnedToCustomer": "usr_owner02",
+    "liveUpdates": "stopped"
+  }
+}
+```
+
+`ownerReturnedToCustomer` is `null` when the Owner keeps another branch.
+`liveUpdates` reports the Ably token revocation for that person: `stopped`,
+`retrying` (the revocation job retries a failed call), `not_configured`, or
+`none` when nobody lost access.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="BRANCH_NOT_EMPTY — 409">
+
+The branch isn't shut down ("Shut Marathahalli down before deleting it."), or it
+has records ("… has bookings, invoices or other records, so it stays as a
+shut-down branch.").
+
+</Accordion>
+<Accordion title="CONFLICT — 409">
+
+The branch changed while it was being deleted.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## GET `/api/branches/owner-candidates`
+
+Finds people by name, email or phone for the new-branch form. `search` needs at
+least 3 characters; up to 10 people are returned with only their name, email
+and phone, and whether they can own a branch.
+
+**Minimum role:** `developer`
+
+```json
+{
+  "success": true,
+  "data": {
+    "people": [
+      {
+        "id": "usr_owner02",
+        "name": "Roshini",
+        "email": "roshini@example.com",
+        "phone": "+919812345678",
+        "available": true,
+        "reason": null
+      }
+    ]
+  }
+}
+```
+
+`reason` explains an unavailable person: "The Developer can't own a branch." or
+"This person holds another role. Remove it first."
+
+---
+
+## Closures
+
+A closure shuts the active branch, or every branch, on a date: holidays,
+renovation, a day off. Closed days have no slots, and approving or moving a
+booking onto one is refused. Closing a day doesn't cancel the bookings already
+on it: the response lists them, and reception moves or cancels each one.
+
+### GET `/api/closures`
+
+The active branch's closures and the all-branches closures from `from`
+(default today) to `to`.
+
+**Minimum role:** `manager` at the active branch
+
+```json
+{
+  "success": true,
+  "data": {
+    "branchId": "br_rayasandra01",
+    "canCloseAllBranches": false,
+    "closures": [
+      {
+        "id": "hol_a1",
+        "date": "2026-11-08",
+        "name": "Diwali",
+        "allBranches": true,
+        "canRemove": false
+      }
+    ]
+  }
+}
+```
+
+### POST `/api/closures`
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the form was rendered for. |
+| `date` | `string` | Yes | The first closed day; today or later. |
+| `endDate` | `string` | No | The last closed day, inclusive. At most 31 days in all. |
+| `name` | `string` | Yes | 1–80 characters, shown to customers. |
+| `allBranches` | `boolean` | No | Close every branch. Developer only. |
+
+The response is `{ closures, alreadyClosed, affectedBookings }`: the closures
+created, the dates that were already closed, and the pending and confirmed
+bookings on the new dates. It is `201` when something was created and `200`
+when every date was already closed.
+
+### DELETE `/api/closures/[id]?branchId=…`
+
+Removes a closure. `branchId` in the query is the rendered branch. A Manager
+or Owner can remove their branch's closures; only the Developer removes an
+all-branches closure.
+
+---
+
+## Settings
+
+### GET `/api/settings`
+
+The active branch's current hours and booking rules with their revision history,
+and the two shared settings.
+
+**Minimum role:** `developer` at the active branch (`requireBranchRole('developer')`)
+
+```json
+{
+  "success": true,
+  "data": {
+    "branch": {
+      "revision": 3,
+      "savedAt": "2026-10-30T06:12:00.000Z",
+      "businessHours": {
+        "mon": { "open": "10:00", "close": "21:00", "closed": false },
+        "tue": { "open": "10:00", "close": "21:00", "closed": false },
+        "wed": { "open": "10:00", "close": "21:00", "closed": false },
+        "thu": { "open": "10:00", "close": "21:00", "closed": false },
+        "fri": { "open": "10:00", "close": "21:00", "closed": false },
+        "sat": { "open": "10:00", "close": "22:00", "closed": false },
+        "sun": { "open": "10:00", "close": "22:00", "closed": false }
+      },
+      "bookingRules": {
+        "minAdvanceLeadTimeMinutes": 60,
+        "maxAdvanceBookingDays": 30,
+        "cancellationCutoffHours": 4,
+        "maxActiveBookingsPerCustomer": 3,
+        "rescheduleCutoffHours": 1,
+        "maxReschedulesPerBooking": 2
+      }
+    },
+    "history": [
+      { "revision": 3, "section": "bookingRules", "savedAt": "2026-10-30T06:12:00.000Z" }
+    ],
+    "invoicing": { "live": false },
+    "settlement": { "shareBps": 10000, "gemValuePaise": 100 }
+  }
+}
+```
+
+`businessHours` or `bookingRules` is `null` when the stored value can't be read;
+`settlement` is `null` when the stored settlement setting is invalid, and
+settlement entries refuse to record until it is saved again. History holds the
+latest 10 revisions.
+
+### PUT `/api/settings`
+
+Saves one section. The body is discriminated by `section`:
+
+| `section` | Scope | Body | Notes |
+| --- | --- | --- | --- |
+| `businessHours` | The active branch | `value` (seven days, each `{ open, close, closed }`), `branchId`, `expectedRevision` | A closed day has `open` and `close` `null`; an open day's `close` is after its `open`. |
+| `bookingRules` | The active branch | `value` (the six rules), `branchId`, `expectedRevision` | Lead time 0–10,080 minutes; window 1–365 days; cut-offs 0–168 hours; 1–50 upcoming bookings; 0–10 reschedules. |
+| `invoicing` | Every branch | `value: { live }` | With `live: false`, invoices are test invoices. Turn it on only after the tax review. |
+| `settlement` | Every branch | `value: { shareBps, gemValuePaise }` | `shareBps` 0–10,000: the share the performing branch receives. `gemValuePaise` 1–100,000: one gem's value. |
+
+A branch section adds a new revision; revisions are never edited.
+`expectedRevision` is the revision the form was opened at (`0` for a branch with
+no settings). The response repeats the section with the branch's new
+`branch` and `history`, or the saved `invoicing` or `settlement` value. Every
+save is audited.
+
+### Errors
+
+<AccordionGroup>
+<Accordion title="VALIDATION_ERROR — 400">
+
+The value fails its section's schema.
+
+</Accordion>
+<Accordion title="SETTINGS_CHANGED — 409">
+
+Someone saved the branch's settings after the form was opened. Reload and make
+the change again.
+
+</Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the form was rendered.
+
+</Accordion>
+</AccordionGroup>
+
+---
+
+## Tax rates
+
+Each branch has effective-dated GST rates per SAC code (`999721` hair care,
+`999722` facial and cosmetic care, `999723` spa and massage, `999729` other
+beauty treatments), in basis points (500 = 5%), starting at 00:00 IST. An
+invoice line uses the rate in force at the invoice's tax point; a missing rate
+is refused with `409 TAX_CONFIGURATION_INCOMPLETE`, never replaced by a default.
+Rates can't be edited or deleted once created; a change of rate is a new
+version from a future date. See
+[Billing & invoicing](/content/docs/features/billing-invoicing).
+
+### GET `/api/tax-versions`
+
+**Minimum role:** `developer` at the active branch
+
+```json
+{
+  "success": true,
+  "data": {
+    "branchId": "br_rayasandra01",
+    "branchName": "Rayasandra",
+    "issuer": {
+      "legalName": null,
+      "gstin": null,
+      "invoicePrefix": "RS",
+      "prefixFixed": true
+    },
+    "invoicingLive": false,
+    "versions": [
+      {
+        "id": "tax_br_rayasandra01_999721",
+        "branchId": "br_rayasandra01",
+        "sacCode": "999721",
+        "rateBps": 500,
+        "effectiveFrom": "2025-09-21T18:30:00.000Z",
+        "reviewStatus": "provisional",
+        "reason": "Provisional development rate: 5% GST without ITC (tax-settings.md §1). Review before live invoicing.",
+        "createdByName": null,
+        "reviewedByName": null,
+        "reviewedAt": null,
+        "state": "in_force",
+        "usedByInvoices": true
+      }
+    ]
+  }
+}
+```
+
+`state` is `in_force`, `scheduled` or `replaced`. `prefixFixed` is `true` once
+the branch has issued an invoice.
+
+### POST `/api/tax-versions`
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The rendered branch. |
+| `sacCode` | `string` | Yes | One of the four SAC codes. |
+| `rateBps` | `integer` | Yes | 0–2,800 (0–28%). |
+| `effectiveFrom` | `string` | Yes | The first IST day it applies. When the code already has a rate, tomorrow or later. |
+| `reason` | `string` | Yes | 3–500 characters. |
+
+`201 Created` with `{ "version": { … } }`. Two versions for the same code can't
+start on the same day (`409 CONFLICT`).
+
+### PATCH `/api/tax-versions/[id]`
+
+Records the tax review of a provisional rate: `{ "branchId": "…",
+"reviewed": true }`. An invoice whose rates are all reviewed is a real invoice
+once invoicing is live; one using a provisional rate stays a test invoice.
+Reviewing an already reviewed rate is `409 CONFLICT`.
+
+<Note>
+  The 5% rates every branch starts with are the provisional seed from migration
+  0018, not a reviewed rate. Invoices stay test invoices until the CA review
+  approves each branch's rates, legal name and GSTIN.
+</Note>

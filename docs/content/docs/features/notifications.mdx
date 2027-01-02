@@ -1,91 +1,28 @@
 ---
 title: Notifications
-description: How Royal Glow keeps customers and staff informed — browser push notifications, transactional and marketing email, the admin notification bell, and customer preferences.
+description: How Royal Glow keeps customers and staff informed — in-app notifications, browser push, transactional and marketing email, the admin notification bell, and customer preferences.
 icon: bell
 ---
 
 Notifications are how Royal Glow tells people what's happening — a customer that
-their booking is confirmed, a staff member that their leave was approved, an
-owner that the day's summary is ready. There are two channels: **browser push
-notifications** and **email**. This page explains both, what gets sent, and how
-customers control what reaches them.
+the salon confirmed or moved their booking, a staff member that their leave was
+approved, a branch's front desk that a booking is held up. Every notification is
+stored as a row first, then delivered by **web push** and/or **email**, so it
+also appears in the person's in-app list.
 
 <Info>
-  Push and email are separate channels with separate switches. A customer can
-  turn off push reminders but still receive their invoice by email, because some
-  emails are transactional and always sent.
+  Delivery is best-effort. A missing provider key makes that channel skip
+  quietly, and a job can answer 200 without sending anything, so check delivery
+  itself when changing these integrations.
 </Info>
 
-## What it is
+## Channels
 
-Two delivery channels working together:
-
-- **Web Push** — native browser notifications that work even when the site isn't
-  open, delivered through a service worker.
-- **Email** — sent through two services: **Resend** for transactional mail
-  (confirmations, invoices, reminders) and **Brevo** for marketing mail
-  (follow-ups, promotions, re-engagement).
-
-## How it works — web push
-
-Push notifications follow a four-stage flow:
-
-<Steps>
-<Step title="Permission">
-The browser's permission prompt is shown at a considered moment (after the
-customer's first successful booking, not on first load). The customer can grant,
-deny, or dismiss it.
-</Step>
-<Step title="Subscribe">
-Once granted, the service worker subscribes with the VAPID public key and
-produces a subscription object.
-</Step>
-<Step title="Store">
-The subscription (endpoint and keys) is saved to the `push_subscription` table
-against the user via `POST /api/push/subscribe`.
-</Step>
-<Step title="Send">
-When an event occurs, the server looks up the user's subscription(s) and sends
-the notification through the push service, which the service worker displays.
-</Step>
-</Steps>
-
-### What gets pushed
-
-| Type | Sent when | Opens |
+| Channel | Provider | Notes |
 | --- | --- | --- |
-| `booking_confirmed` | A receptionist approves a booking | The booking detail |
-| `reminder_24h` | 24 hours before the appointment | The booking detail |
-| `reminder_1h` | 1 hour before the appointment | Google Maps directions |
-| `booking_rescheduled` | A booking is moved | The booking detail |
-| `booking_rejected` | A booking is rejected | A new booking |
-| `gems_earned` | An invoice awards gems | The gems catalogue |
-| `staff_changed` | A booking is reassigned to new staff | The booking detail |
-
-## How it works — email
-
-Email is split across two services for good reasons — instant one-to-one
-delivery and bulk sending are different problems.
-
-<Tabs>
-  <Tab title="Resend (transactional)">
-    - **Use for:** welcome emails, booking confirmations, invoices, reminders.
-    - **Why:** built for instant, reliable one-to-one delivery, with first-class
-      PDF attachment support for invoices.
-    - **Always sent:** transactional emails are essential records and cannot be
-      fully disabled.
-    - **From:** `hello@theroyalglow.in`.
-  </Tab>
-  <Tab title="Brevo (marketing)">
-    - **Use for:** post-service follow-ups, promotions, seasonal offers,
-      re-engagement, renewal nudges.
-    - **Why:** built for bulk sending, with automatic unsubscribe management.
-    - **Consent required:** only customers who ticked the marketing consent box at
-      onboarding are added to Brevo lists.
-    - **Legally bound:** every marketing email carries an unsubscribe link
-      (CAN-SPAM, GDPR, India DPDP Act).
-  </Tab>
-</Tabs>
+| In-app | The `notification` table | Customers see theirs on `/notifications`; staff see theirs in the admin bell. |
+| Web push | Web Push API with VAPID keys | The server sends to stored subscriptions and prunes dead ones when the push service answers 404 or 410; `POST /api/push/subscribe` stores a subscription against the signed-in account. No page asks the browser to subscribe yet and the service worker has no push handler, so in practice push messages reach people as in-app notifications only. |
+| Email | Resend | Every email the platform sends, from `RESEND_FROM_EMAIL` (default `Royal Glow <contact@theroyalglow.in>`). |
 
 <Warning>
   Because sign-in is **Google OAuth only**, the salon sends **zero** auth emails
@@ -93,86 +30,72 @@ delivery and bulk sending are different problems.
   by application code.
 </Warning>
 
-### Email triggers
+## What customers receive
 
-A sample of the transactional emails and what fires them:
-
-| Trigger | Template | Recipient |
+| Event | Channels | Sent by |
 | --- | --- | --- |
-| Booking confirmed | `booking-approved.tsx` | Customer |
-| Booking rejected | `booking-rejected.tsx` | Customer |
-| Appointment reminder (24h / 1h) | `appointment-reminder.tsx` | Customer |
-| Invoice generated | `invoice-service.tsx` | Customer (+ PDF) |
-| Membership created | `invoice-membership-purchase.tsx` | Customer (+ PDF) |
-| Membership session recorded | `invoice-membership-session.tsx` | Customer (+ PDF) |
-| Membership expiry (30d / 7d / 1d) | `membership-expiry-reminder.tsx` | Customer |
-| Leave approved / rejected | `leave-approved.tsx` / `leave-rejected.tsx` | Staff member |
-| Daily summary | `daily-summary.tsx` | Owner / Manager |
+| The salon confirms, rejects, cancels or moves a booking | In-app/push + email naming the branch, with its address, phone, directions and a link to the booking | The admin booking action |
+| Appointment reminder, 24 hours and 1 hour before | Push + email with the branch details | `appointment-reminders`, every 15 minutes |
+| Invoice issued | Email with the PDF attached | `invoice-pdf` |
+| SPA membership expiring in 30, 7 or 1 days | Push + email | `membership-expiry`, daily 09:00 IST |
+| Unused SPA time | Push + email, randomised | `membership-usage-nudges`, daily 10:00 IST |
+| Membership expired | Email | `membership-expired-notice`, 1 hour after expiry |
+| Gems expiring in 7 days | Push only | `gems-expiry-reminder`, daily 09:30 IST |
+| Birthday offer | Email + in-app | `birthday-emails`, daily 08:00 IST |
+| Post-service follow-up with the branch's Google review link | Email | `post-service-followup`, 24 hours after completion |
 
-## How it works — the notification bell
+A confirmation, rejection or cancellation is sent once per booking; a retried
+request finds the earlier notification. Every move is sent.
 
-Inside the admin portal, a bell icon in the header shows unread notifications
-with a count badge (capped at "9+"). Clicking it opens a dropdown listing recent
-events — new bookings, stale leads, leave requests, completed bookings, the
-daily summary — with unread items marked. New notifications arrive live over the
-`admin:notifications` Ably channel, and the bell gives a small bounce as the
-count ticks up.
+## What the team receives
 
-<Info>
-  The bell and other live updates are powered by Ably channels. See
-  [Realtime](/content/docs/realtime) for the full channel list and connection lifecycle.
-</Info>
+| Event | Recipients | Channel |
+| --- | --- | --- |
+| A booking still pending 2 hours after it was made | The branch front desk | Push |
+| A confirmed booking 15 minutes past its end | The branch front desk | Push |
+| A booking held up because its person is still with another customer | The branch front desk | Push |
+| Follow-up leads not contacted for 48 hours | The lead's assignee, or the branch front desk | Push, once a day |
+| Leave approved or rejected | The staff member | Push |
+| An operational branch without a Manager | Its Owner | Email, once a day |
+| Daily and weekly sales reports | Each branch's Owner and Manager; the Developer's all-branch summary | Email (summary also to Slack) |
+
+"The branch front desk" is the branch's Receptionist, and its Manager or, without
+one, its Owner. Nobody at another branch is told.
+
+## The admin notification bell
+
+The bell in the admin header shows the signed-in person's unread notifications
+with a count badge (capped at "9+"). It polls `GET /api/notifications` every 30
+seconds, opens a dropdown of recent items with relative times, and marks them
+read through `PATCH /api/notifications`.
 
 ## Customer preferences
 
-On `/profile`, a customer controls both channels independently. They can enable
-or disable browser push entirely, then fine-tune categories (booking
-confirmations, reminders, changes, gems, membership alerts, offers) for push and
-for email separately.
+On `/profile`, a customer controls three switches
+(`PATCH /api/profile/preferences`):
 
-<Info>
-  Invoice receipts and booking confirmations **cannot be fully disabled** by
-  email — they are transactional. For those categories the toggle only controls
-  the push notification, not the email record.
-</Info>
+| Preference | Default | Controls |
+| --- | --- | --- |
+| Appointment reminders | On | The 24-hour and 1-hour reminders |
+| Membership alerts | On | Expiry alerts and usage nudges |
+| Marketing | Off until chosen at onboarding | Birthday offers and post-service follow-ups |
 
-## Reminder scheduling
-
-When a booking is confirmed, reminders are scheduled with QStash based on how
-far away the appointment is:
-
-<AccordionGroup>
-<Accordion title="Appointment more than 24 hours away">
-Both a 24-hour and a 1-hour reminder are scheduled.
-</Accordion>
-<Accordion title="Appointment 24 hours away or less">
-Only the 1-hour reminder is scheduled.
-</Accordion>
-</AccordionGroup>
-
-When QStash fires the job, the server verifies the request signature, re-checks
-that the booking is still confirmed (skipping cancelled ones), checks the
-customer's preferences, and then sends the push and/or email accordingly.
+Booking changes and invoices are transactional and don't depend on these
+switches. Marketing consent is recorded with a timestamp for the DPDP Act.
 
 ## Related links
 
 <Columns cols={2}>
   <Card title="Notifications API" href="/content/docs/api-reference/notifications">
-  Push subscription and notification endpoints.
+  Push subscription, notification list and preference endpoints.
 </Card>
   <Card title="Notifications & Email" href="/content/docs/notifications-email">
-  The full email strategy, templates, and provider setup.
+  Providers, templates and configuration.
 </Card>
   <Card title="Realtime" href="/content/docs/realtime">
-  The Ably channels behind the bell and live updates.
+  The Ably channels behind live booking updates.
 </Card>
   <Card title="Background Jobs" href="/content/docs/background-jobs">
-  The QStash jobs that schedule reminders and digests.
-</Card>
-  <Card title="Booking System" href="/content/docs/features/booking">
-  The status changes that trigger most customer notifications.
-</Card>
-  <Card title="Data Model" href="/content/docs/data-model">
-  The notification and push_subscription tables.
+  The QStash jobs that send reminders, alerts and reports.
 </Card>
 </Columns>

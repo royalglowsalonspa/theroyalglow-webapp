@@ -1,6 +1,6 @@
 ---
 title: CRM & Lead Pipeline
-description: Customer profiles, tags, notes, and lifetime value, plus the Meta-ad lead pipeline that turns ad clicks into booked customers.
+description: Shared customer profiles with branch-private money and notes, tags and lifetime value, plus the Meta-ad lead pipeline that turns ad clicks into booked customers.
 icon: contact
 ---
 
@@ -16,35 +16,40 @@ converting cold ad traffic into paying customers.
   two live in different tables (`lead` vs `booking`).
 </Info>
 
-## What it is
+## Customer profiles
 
-Two connected things:
+A customer account is shared by every branch, so each branch's front desk sees
+the same person. What each branch sees of them follows the
+[shared and branch-owned data](/content/docs/features/branches#shared-and-branch-owned-data)
+rule.
 
-- **Customer management** — a rich profile for each customer: contact details,
-  visit history, tags, staff notes, and lifetime value (LTV).
-- **Lead pipeline** — a kanban board that tracks ad-sourced prospects from first
-  contact to a booked, paying customer.
+| Part | Scope |
+| --- | --- |
+| Identity, phone, email, gender, date of birth, consents and notification preferences | Shared |
+| Tags, gems and SPA memberships | Shared |
+| Visits, last visit and no-show count | Counted across every branch |
+| Lifetime value, average spend and invoices | The active branch's figures only |
+| Notes | **Branch** (the default: only the author's branch sees it) or **shared** |
 
-## How it works — customer profiles
+- **Tags** are labels for segmentation. Managers and above create tags;
+  receptionists and above assign and remove them.
+- **Notes** record useful context after visits (for example "allergic to
+  ammonia"), optionally linked to a booking.
+- **KPIs** (visits, lifetime value, first and last visit) are recomputed in the
+  same transaction as each completed booking, membership sale or session, and a
+  nightly job (`customer-stats-reconcile`, 00:20 IST) recomputes every profile
+  as a safety net.
+- **Booking gates**: Managers and above can correct the no-show count and switch
+  "booking requires approval" on the customer record.
 
-Each customer has a profile that staff use to give a personal, informed service:
+The customer list searches by name, email or phone (a term with three or more
+digits also matches phone numbers) and sorts by lifetime value, visits, last
+visit, name, gems or no-shows.
 
-- **Identity** — name, phone, email, gender, "member since" date.
-- **Tags** — short labels for segmentation. Some are assigned automatically
-  (e.g. `vip`, `loyal`, `spa_lover`, `dormant`); others are added manually by
-  staff (e.g. `bridal`, `corporate`).
-- **Notes** — free-text notes staff add after visits (e.g. "allergic to
-  ammonia").
-- **KPIs** — visits, lifetime value (total spend), average spend, no-show count,
-  and gems balance.
+## The Meta-ad lead pipeline
 
-The customer list can be searched and sorted by LTV, visits, last visit, gems,
-or no-show count, so staff can quickly find their best (or at-risk) customers.
-
-## How it works — the Meta-ad lead pipeline
-
-This is the paid-acquisition funnel, designed for maximum conversion from cold
-ad traffic:
+This is the paid-acquisition funnel, designed for conversion from cold ad
+traffic:
 
 ```
 Meta / Instagram ad
@@ -53,75 +58,78 @@ theroyalglow.in/book   (distraction-free landing page)
    ↓
 3-field form: name, phone, service interested in
    ↓
-POST /api/leads → lead row created (source: meta_ad) + CAPI Lead event
+POST /api/leads → lead row created (source: meta_ad) at the ad's branch
    ↓
 Redirect to /?book=1&leadId={id}   (into the homepage booking dialog)
    ↓
-Customer signs in / onboards, then submits the booking
+Customer signs in and onboards (acquisition source: meta_ad), then books
    ↓
-lead.converted_booking_id is set → lead status becomes "booked"
+Reception moves the lead through the pipeline in admin.theroyalglow.in/leads
 ```
 
 The `/book` page is deliberately minimal — no navigation, no sign-in prompt,
-trust signals (4.9★, reviews, city) above a 3-field form, and a "Continue to
-Booking" button. It exists only for ad traffic; the homepage, GMB, Google Maps,
-and in-store QR all use `/?book=1` instead so attribution stays clean.
+trust signals above a 3-field form, and a "Continue to Booking" button. It
+exists only for ad traffic; the homepage, GMB, Google Maps and in-store QR all
+use `/?book=1` instead so attribution stays clean.
 
-<Info>
-  If a lead submits the form but never completes a booking, a background job
-  flags it as stale after 48 hours and the receptionist follows up by phone or
-  WhatsApp from `admin.theroyalglow.in/leads`.
-</Info>
+Each lead belongs to a branch: the one the ad link names, or the default branch
+when it names none or an unknown one. Leads created inside the admin portal get
+`source = manual` and the active branch.
 
 ### Lead status pipeline
 
-A lead moves through a fixed set of statuses:
-
 ```
 new → contacted → follow_up → booked → won
-                                    ↘ lost
+  ↘        ↘          ↘          ↘
+                 lost (with a reason)
 ```
 
-| Status | Meaning |
-| --- | --- |
-| `new` | Just captured; no contact yet. |
-| `contacted` | Receptionist has called or messaged. |
-| `follow_up` | Needs more nurturing; appointment not yet set. |
-| `booked` | A booking was created and linked to the lead. |
-| `won` | The booking was completed and paid — revenue attributed. |
-| `lost` | Unreachable or declined; a reason is recorded. |
+| Status | Meaning | Next |
+| --- | --- | --- |
+| `new` | Just captured; no contact yet. | contacted, lost |
+| `contacted` | Reception has called or messaged. | follow_up, booked, lost |
+| `follow_up` | Needs more nurturing; no appointment yet. | booked, lost |
+| `booked` | The prospect made a booking. | won, lost |
+| `won` | The booking was completed and paid. | — |
+| `lost` | Unreachable or declined; a reason is recorded. | — |
 
-A lead automatically becomes `won` when its linked booking is completed. Marking
-a lead `lost` requires a reason.
+Reception moves a lead with **Mark Contacted**, **Mark Follow-up**, **Mark
+Booked** and so on; the server re-checks every transition. An open lead (`new`,
+`contacted` or `follow_up`) can be moved to another branch that is accepting
+leads, and the move is audited.
+
+<Info>
+  Every day at 11:00 IST, the `lead-followups` job finds `follow_up` leads not
+  contacted for 48 hours or more and sends one push per person: to the lead's
+  assignee while they still work at its branch, otherwise to the branch's front
+  desk.
+</Info>
 
 ## Rules
 
 <Warning>
   **First-touch attribution is permanent.** A customer's acquisition source
-  (`organic`, `meta_ad`, `gmb`, `walkin`) is stored once on first contact and is
+  (`organic`, `meta_ad`, `gmb`, `walkin`) is set once at onboarding and is
   **never** overwritten by later visits — this keeps revenue attribution honest.
 </Warning>
 
 <AccordionGroup>
 <Accordion title="How are phone numbers stored?">
-Phone numbers are normalised to canonical `+91XXXXXXXXXX` before storage, so the
-same number is never duplicated under two formats.
+Lead and contact-form phone numbers are normalised to `+91XXXXXXXXXX` before
+storage, so the same number is never duplicated under two formats.
 </Accordion>
 <Accordion title="Is the public lead form protected?">
-Yes. `POST /api/leads` is the only unauthenticated write endpoint and is
-rate-limited per IP to prevent abuse.
+Yes. `POST /api/leads` and the contact form (`POST /api/contact`) are the
+public write endpoints, and both are rate-limited per IP and validated with Zod.
 </Accordion>
-<Accordion title="How many tags can a customer have?">
-Up to 10 tags. Automatic tags (e.g. `vip`, `loyal`, `spa_lover`, `dormant`)
-cannot be removed by hand.
+<Accordion title="Can someone at another branch see a lead?">
+No. Leads are branch-owned: a lead from another branch reads as not found, and
+moving a lead doesn't show the destination's pipeline to the person moving it.
 </Accordion>
-<Accordion title="How does WhatsApp follow-up stay in sync?">
-Lead conversations are handled through AiSensy. When a status changes there, a
-webhook updates Neon so the database stays the single source of truth.
-</Accordion>
-<Accordion title="What source do admin-created leads get?">
-Leads created from inside the admin portal are forced to `source = manual`
-(versus `meta_ad` for ad traffic).
+<Accordion title="What is not automated yet?">
+The current code doesn't tag customers automatically, doesn't link a lead to the
+booking it led to, doesn't move a lead to `won` on its own, and has no WhatsApp
+provider webhook. Reception does these steps in the admin portal.
 </Accordion>
 </AccordionGroup>
 
@@ -129,13 +137,13 @@ Leads created from inside the admin portal are forced to `source = manual`
 
 <Columns cols={2}>
   <Card title="Leads API" href="/content/docs/api-reference/leads">
-  Public lead capture plus the admin pipeline (list, detail, status, notes).
+  Public lead capture plus the admin pipeline (list, detail, status, notes, move).
 </Card>
   <Card title="Customers & CRM API" href="/content/docs/api-reference/customers-crm">
-  Customer directory, profiles, notes, and tags.
+  Customer directory, profiles, notes, tags and booking gates.
 </Card>
   <Card title="Booking System" href="/content/docs/features/booking">
-  How a lead's booking links back for attribution.
+  How the lead's booking is made.
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
   The lead, lead_note, customer_tag, and customer_note tables.

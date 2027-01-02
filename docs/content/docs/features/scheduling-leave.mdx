@@ -1,73 +1,46 @@
 ---
 title: Staff Scheduling & Leave
-description: How the salon sees who is working when, and how staff request, withdraw, and get approval for time off — including same-day mark-offs and booking conflict handling.
+description: Weekly schedules per branch, leave requests and decisions, how the database keeps people off bookings they can't take, and how overruns are caught.
 icon: calendar-days
 ---
 
-Scheduling is how Royal Glow knows who is available to take appointments, and
-when. The schedule grid shows every staff member's day at a glance — their
-bookings, their buffers, and their time off. Leave management is the other half:
-staff ask for time off, and a receptionist or manager approves or rejects it.
-Together they keep the salon from double-booking a stylist who isn't there.
+Scheduling is how Royal Glow knows who can take which appointment. Each person
+has a weekly schedule at their branch, staff ask for leave and an approver
+decides, and the database keeps everyone's bookings consistent with both. When a
+session runs over, the next customer's branch hears about it before the
+appointment is due.
 
 <Info>
-  Only **approved** leave blocks a staff member's availability. A request that is
-  still `pending` never removes anyone from the booking scheduler — so a request
-  sitting in the queue can't accidentally lose the salon a booking.
+  Only **approved** leave blocks a person. A request that is still `pending`
+  never removes anyone from a booking, so a request sitting in the queue can't
+  lose the salon an appointment.
 </Info>
 
-## What it is
+## The tools
 
-Two connected tools in the admin portal:
+| Page | Who | What it does |
+| --- | --- | --- |
+| **Schedule** (`/schedule`) | Manager and above | A staff × day grid for the active branch, one week at a time: each person's working hours per weekday, leave days and booking counts. Inline editing per person, week navigation, and the branch's closures panel. |
+| **Leave** (`/leave`) | Receptionist and above | The leave queue for the active branch, with Pending, Approved, Rejected and All tabs. Approve, or reject with a reason. |
+| **My Schedule** (`/me/schedule`) | Every staff member | Their own week, read-only: each day's hours or "Off". |
+| **My Leave** (`/me/leave`) | Every staff member | Their leave history, a request form, and withdrawal of a pending request. |
 
-- **The schedule** (`admin.theroyalglow.in/schedule`) — a grid of staff against time, viewable
-  by day or by week, that shows who is booked, who is free, who is on a buffer
-  between appointments, and who is on leave.
-- **Leave management** (`admin.theroyalglow.in/leave`) — where staff submit time-off requests
-  and where receptionists and managers review them. Staff also see their own
-  schedule and leave history in their own view.
-
-## How it works — the schedule grid
-
-The schedule has two views:
-
-<Tabs>
-<Tab title="Daily view">
-Staff down the side, time slots across the top (10:00 to 20:00, in 30-minute
-columns). Each cell shows one of four states: available, booked (with the
-customer's name), a 15-minute buffer between bookings, or on leave.
-</Tab>
-<Tab title="Weekly view">
-Staff down the side, days across the top, with a per-day booking count, working
-hours, and a capacity bar. The bar turns green below 50% utilisation, amber
-between 50–80%, and red above 80%, so a manager can spot an overloaded or quiet
-day instantly.
-</Tab>
-</Tabs>
-
-A receptionist can click a booked slot to open the booking detail, or click an
-available slot to start a walk-in booking pre-filled with that time and staff
-member. The grid updates live as bookings come and go.
-
-<Info>
-  The grid updates in **real time** over Ably — when a slot is booked, released,
-  or reassigned, the cell animates without a page refresh. See
-  [Realtime](/content/docs/realtime) for the channels and events involved.
-</Info>
+The admin portal opens on My Schedule for Stylists and Therapists, and on the
+dashboard for Receptionists and above.
 
 ## How the weekly schedule limits bookings
 
-A manager sets each staff member's week at the active branch: which days they
-work there and their hours. A shared manager works at one branch per day. The
-week decides what the person can be booked for:
+A manager sets each person's week at the active branch: which weekdays they work
+there and their hours. A Manager shared between branches works at one branch per
+weekday. The week decides what the person can be booked for:
 
 - A confirmed booking must fall on one of their working days, at that day's
-  branch, within their hours. Someone without a saved week works the branch's
-  opening hours.
+  branch, within their hours. Someone without a saved row for a weekday works
+  the branch's opening hours that day.
 - Staff pickers mark anyone outside their schedule **Not scheduled then** and
   don't let reception pick them for a booking planned ahead. Work starting now
-  (starting a booking, recording a membership session) is never refused for
-  the schedule: the person is there.
+  (starting a booking, recording a membership session) is never refused for the
+  schedule: the person is there.
 - Saving a week that no longer covers some of the person's upcoming bookings
   takes them off those bookings in the same save, at every branch. Confirmed
   bookings appear on the dashboard as needing staff, with the reason "isn't
@@ -77,155 +50,113 @@ week decides what the person can be booked for:
   can't (on leave, not scheduled, or booked then), the booking moves anyway and
   waits on the dashboard for someone else.
 
-The database checks these rules on every write, so a stale page or a change
-made at the same moment can't leave someone on a booking they can't take.
+The database checks these rules on every write (migrations `0031`–`0032`), so a
+stale page or a change made at the same moment can't leave someone on a booking
+they can't take.
 
-## How it works — leave requests
+## Who can be booked, and when
 
-Staff submit leave for themselves, and an approver decides:
+| Booking type | Who can do it |
+| --- | --- |
+| SPA | A Therapist, the branch's Manager or its Receptionist |
+| Salon | A Stylist, the branch's Manager or its Receptionist |
+
+Owners never perform services, and one person does all of a booking's
+services. Two projections keep people from being double-booked across branches,
+using one identity per person:
+
+- `staff_occupancy` holds each confirmed booking's planned time for its
+  assignee. An exclusion constraint refuses a SPA booking that overlaps any
+  other booking of theirs; salon bookings may overlap other salon bookings.
+- `staff_work` holds the work actually under way, from **Start** to
+  **Complete**. The database refuses to start a booking while its person is
+  still doing work that clashes with it (409 `STAFF_BUSY`).
+
+## Overruns
+
+Every 15 minutes between 07:30 and 22:15 IST, the `staff-overrun-check` job
+looks for confirmed bookings due within 15 minutes whose person is still with
+another customer and is expected to start more than 10 minutes late. Each such
+booking is flagged **Held up** on the dashboard and the bookings list, and the
+branch front desk gets a push naming up to three people free for that slot.
+Reception decides: wait, or assign someone else. Nothing is moved automatically.
+A refused start runs the same check for that booking, so a hold-up outside the
+job's hours is flagged too.
+
+## Leave requests
 
 <Steps>
 <Step title="Submit">
-A staff member opens their leave form, picks a leave type and a date or date
-range, and optionally adds a reason. If they have confirmed bookings on those
-dates, the form warns them upfront.
-</Step>
-<Step title="Notify">
-The request is created as `pending`, and a push notification plus email goes to
-all receptionists and the manager.
+A staff member opens **My Leave**, picks a leave type and a date, and
+optionally adds a reason. Each request covers one date, and a second request for
+the same date is refused. The request starts as `pending`.
 </Step>
 <Step title="Review">
-An approver opens `admin.theroyalglow.in/leave`, sees the request (and any booking conflicts
-flagged in red), and approves or rejects it.
+An approver at the person's branch opens **Leave**, sees the request, and
+approves or rejects it. Nobody decides their own leave, and a Manager's leave
+needs an Owner of one of their branches or the Developer.
 </Step>
 <Step title="Decide">
-On approval, the dates block the staff member's availability and any conflicting
-bookings are flagged for reassignment. On rejection, a reason is required and
-the staff member is notified.
+On approval, the same transaction takes the person off that day's bookings at
+every branch; this branch's confirmed ones are returned to the approver and
+listed on the dashboard for reassignment. On rejection a reason is required. The
+staff member gets a push either way.
 </Step>
 </Steps>
 
 ### Leave states
 
-The request follows a simple state machine.
-
-| Status | Availability impact | Who sets it |
+| Status | Effect on bookings | Who sets it |
 | --- | --- | --- |
-| `pending` | None — the request does not block any slot. | Staff (on submit) |
-| `approved` | The dates block the staff member's availability. | Receptionist / Manager |
-| `rejected` | None. A rejection reason is stored and sent to the staff member. | Receptionist / Manager |
-| `withdrawn` | None. The staff member cancelled the request before a decision. | Staff |
+| `pending` | None | Staff, on submit |
+| `approved` | Blocks that date for the person | An approver at their branch |
+| `rejected` | None; the reason is shown to the staff member | An approver at their branch |
 
 **Leave types:** Sick, Casual, Personal, and Other.
 
-Allowed transitions:
-
-```
-pending → approved     Receptionist/Manager approves
-pending → rejected     Receptionist/Manager rejects (reason required)
-pending → withdrawn    Staff cancels their own request before a decision
-```
-
-Once a request is `withdrawn` it can no longer be approved or rejected. Once a
-request is `approved`, staff cannot withdraw it themselves — cancelling approved
-leave is a manager-only action.
-
-## How it works — same-day mark-off
-
-When a staff member calls in sick or doesn't show up and there was no prior
-request, a receptionist or manager records it directly from the schedule with
-**Mark Off Today**. This is a direct admin action, so:
-
-- The leave entry is created already `approved` — there is no `pending` step.
-- The staff member's slots for the day are immediately blocked on the grid.
-- Any confirmed bookings that day are flagged so they can be reassigned to
-  another available staff member or cancelled.
-
-## Booking conflicts
-
-Approving leave (or marking someone off) can collide with bookings that are
-already confirmed for that staff member. The system does not resolve this
-silently — it surfaces the conflict and makes someone decide.
-
-When a conflict is found, the approver gets a blocking alert listing each
-affected booking. It appears as a modal right after approval, persists as a
-banner on the schedule, and cannot be dismissed until every conflict is
-resolved. There are two ways to resolve each one:
-
-| Resolution | What happens |
-| --- | --- |
-| **Reassign** | Pick another available staff member. The booking stays `confirmed`, and the customer gets a "your stylist has changed" notification. |
-| **Cancel** | The booking moves to `cancelled` with reason `staff_unavailable`. The customer gets a push and an email with a "Book Again" link. |
-
-<Warning>
-  A salon-side cancellation here is treated as the salon's fault, not the
-  customer's — it never counts as a no-show against the customer. See the
-  [No-Show Policy](/content/docs/features/no-show-policy).
-</Warning>
+- A staff member can withdraw their own request while it is `pending`; the
+  request is deleted.
+- If two people decide the same request at once, one wins and the other gets
+  409 `LEAVE_ALREADY_DECIDED`.
 
 ## What staff can and cannot see
 
-The staff view (`admin.theroyalglow.in/me/schedule`) is deliberately limited to protect customer
-privacy and other staff's information.
-
 <Tabs>
   <Tab title="Staff can see">
-    - Their own bookings for the day (customer name, service, time)
+    - Their own weekly schedule
     - Their own leave history and each request's status
-    - A button to request new leave
+    - A form to request new leave
     - The option to withdraw a request that is still `pending`
   </Tab>
   <Tab title="Staff cannot see">
-    - Other staff members' schedules
-    - Customer phone numbers or email addresses
-    - Any booking financial details or prices
-    - Other staff members' leave requests
-    - Any approve / reject controls
+    - Other staff members' schedules or leave
+    - The bookings list, customer records and billing
+    - Any approve or reject controls
   </Tab>
 </Tabs>
 
 ## Who can do what
 
-Scheduling and leave permissions follow the role hierarchy.
-
-| Action | Min. role |
+| Action | Who |
 | --- | --- |
-| View all staff schedules (`admin.theroyalglow.in/schedule`) | Manager |
-| Edit staff schedules | Manager |
-| Approve / reject leave requests (`admin.theroyalglow.in/leave`) | Receptionist |
-| Mark a staff member off for the day | Receptionist |
-| Submit own leave request | Staff |
-| View own leave history | Staff |
-
-## Realtime schedule events
-
-The schedule listens on the `admin:schedule` channel. These are the events that
-move cells around live:
-
-| Event | Trigger | UI effect |
-| --- | --- | --- |
-| `slot.booked` | A booking is confirmed and assigned to a slot | The cell fills with the customer's name |
-| `slot.released` | A booking is cancelled or rescheduled away | The cell returns to available |
-| `staff.marked_off` | Leave approved or a same-day mark-off | The staff member's row switches to the leave state |
-| `leave.approved` | A future leave request is approved | Future dates in view are pre-marked |
-| `slot.reassigned` | A booking is moved to a different staff member | The old slot releases and the new one fills together |
+| View and edit the branch's weekly schedules | Manager, Owner, Developer |
+| Add and remove the branch's closures | Manager, Owner, Developer |
+| Approve or reject leave | Receptionist and above at the person's branch (a Manager's leave: an Owner or the Developer) |
+| Submit or withdraw own leave | Every staff member |
 
 ## Related links
 
 <Columns cols={2}>
   <Card title="Booking System" href="/content/docs/features/booking">
-  How bookings fill the slots that appear on the schedule.
+  How bookings are assigned, started and moved.
 </Card>
-  <Card title="No-Show Policy" href="/content/docs/features/no-show-policy">
-  Why a salon-side cancellation never counts against the customer.
+  <Card title="Branches & Roles" href="/content/docs/features/branches">
+  Who works where, and closures.
 </Card>
-  <Card title="Notifications & Email" href="/content/docs/features/notifications">
-  The push and email messages sent on leave and reassignment.
-</Card>
-  <Card title="Realtime" href="/content/docs/realtime">
-  The Ably channels and events that update the schedule live.
+  <Card title="Staff & scheduling API" href="/content/docs/api-reference/staff-scheduling">
+  Staff, schedule, leave and self-service endpoints.
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
-  The staff_schedule, staff_time_off, and holiday tables.
+  The staff_schedule, staff_time_off, staff_occupancy and staff_work tables.
 </Card>
 </Columns>

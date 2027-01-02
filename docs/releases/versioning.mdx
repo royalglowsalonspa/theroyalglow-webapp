@@ -1,28 +1,41 @@
 ---
 title: Versioning
-description: One-version Semantic Versioning policy for the Royal Glow platform.
+description: One Semantic Versioning number for the whole platform, and how commit types move it.
 icon: tags
 ---
 
-Royal Glow has one platform version. The root and every private workspace manifest
-carry the same version, and Release Please updates them in one release PR. Individual
-apps and packages are never released independently.
+Royal Glow has one platform version. The root manifest and every workspace
+manifest (`apps/*` and `packages/*`) carry the same number, and Release Please
+updates them all in one release pull request. Apps and packages are never
+released on their own. Tags are `vX.Y.Z`, with no component name.
 
-The baseline is `0.1.0`. Before `1.0.0`:
+The first release was `0.1.0`; the current one is **0.4.0** (24 November 2026).
 
-- `fix` increments patch.
-- `feat` increments minor.
-- breaking changes increment minor because `bump-minor-pre-major` is enabled.
-- `docs`, `test`, `ci`, `build`, and `chore` do not create a release unless paired
-  with a `Release-As` footer.
+## How commits move the version
 
-## Stabilization channels
+Before `1.0.0`, with `bump-minor-pre-major` enabled:
 
-The planned progression is `0.x.x -> 0.9.0-alpha -> 0.9.0-beta -> 0.9.0-rc ->
-1.0.0`. Release Please prerelease channels are enabled only when stabilization
-starts, not during ordinary `0.x` development.
+| Commits since the last release | Next version |
+| --- | --- |
+| Any breaking change (`!` or `BREAKING CHANGE:`) | Minor (`0.4.0` → `0.5.0`) |
+| At least one `feat` | Minor |
+| Only other listed types | Patch (`0.4.0` → `0.4.1`) |
+| Only `build` or `chore` | No release |
 
-Use an approved Conventional Commit with an explicit footer for each channel entry:
+The changelog groups commits into sections: Features (`feat`), Bug Fixes
+(`fix`), Performance (`perf`), Security (`security`), Dependencies (`deps`),
+Documentation (`docs`), Refactors (`refactor`), Tests (`test`) and CI (`ci`).
+`build` and `chore` are hidden: they are left out of the changelog and don't
+cause a release on their own. To force a version, add a `Release-As: X.Y.Z`
+footer to an approved commit.
+
+## Stabilisation channels
+
+The planned path to `1.0.0` is `0.x.x → 0.9.0-alpha → 0.9.0-beta → 0.9.0-rc →
+1.0.0`. Release Please's prerelease settings are switched on only when
+stabilisation starts, not during ordinary `0.x` work.
+
+Enter each channel with an approved commit carrying an explicit footer:
 
 ```text
 chore(release): enter alpha stabilization
@@ -30,7 +43,7 @@ chore(release): enter alpha stabilization
 Release-As: 0.9.0-alpha
 ```
 
-Subsequent channel builds use valid SemVer identifiers such as `alpha.1`. Change
+Later builds in a channel use SemVer identifiers such as `alpha.1`. Move
 `prerelease-type` to `beta` and then `rc` in the reviewed Release Please config.
-Before `1.0.0`, remove prerelease settings and use `Release-As: 1.0.0` in an approved
-release commit. Never edit generated tags or GitHub Releases by hand.
+Before `1.0.0`, remove the prerelease settings and use `Release-As: 1.0.0` in an
+approved release commit. Never edit generated tags or GitHub Releases by hand.

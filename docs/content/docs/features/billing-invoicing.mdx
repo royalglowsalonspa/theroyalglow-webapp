@@ -1,212 +1,230 @@
 ---
 title: Billing & Invoicing
-description: How a completed booking becomes a GST-compliant invoice — checkout, the three invoice types, GST back-calculation, the PDF and email, and CA export.
+description: How a completed booking becomes a GST invoice — checkout and split payments, per-branch tax rates by SAC code, invoice numbers, the three invoice types, PDFs and email, and the invoice portal.
 icon: receipt-indian-rupee
 ---
 
-Every paid visit at Royal Glow ends with an invoice. When a receptionist marks a
-booking complete at the counter, the system records the payment, generates a
-GST-compliant tax invoice, saves it as a PDF, emails it to the customer, and
-awards loyalty gems — all in one step. This page explains what happens, the
-rules behind the numbers, and the three kinds of invoice the salon produces.
+Every paid visit at Royal Glow ends with an invoice. When reception completes a
+booking at the counter, one transaction records the payment, issues a GST tax
+invoice from the branch, awards loyalty gems and updates the customer's
+figures. The PDF and email follow in the background. This page explains what
+happens, the rules behind the numbers, and the three kinds of invoice.
 
 <Info>
-  All prices in the system are **GST-inclusive**. The price a customer sees is
-  the final price they pay — GST is back-calculated out of it, never added on
-  top.
+  All prices are **GST-inclusive**. The price a customer sees is the final price
+  they pay — GST is back-calculated out of each line, never added on top.
 </Info>
 
-## What it is
+## Checkout to invoice
 
-A billing flow that turns a finished service into a proper tax document. The
-receptionist doesn't do any maths: they apply an optional offer, pick the
-payment method, and confirm. The system handles the GST split, the invoice
-number, the PDF, the email, and the gems.
-
-## How it works — checkout to invoice
-
-At the counter, the receptionist opens the checkout panel on the booking and
-works through three short steps:
+At the counter, reception opens **Complete & Checkout** on a confirmed or
+in-progress booking:
 
 <Steps>
-<Step title="Apply an offer (optional)">
-Choose one eligible offer for the customer, or none. The limit is one offer per
-customer per day.
+<Step title="Offer or gems (optional)">
+Choose one offer that applies to the booking, or cover one redeemable service
+with the customer's gems — never both. An offer is limited to one per customer
+per IST day, at every branch.
 </Step>
-<Step title="Select payment method">
-Cash, UPI, or Card. Payment is taken in person; there is no online gateway in
-Phase 1.
+<Step title="Payment">
+Cash, UPI or Card, or **Split payment**: two payments with different methods
+whose amounts add up to the total. Payment is taken in person; there is no
+online gateway.
 </Step>
-<Step title="Review">
-The panel shows each service and price, the subtotal before GST, the GST amount,
-the GST-inclusive total, and the gems about to be awarded.
+<Step title="Review and confirm">
+The panel shows each service and price, any discount, and the total.
+**Complete & Generate Invoice** submits it.
 </Step>
 </Steps>
 
-On **Complete & Generate Invoice**, the server runs a single transaction:
+The server then runs **one transaction** that:
 
-<Steps>
-<Step title="Complete the booking">
-The booking status moves to `completed`.
-</Step>
-<Step title="Insert the invoice">
-An invoice row is inserted, with each line item snapshotted (name and price
-frozen at this moment).
-</Step>
-<Step title="Award gems">
-The customer's gems balance is increased.
-</Step>
-<Step title="Generate the PDF">
-A PDF is generated and uploaded to Cloudflare R2 storage.
-</Step>
-<Step title="Save the PDF URL">
-The PDF's URL is saved on the invoice.
-</Step>
-<Step title="Send the email">
-The invoice email is sent via Resend with the PDF attached.
-</Step>
-<Step title="Fire the CAPI event">
-A Meta CAPI Purchase event fires if the booking came from a lead.
-</Step>
-<Step title="Publish realtime events">
-Realtime `booking.completed` and `invoice.created` events are published.
-</Step>
-</Steps>
+- moves the booking to `completed`;
+- issues the invoice from the booking's branch: its next invoice number, its
+  issuer details and each line's SAC code and tax, all snapshotted;
+- records the payment (or both split payments) and allocates it to the invoice;
+- records the offer redemption, or spends the gems from the customer's
+  earliest-expiring batches;
+- awards gems on the money total and records any settlement entry owed between
+  branches;
+- refreshes the customer's visit count and lifetime value;
+- saves the issued-invoice snapshot for the invoice portal's outbox.
+
+After it commits, Admin queues the PDF job, the post-service follow-up email
+(+24 hours, for customers with marketing consent) and the realtime update. A
+retried completion can't issue a second invoice: a booking has at most one.
 
 <Info>
-  Because line items are **snapshots**, changing a service's price in the
-  catalogue later never alters an invoice that was already issued. The invoice is
-  a permanent record of what was charged on the day.
+  Line items are **snapshots**. Changing a service's price, a branch's address
+  or a tax rate later never alters an invoice that was already issued; PDFs and
+  reports read what the invoice stored.
 </Info>
 
-## How it works — GST calculation
+## Tax rates per branch
 
-GST is 18% and is built into every price. To produce a compliant invoice the
-system back-calculates the base amount and the tax from the inclusive total.
+There is no built-in GST rate. Each branch has **effective-dated rates per SAC
+code** (`branch_tax_version`), in basis points (500 = 5%), each in force from
+00:00 IST on its date. A service uses its own SAC code or its category's.
+
+| SAC code | Covers |
+| --- | --- |
+| `999721` | Hair care and barber work |
+| `999722` | Facial, cosmetic care, manicure and pedicure |
+| `999723` | Spa, massage and physical wellbeing |
+| `999729` | Other beauty treatments |
+
+- Only the Developer adds rates and marks them reviewed, on the **Tax** screen
+  (`/settings/tax`). Versions can't be edited, and one in force can't be deleted
+  while its branch exists. A new branch copies the primary branch's rates.
+- Migration `0018` seeded a **provisional 5%** for all four codes at every
+  branch. Provisional rates make test invoices.
+- An invoice line with no rate in force, or a service with no SAC code, is
+  refused with 409 `TAX_CONFIGURATION_INCOMPLETE`. Nothing falls back to a
+  default rate.
+- **Live invoicing** (Settings, Developer only, off by default) switches every
+  branch from test to real invoices. Once it is on, a branch issues invoices only
+  when it has its legal name, GSTIN and reviewed rates.
+
+## GST calculation
+
+`prepareInvoiceTax` in `packages/business/src/invoicing/tax.ts` works per line,
+in integer paise:
 
 ```
-Base amount = Total ÷ 1.18
-GST amount  = Total − Base amount
+discount share = the line's largest-remainder share of the invoice discount
+amount         = line total − discount share
+taxable        = round half up of amount × 10,000 ÷ (10,000 + rateBps)
+tax            = amount − taxable
+CGST           = floor(tax ÷ 2)
+SGST           = tax − CGST          (an odd paisa goes to SGST)
 ```
 
-Worked example for a ₹1,300.00 total:
+Invoice totals are the sums of the lines. Worked example for one ₹1,300.00 line
+at 5%:
 
 | Line | Amount |
 | --- | --- |
 | Total (GST-inclusive) | ₹1,300.00 |
-| Base amount (₹1,300 ÷ 1.18) | ₹1,101.69 |
-| CGST @ 9% | ₹99.15 |
-| SGST @ 9% | ₹99.16 |
+| Taxable value (₹1,300 × 10,000 ÷ 10,500, rounded) | ₹1,238.10 |
+| CGST @ 2.5% | ₹30.95 |
+| SGST @ 2.5% | ₹30.95 |
 
-For an intra-state sale (Karnataka to Karnataka) the 18% splits evenly into 9%
-CGST and 9% SGST. The remainder from rounding goes to SGST so the parts always
-add back to the exact total: ₹1,101.69 + ₹99.15 + ₹99.16 = ₹1,300.00.
-
-<Info>
-  Money is stored as integer **paise** (₹1,300.00 is `130000`), never as a
-  floating-point number, so totals never drift. Rounding happens only at display
-  time. The SAC code for these services is **999721**, and the salon's GSTIN
-  appears on every invoice.
-</Info>
+₹1,238.10 + ₹30.95 + ₹30.95 = ₹1,300.00. An offer discount is shared across
+the lines it applies to only, so each line's tax follows its own share.
 
 ## The three invoice types
 
-Not every invoice is a paid service. The system produces three types, driven by
-what triggered them.
-
 <Tabs>
   <Tab title="Service">
-    - **Trigger:** a booking is marked completed at checkout.
-    - **Line items:** the individual services performed (snapshotted).
-    - **Amount:** the sum of service prices, GST-inclusive.
-    - **Payment:** Cash, UPI, or Card.
+    - **Trigger:** a booking is completed at checkout.
+    - **Lines:** the services performed (snapshotted), with SAC code and rate.
+    - **Amount:** the GST-inclusive total after any offer or gems.
+    - **Payment:** Cash, UPI, Card, or a split of two.
     - **Gems:** 1 gem per ₹100 invoiced (floored).
-    - **Email:** invoice receipt with a Google review link.
+    - **PDF and email:** rendered and emailed by the invoice PDF job.
   </Tab>
   <Tab title="Membership purchase">
-    - **Trigger:** a SPA membership record is created.
-    - **Line items:** a single line, e.g. "Gold Membership — 15 hrs · 90 days".
-    - **Amount:** the membership price, GST-inclusive.
-    - **Payment:** Cash, UPI, or Card.
+    - **Trigger:** a SPA membership is sold.
+    - **Lines:** one line naming the hours and the expiry, never the tier, taxed
+      under the tier's SAC code.
+    - **Amount:** the agreed price, GST-inclusive.
+    - **Payment:** Cash, UPI or Card.
     - **Gems:** none — memberships never earn gems.
-    - **Email:** invoice plus a welcome message.
+    - **Booking:** none; the invoice stands alone.
   </Tab>
   <Tab title="Membership session">
-    - **Trigger:** a session is recorded against an active membership.
-    - **Line items:** the services performed (snapshotted).
-    - **Amount:** always ₹0.00 — "covered by membership".
+    - **Trigger:** a membership session is completed from its booking.
+    - **Lines:** the services performed (snapshotted).
+    - **Amount:** always ₹0.00 — covered by the membership.
     - **Payment:** none.
     - **Gems:** none.
-    - **Email:** a session confirmation showing hours remaining.
+    - **Branch:** the branch that delivered the session.
   </Tab>
 </Tabs>
 
-<Info>
-  Gems are awarded **only** on `service` invoices. Membership purchases and
-  membership sessions never earn gems. See [Loyalty — Gems](/content/docs/features/loyalty-gems).
-</Info>
-
-## Invoice number format
-
-Every invoice gets a sequential, human-readable number:
+## Invoice numbers
 
 ```
-INV-{branch_number}-{financial_year}-{5_digit_random}
+{branch_prefix}/{financial_year}/{sequence}
 ```
 
-For example, `INV-1-2627-92921` is an invoice from branch 1 in financial year
-2026–27. Dates are shown in DD/MM/YYYY and times in IST.
+For example, `RS/2627/000123` is the 123rd invoice of Rayasandra in financial
+year 2026–27. The sequence comes from `invoice_sequence` inside the issuing
+transaction, so numbers are consecutive per branch and financial year, and
+service, membership purchase and session invoices share one counter. The prefix
+is the branch code when it has 1–4 characters, otherwise `B` plus the branch
+number in base 36, and it is fixed after the branch's first invoice. Invoices
+issued before the change keep their old numbers (`INV-1-2627-92921`).
 
 ## The PDF and email
 
-The PDF is an A4, branded tax invoice carrying the salon name and address, the
-GSTIN, the invoice and booking numbers, the bill-to details, the line items, the
-GST breakdown (CGST and SGST), the grand total, the amount in words, the gems
-earned, and a footer with a Google review link and terms. It is generated with
-`@react-pdf/renderer` on a dedicated Node.js service (it cannot run on the edge),
-uploaded to R2, and kept permanently.
+After a service invoice is issued, the `invoice-pdf` job sends an HMAC-signed
+render request to the configured renderer (`INVOICING_SERVICE_URL`): the Node
+renderer in `apps/invoice/src/node`, or the Cloudflare invoice Worker, which
+implements the same contract. The renderer stores the A4 PDF privately in R2
+(the `rgss-invoices` bucket in production), and the invoice records its download
+path.
 
-The email is sent through Resend from `hello@theroyalglow.in` with the PDF
-attached. If Resend returns an error, delivery is retried up to three times with
-exponential backoff via QStash. The PDF is always available in the admin panel
-regardless of email status, and a receptionist can re-send it from the invoice
-detail page at any time.
+- Reception and above at the branch download it from the invoice detail page
+  (`GET /api/billing/[id]/pdf`), which streams it with `Cache-Control: private,
+  no-store`.
+- The job then emails the invoice through Resend with `<invoice number>.pdf`
+  attached. With the Worker renderer the attachment is required and the job
+  retries until it is available; with the Node renderer or no renderer
+  configured, the email can go without it.
+- The job skips email when the customer has no address, or when the invoice
+  portal owns that invoice's delivery.
 
 <Warning>
-  Invoice receipts and booking confirmations are **transactional** emails — they
-  are always sent and cannot be fully switched off in notification preferences.
-  Only marketing emails respect opt-out. See [Notifications & Email](/content/docs/features/notifications).
+  Invoice emails are **transactional**: they don't depend on marketing consent.
+  Marketing messages such as birthday offers and post-service follow-ups do. See
+  [Notifications](/content/docs/features/notifications).
 </Warning>
 
-## Export for the accountant
+## The invoice portal and the accountant
 
-From `admin.theroyalglow.in/billing`, an owner or manager can export invoices as a CSV for a
-chosen date range (with quick presets for this month, last month, this quarter,
-and the financial year). They can choose whether to include membership-session
-(₹0) invoices. The CSV includes the invoice number, date, customer name and
-phone, type, payment method, base amount, CGST, SGST, total, the services and
-staff, the booking number, the branch, and gems awarded — everything a CA needs
-for filing.
+`apps/invoice` is a Cloudflare Worker portal for each branch's Owner, Manager
+and chartered accountant, signed in with Google through Cloudflare Access. Admin
+publishes each issued invoice's snapshot to it through the opt-in
+`invoice-outbox` job, and the branches' Owner and Manager assignments through
+the opt-in `invoice-staff-roster` job. In the portal they can:
+
+- browse and search their branches' invoices by IST month, and download PDFs;
+- download the invoice register and line-tax register as CSV, with exact paise
+  amounts and no customer contact details;
+- review monthly GST by issuer GSTIN, SAC code and rate, separating reviewed
+  from provisional tax;
+- save monthly close drafts and record the CA's feedback on them.
+
+The portal runs in staging at `invoice-staging.theroyalglow.in`; the production
+rollout is still to do (see [Project status](/content/docs/project-status)). The
+Developer's **Integrations** page in Admin compares a closed month with the
+portal, republishes saved records, and publishes branch reports to it.
+
+Inside Admin, the nightly jobs aggregate stored invoice amounts: the daily
+sales summary per branch, the daily and weekly sales reports per branch and
+issuer GSTIN, and the monthly GST summary per branch, issuer GSTIN and SAC
+code. See [Background jobs](/content/docs/background-jobs).
 
 ## Related links
 
 <Columns cols={2}>
   <Card title="Booking System" href="/content/docs/features/booking">
-  How a booking reaches the completed state that triggers an invoice.
+  How a booking reaches checkout.
 </Card>
   <Card title="SPA Memberships" href="/content/docs/features/memberships">
-  The purchase and session invoices and how hours are tracked.
+  The purchase and session invoices and how minutes are tracked.
 </Card>
-  <Card title="Loyalty — Gems" href="/content/docs/features/loyalty-gems">
-  How gems are earned on service invoices only.
-</Card>
-  <Card title="Offers & Combos" href="/content/docs/features/offers">
-  How an applied offer changes the invoice total.
+  <Card title="Settlements" href="/content/docs/features/settlements">
+  What branches owe each other for sessions and gems used elsewhere.
 </Card>
   <Card title="Admin — Bookings API" href="/content/docs/api-reference/admin-bookings">
-  The complete endpoint that generates the invoice and awards gems.
+  The complete endpoint that issues the invoice.
+</Card>
+  <Card title="Billing & reports API" href="/content/docs/api-reference/billing-reports">
+  Invoice lists, PDFs, reports, settlements and reconciliation.
 </Card>
   <Card title="Data Model" href="/content/docs/data-model">
-  The invoice and invoice_item tables.
+  The invoice, invoice_item, payment and tax tables.
 </Card>
 </Columns>

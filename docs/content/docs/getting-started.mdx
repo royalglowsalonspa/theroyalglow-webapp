@@ -1,12 +1,13 @@
 ---
 title: Getting Started
-description: Local development setup for the Royal Glow monorepo — running in minutes.
+description: Local development setup for the Royal Glow monorepo — install once, configure the app you are changing, and run it.
 icon: rocket
 ---
 
-This guide takes you from a fresh clone to all three apps running locally. Every
-external integration is a **guarded extension point** — with a key absent it
-no-ops and logs, so the project builds and runs with **zero secrets**.
+This guide takes you from a fresh clone to the app you need running locally.
+Each app validates its own environment, and most integrations are optional: with
+a key absent they skip and log. Real sign-in still needs a database, the shared
+auth secret and Google OAuth.
 
 <Info>
   **Prefer the big picture first?** Skim [Architecture](/content/docs/architecture) and
@@ -15,11 +16,12 @@ no-ops and logs, so the project builds and runs with **zero secrets**.
 
 ## Prerequisites
 
-| Name | Type | Required | Description |
+| Name | Version | Required | Description |
 | --- | --- | --- | --- |
-| `Bun` | `1.3+` | Yes | Primary runtime and package manager for the whole monorepo. |
-| `Node.js` | `20.9+` | Yes | Needed by Payload CMS / the Render origin. |
-| `PostgreSQL` | `Neon URL` | No | A Neon connection string (or any Postgres URL for local dev). |
+| `Bun` | The `packageManager` version in the root `package.json` (`bun@1.4.5`) | Yes | Package manager, scripts and test runner for the whole monorepo. |
+| `Node.js` | 20.9 or later; 22 for the invoice renderer | Yes | Used by Next.js tooling, Payload, and the Node invoice renderer, whose bundle targets Node 22. |
+| A Neon branch | Connection strings | For web, admin and CMS | Use the development branch; never point local work at production. |
+| Docker, cloud CLIs, Wrangler | As needed | No | Only for their own workflows (container builds, deployments, the invoice Worker). |
 
 ## Setup
 
@@ -27,38 +29,48 @@ no-ops and logs, so the project builds and runs with **zero secrets**.
 
 <Step title="Install dependencies">
 ```bash
-bun install
+bun install --frozen-lockfile
 ```
 
-This installs every workspace: `apps/web`, `apps/cms`, `docs`, and the shared
-`packages/*`.
+Run it from the repository root. It installs every workspace — `apps/web`,
+`apps/admin`, `apps/cms`, `apps/invoice` and the shared `packages/*` — from the
+committed `bun.lock`. Don't create a second lockfile.
 
 </Step>
 
-<Step title="Create your environment files">
-Copy the templates and fill in whatever keys you have.
+<Step title="Create the environment file for your app">
+Each app reads its own `.env.local`. Start from the templates:
 
 ```bash
 cp .env.example apps/web/.env.local
+cp apps/admin/.env.example apps/admin/.env.local
 cp apps/cms/.env.example apps/cms/.env.local
 ```
 
+- Web and admin share the database branch and `BETTER_AUTH_SECRET`, but each has
+  its own origin and Google OAuth callback.
+- The CMS has its own Payload secret and migration history.
+- The invoice app needs its HMAC and R2 settings for the Node renderer, and a
+  Wrangler config for the Worker; it needs no database URL.
+
 <Warning>
-  While keys are incomplete, keep `SKIP_ENV_VALIDATION=1` in
-  `apps/web/.env.local` to bypass build-time env validation. See
-  [Environment Variables](/content/docs/environment-variables) for the full canonical list.
+  `SKIP_ENV_VALIDATION` is a build escape hatch, not a way to supply credentials.
+  Any non-empty value skips validation, even `"false"`. See
+  [Environment Variables](/content/docs/environment-variables).
 </Warning>
 
 </Step>
 
 <Step title="Run the app you need">
+One command per terminal, from the repository root:
+
 <Tabs>
 
 <Tab title="Customer">
 
 ```bash
 # Customer site — http://localhost:3000
-bun run dev --filter=@rgss/web
+bun run --filter=@rgss/web dev
 ```
 
 </Tab>
@@ -66,17 +78,32 @@ bun run dev --filter=@rgss/web
 <Tab title="Admin">
 
 ```bash
-# Admin portal (admin.theroyalglow.in)
-bun run dev --filter=@rgss/admin
+# Admin portal — http://localhost:3001
+bun run --filter=@rgss/admin dev
 ```
+
+Start web too for the normal shared sign-in, and sign in with an account that
+holds a role at a branch.
 
 </Tab>
 
 <Tab title="CMS">
 
 ```bash
-# Payload CMS admin
-bun run dev --filter=@rgss/cms
+# Payload CMS — http://localhost:3002/admin
+bun run --filter=@rgss/cms dev
+```
+
+</Tab>
+
+<Tab title="Invoice">
+
+```bash
+# Cloudflare Worker portal — http://127.0.0.1:8787
+bun run --filter=@rgss/invoice dev
+
+# Node PDF renderer — http://localhost:8080
+bun run --filter=@rgss/invoice dev:node
 ```
 
 </Tab>
@@ -84,27 +111,38 @@ bun run dev --filter=@rgss/cms
 <Tab title="Docs">
 
 This documentation site is published by Mintlify from `docs/` — edit the `.mdx`
-files and `docs/docs.json`, then push. There is no local dev server to run.
+files and `docs/docs.json`, then push. There is no dev server in the repo.
 
 </Tab>
 
 </Tabs>
 
+The Next.js apps run on Turbopack; each also has a `dev:webpack` script for
+machines where Turbopack can't start. `bun run dev` starts every app through
+Turborepo and therefore needs configuration for all of them.
+
 </Step>
 
 <Step title="Verify the quality gates">
 ```bash
-bun run typecheck     # tsc --noEmit across all packages
-bun run lint          # Biome
-bun run test:unit     # Vitest unit + property-based tests
-bun run build         # turbo build (all apps)
+bun run typecheck     # TypeScript across workspaces and tooling
+bun run lint          # Biome, through each workspace's lint script
+bun run test:unit     # Vitest projects, live integration suites excluded
+bun audit             # strict dependency audit
 ```
 
-All of these pass with **no environment keys** configured.
+Build only the app you changed, for example `bun run --filter=@rgss/web build`.
 
 </Step>
 
 </Steps>
+
+<Tip>
+  Development helpers in the admin app: `ADMIN_DEV_BYPASS_AUTH=1` opens the shell
+  without a session, and `ADMIN_DEV_IMPERSONATE_EMAIL` acts as an existing user
+  from the configured database. Both are off when `NODE_ENV=production`, and
+  impersonation reads and writes real records.
+</Tip>
 
 ## Repository layout
 
@@ -114,23 +152,25 @@ All of these pass with **no environment keys** configured.
       <Tree.File name="@rgss/web — Next.js 16 customer site (theroyalglow.in)" />
     </Tree.Folder>
     <Tree.Folder name="admin">
-      <Tree.File name="@rgss/admin — Next.js 16 admin portal (admin.theroyalglow.in)" />
+      <Tree.File name="@rgss/admin — Next.js 16 admin portal and signed jobs (admin.theroyalglow.in)" />
     </Tree.Folder>
     <Tree.Folder name="cms">
-      <Tree.File name="@rgss/cms — Payload CMS v3, marketing content (cms.theroyalglow.in)" />
+      <Tree.File name="@rgss/cms — Payload CMS v3, content and catalogue (cms.theroyalglow.in)" />
     </Tree.Folder>
-    <Tree.Folder name="invoicing">
-      <Tree.File name="@rgss/invoicing — Cloud Run PDF render service" />
+    <Tree.Folder name="invoice">
+      <Tree.File name="@rgss/invoice — Cloudflare invoice portal Worker and Node PDF renderer" />
     </Tree.Folder>
   </Tree.Folder>
   <Tree.Folder name="packages" defaultOpen>
-    <Tree.File name="db — Drizzle schema + Neon client + queries" />
+    <Tree.File name="db — Drizzle schema, migrations, Neon client and queries" />
     <Tree.File name="business — pure business logic (no I/O)" />
-    <Tree.File name="types — shared Zod schemas + TS types" />
-    <Tree.File name="errors — AppError + error-code registry" />
+    <Tree.File name="types — shared Zod schemas and TS types" />
+    <Tree.File name="errors — AppError and the error-code registry" />
     <Tree.File name="logger — structured JSON logger" />
+    <Tree.File name="ui — shared brand tokens and UI utilities" />
   </Tree.Folder>
   <Tree.Folder name="docs">
+    <Tree.File name="Mintlify content and docs.json" />
   </Tree.Folder>
 </Tree>
 

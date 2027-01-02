@@ -1,0 +1,120 @@
+---
+title: Settlements
+description: What branches owe each other when a member uses SPA hours, or a customer spends gems, at a branch other than the one that sold or issued them — entries, monthly statements and payment.
+icon: scale
+---
+
+<Info>
+  **In plain language:** memberships and gems work at every branch, but the
+  money for them was taken at one branch. When another branch delivers the
+  service, the system records what the first branch owes it. Once a month each
+  pair of branches gets a statement of the net amount, and the paying branch
+  records the payment it made outside the system.
+</Info>
+
+Settlement follows the way franchise gift-card and loyalty programmes work. It
+is a ledger only: the system records what is owed and never moves money.
+
+## What creates an entry
+
+| Event | Who owes whom | Amount |
+| --- | --- | --- |
+| A SPA membership session is completed at another branch | The selling branch owes the performing branch | The session's value without its GST share |
+| A free service paid with gems is completed at another branch | The branch that issued the gems owes the redeeming branch | Gems × the value per gem (₹1.00 by default) |
+| A membership session correction | Adjusts the original session's entry | The corrected minutes' value |
+| A reversal by the Developer | Cancels an earlier entry | The opposite of that entry |
+
+Both kinds are multiplied by the **share for the delivering branch** (100% by
+default). The value per gem and the share are Developer settings under
+**Settlement between branches** in Settings; each entry keeps the values it was
+recorded with, so a change affects later entries only.
+
+### A session's value
+
+A session is worth the membership's own price per minute times its minutes,
+rounded so that the values of all purchased minutes add up to exactly the price
+paid. The performing branch is owed that value minus its GST share. For ₹10,000
+for 10 hours at 5% GST, the first 1-hour session is worth ₹1,000.00, of which
+₹952.39 is owed.
+
+- Entries are recorded once, in the same transaction that completes the session
+  or the free service. Sessions at the selling branch are recorded too, marked
+  internal, and settle nothing.
+- No-shows and cancellations create nothing. Minutes unused at expiry stay with
+  the selling branch; the earning branch keeps the value of gems that expire.
+- Gems are spent from the earliest-expiring batches first, so one redemption can
+  owe more than one earning branch.
+
+## Monthly statements
+
+<Steps>
+<Step title="The month closes">
+Every night at 00:30 IST, the `settlement-close` job closes each ended IST month
+that isn't closed yet. It produces one statement per pair of branches with
+entries that month: what each owes the other for sessions and for gems, and the
+net, so only the difference is paid. It also records each branch's net position
+across its counterparts; a month's positions add up to zero.
+</Step>
+<Step title="Review">
+The two branches' Owners and the Developer see the statement and its entries on
+the **Settlements** page (`/settlements`), and can download it as CSV for the
+accountant (`?format=csv`). The CSV matches the statement's totals.
+</Step>
+<Step title="Mark paid">
+After paying the net outside the system (bank transfer or UPI), the paying
+branch's Owner or the Developer records the date and payment reference, and,
+when one Owner owns both branches, that it was an internal transfer. It is
+recorded once and audited.
+</Step>
+</Steps>
+
+<Warning>
+  **Closed statements never change.** An entry recorded after its month closed,
+  and every correction or reversal, goes into the month that is open now.
+</Warning>
+
+## Rules
+
+<AccordionGroup>
+<Accordion title="Who can see settlement statements?">
+Only the Owners of the two branches and the Developer. Anyone else, and a
+statement outside the viewer's branches, gets 404. The receiving branch's Owner
+can't mark a statement paid (403).
+</Accordion>
+<Accordion title="Is GST charged on settlement?">
+No. Branches settle without GST, by user decision on 28 October 2026. Tax
+invoices between branches remain part of the CA review before launch.
+</Accordion>
+<Accordion title="How is a wrong entry fixed?">
+The Developer records a reversal with a reason. It lands in the open month. An
+entry is reversed at most once, and reversals and internal entries can't be
+reversed.
+</Accordion>
+<Accordion title="What happens with three or more branches?">
+Each branch's net position across all its counterparts is recorded per month,
+so branches under different Owners can settle one net amount each through the
+franchisor's account.
+</Accordion>
+<Accordion title="Can a run close a month twice?">
+No. The transaction that marks a month closed waits for any entry still being
+recorded into it, and only that transaction inserts the month's statements, so
+a QStash retry or a concurrent run closes nothing twice.
+</Accordion>
+</AccordionGroup>
+
+## Related links
+
+<Columns cols={2}>
+  <Card title="SPA Memberships" href="/content/docs/features/memberships">
+  Sessions at any branch and how minutes are held and used.
+</Card>
+  <Card title="Loyalty — Gems" href="/content/docs/features/loyalty-gems">
+  Gem batches and redemption at any branch.
+</Card>
+  <Card title="Billing & reports API" href="/content/docs/api-reference/billing-reports">
+  The settlement statement, payment and reversal endpoints.
+</Card>
+  <Card title="Data Model" href="/content/docs/data-model">
+  The settlement_period, settlement_entry, branch_settlement and settlement_position tables.
+</Card>
+</Columns>

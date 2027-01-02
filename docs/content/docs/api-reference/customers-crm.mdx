@@ -5,11 +5,16 @@ icon: users-round
 ---
 
 Admin CRM endpoints covering the customer directory, individual profiles,
-free-text notes, and the customer-tag system. Every endpoint calls
-`requireRole(...)`, which resolves the Better Auth session
-(`UNAUTHENTICATED` 401 when there is none) and checks the caller's role against
-the hierarchy `customer < staff < receptionist < manager < owner < developer`
-(`FORBIDDEN` 403 when the level is too low).
+free-text notes, and the customer-tag system.
+
+Customers are shared by every Royal Glow branch: identity, consents, tags, gems,
+memberships and visit counts are the same everywhere. Money is not: a branch
+sees only what it was paid, and another branch's visits only as their date,
+branch and services. The directory, profile and note endpoints therefore use
+`requireBranchRole(...)` and answer for the **active branch** (see
+[Admin — Bookings](/content/docs/api-reference/admin-bookings) for how the
+active branch is settled). The tag endpoints use `requireRole(...)`, the
+account's role, because tags aren't branch data.
 
 <Info>
   **Base URL:** `admin.theroyalglow.in` · **Auth:** Better Auth session. These
@@ -17,19 +22,17 @@ the hierarchy `customer < staff < receptionist < manager < owner < developer`
   the full URL is e.g. `admin.theroyalglow.in/api/customers`. Most
   endpoints require **`receptionist`**; profile overrides
   (`PATCH /api/customers/[id]`) and tag creation (`POST /api/tags`)
-  require **`manager`**. Money is an integer in **paise**; `dateOfBirth` is
-  `YYYY-MM-DD`; timestamps are ISO-8601 UTC. A "customer" id is the underlying
-  `user` id.
+  require **`manager`**. Money is an integer in **paise**; timestamps are
+  ISO-8601 UTC. A "customer" id is the underlying `user` id.
 </Info>
 
 ## GET /api/customers
 
-Paginated, searchable, sortable customer directory. Returns `user` rows with
-role `customer` that have a `customer_profile`, each enriched with KPIs, the
-loyalty gems balance (LEFT JOined — `null` when no account exists), and tag
-chips. This endpoint paginates and includes `meta`.
+Paginated, searchable, sortable customer directory with every customer, the
+active branch's spend for each, the gems balance (`null` when no loyalty
+account exists) and tag chips. This endpoint paginates and includes `meta`.
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 GET /api/customers?q=aarav&sort=ltv&page=1&pageSize=20&tag=vip
@@ -41,8 +44,8 @@ Validated by `customerListQuerySchema` (`@rgss/types`).
 
 | Name | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `q` | `string` | No |  | Free-text search, trimmed, max 120 chars. Matched (case-insensitive) against name, phone, and email. |
-| `sort` | `enum` | No | `ltv` | One of ltv, visits, last_visit, name, gems, noshows. |
+| `q` | `string` | No |  | Free-text search, trimmed, max 120 chars. Matches name and email as case-insensitive substrings, and phone by its digits once the term has three or more. |
+| `sort` | `enum` | No | `ltv` | One of ltv, visits, last_visit, name, gems, noshows. `ltv` sorts by the active branch's spend. |
 | `page` | `number` | No | `1` | Integer at least 1. Coerced from string. |
 | `pageSize` | `number` | No | `20` | Integer 1–100. Coerced from string. |
 | `tag` | `string` | No |  | Tag slug filter. An unknown slug matches nobody (empty result). |
@@ -51,10 +54,14 @@ Validated by `customerListQuerySchema` (`@rgss/types`).
 
 `meta` carries pagination. `totalPages` is `max(1, ceil(totalCount / pageSize))`.
 
+`totalVisits` counts completed visits at every branch; `branchSpentPaise` is
+what the active branch was paid.
+
 ```json
 {
   "success": true,
   "data": {
+    "branchId": "br_rayasandra01",
     "customers": [
       {
         "id": "usr_abc123",
@@ -62,7 +69,7 @@ Validated by `customerListQuerySchema` (`@rgss/types`).
         "email": "aarav@example.com",
         "phone": "+919812345678",
         "totalVisits": 12,
-        "totalSpentPaise": 4560000,
+        "branchSpentPaise": 4560000,
         "noshowCount": 0,
         "firstVisitAt": "2025-09-10T05:30:00.000Z",
         "lastVisitAt": "2026-05-28T09:15:00.000Z",
@@ -112,10 +119,23 @@ Unexpected/transient failure. `retryable: true`.
 
 ## GET /api/customers/[id]
 
-Returns a single customer profile: user identity plus `customer_profile` KPIs,
-the gems balance (`null` when no loyalty account), and tag chips.
+Returns the customer's profile as the active branch sees it, the same
+projection the admin profile page renders:
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+- `customer`: shared identity, visit counts across branches, the no-show gates,
+  the gems balance and tags;
+- `branchMoney`: what the active branch was paid, its visits and the average
+  spend;
+- `history`: up to 20 entries, newest first. A booking at the active branch
+  (`scope: "this_branch"`) carries its status and amount; a completed visit at
+  another branch (`scope: "other_branch"`) carries only its date, branch and
+  services;
+- `invoices`: the active branch's invoices only, up to 20;
+- `membership`: the active membership and past ones, shared by every branch;
+- `notes`: the notes the active branch may read: every `shared` note, and the
+  `branch` notes written at this branch.
+
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 GET /api/customers/usr_abc123
@@ -133,31 +153,81 @@ GET /api/customers/usr_abc123
 {
   "success": true,
   "data": {
+    "branchId": "br_rayasandra01",
     "customer": {
       "id": "usr_abc123",
       "name": "Aarav Sharma",
       "email": "aarav@example.com",
-      "role": "customer",
-      "image": "https://lh3.googleusercontent.com/a/avatar.jpg",
       "phone": "+919812345678",
       "gender": "male",
-      "dateOfBirth": "1994-03-22",
+      "createdAt": "2025-09-01T04:00:00.000Z",
       "totalVisits": 12,
-      "totalSpentPaise": 4560000,
+      "firstVisitAt": "2025-09-10T05:30:00.000Z",
+      "lastVisitAt": "2026-05-28T09:15:00.000Z",
       "noshowCount": 0,
       "lateCancellationCount": 1,
       "bookingRequiresApproval": false,
-      "firstVisitAt": "2025-09-10T05:30:00.000Z",
-      "lastVisitAt": "2026-05-28T09:15:00.000Z",
       "gemsBalance": 320,
-      "createdAt": "2025-09-01T04:00:00.000Z",
       "tags": [
         { "slug": "vip", "name": "VIP", "color": "#d4af37" }
       ]
-    }
+    },
+    "branchMoney": {
+      "spentPaise": 4560000,
+      "visits": 11,
+      "averageSpendPaise": 414545
+    },
+    "history": [
+      {
+        "scope": "this_branch",
+        "bookingId": "bk_8f2a1c9e4d",
+        "bookingNumber": "BK-RS-2605-H-38291",
+        "bookingDate": "2026-05-28",
+        "startTime": "14:30:00",
+        "serviceType": "salon",
+        "status": "completed",
+        "isMembershipSession": false,
+        "totalAmountPaise": 130000,
+        "services": ["Signature Haircut", "Beard Trim"]
+      },
+      {
+        "scope": "other_branch",
+        "branchName": "Marathahalli",
+        "bookingDate": "2026-04-02",
+        "startTime": "11:00:00",
+        "serviceType": "salon",
+        "services": ["Signature Haircut"]
+      }
+    ],
+    "invoices": [
+      {
+        "id": "inv_71c2",
+        "invoiceNumber": "RS/2627/000123",
+        "invoiceType": "service",
+        "paymentStatus": "paid",
+        "totalAmountPaise": 130000,
+        "gemsEarned": 13,
+        "createdAt": "2026-05-28T10:05:00.000Z"
+      }
+    ],
+    "membership": { "active": null, "past": [] },
+    "notes": [
+      {
+        "id": "cnote_01",
+        "content": "Prefers a quieter chair near the window.",
+        "authorName": "Divya",
+        "branchName": "Rayasandra",
+        "visibility": "shared",
+        "createdAt": "2026-05-28T10:10:00.000Z"
+      }
+    ]
   }
 }
 ```
+
+A membership entry carries `id`, `membershipNumber`, `tierNameSnapshot`,
+`status`, `totalHoursMinutes`, `usedHoursMinutes`, `reservedMinutes` (held by
+sessions booked or in progress), `startsAt` and `expiresAt`.
 
 ### Errors
 
@@ -189,10 +259,10 @@ Unexpected/transient failure. `retryable: true`.
 ## PATCH /api/customers/[id]
 
 Manager-level override of profile gates — e.g. reset the no-show count or toggle
-the booking-approval requirement. Both fields are optional; an empty body is a
-no-op that returns the current profile.
+the booking-approval requirement. Both gate fields are optional; a body with
+only `branchId` changes nothing and returns the current profile.
 
-**Minimum role:** `manager` (`requireRole('manager')`)
+**Minimum role:** `manager` at the active branch (`requireBranchRole('manager')`)
 
 ```http
 PATCH /api/customers/usr_abc123
@@ -207,19 +277,27 @@ Content-Type: application/json
 
 ### Request body
 
-Validated by an inline Zod schema in the handler.
+Validated by `updateCustomerGatesSchema` (`@rgss/types`).
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the page was rendered for. |
 | `noshowCount` | `number` | No | Integer at least 0. Overrides the stored no-show count. |
-| `bookingRequiresApproval` | `boolean` | No | Toggles the booking-approval gate. |
+| `bookingRequiresApproval` | `boolean` | No | Sets the booking-approval flag. |
 
 ```json
 {
+  "branchId": "br_rayasandra01",
   "noshowCount": 0,
   "bookingRequiresApproval": false
 }
 ```
+
+These two fields are changed only here, by hand. Marking a no-show doesn't add to
+`noshowCount`, nothing sets `bookingRequiresApproval` automatically, and the
+flag doesn't change how a booking is handled: every online booking starts
+`pending` anyway. The values follow the customer to every branch. A change is
+audited with the branch that made it.
 
 ### Response
 
@@ -282,6 +360,11 @@ errors.
 No user with that id has a customer profile.
 
 </Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the page was rendered.
+
+</Accordion>
 <Accordion title="INTERNAL_ERROR — 500">
 
 Unexpected/transient failure. `retryable: true`.
@@ -293,10 +376,12 @@ Unexpected/transient failure. `retryable: true`.
 
 ## POST /api/customers/[id]/notes
 
-Adds a free-text note to a customer, optionally linked to a booking. The author
-(the signed-in user) and a timestamp are persisted automatically.
+Adds a free-text note to a customer, optionally linked to one of their bookings
+at the active branch. The author (the signed-in user), the active branch and a
+timestamp are stored with it. The writer chooses who may read it: every branch
+(`shared`) or only this one (`branch`).
 
-**Minimum role:** `receptionist` (`requireRole('receptionist')`)
+**Minimum role:** `receptionist` at the active branch (`requireBranchRole('receptionist')`)
 
 ```http
 POST /api/customers/usr_abc123/notes
@@ -315,19 +400,23 @@ Validated by `addCustomerNoteSchema` (`@rgss/types`).
 
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
+| `branchId` | `string` | Yes | The branch the page was rendered for. |
 | `content` | `string` | Yes | Trimmed, 1–1000 characters. |
-| `bookingId` | `string` | No | Links the note to a specific booking. |
+| `visibility` | `enum` | Yes | `shared` (every branch) or `branch` (only the active branch). |
+| `bookingId` | `string` | No | One of this customer's bookings at the active branch. |
 
 ```json
 {
+  "branchId": "br_rayasandra01",
   "content": "Prefers Priya as stylist. Allergic to ammonia-based dyes.",
+  "visibility": "shared",
   "bookingId": "bk_8f2a1c9e4d"
 }
 ```
 
 ### Response
 
-Returns `201 Created` with the created note row.
+Returns `201 Created`.
 
 ```json
 {
@@ -335,10 +424,9 @@ Returns `201 Created` with the created note row.
   "data": {
     "note": {
       "id": "note_5h3j2",
-      "customerId": "usr_abc123",
-      "authorId": "usr_staff09",
-      "bookingId": "bk_8f2a1c9e4d",
       "content": "Prefers Priya as stylist. Allergic to ammonia-based dyes.",
+      "visibility": "shared",
+      "branchName": "Rayasandra",
       "createdAt": "2026-05-30T10:15:00.000Z"
     }
   }
@@ -360,8 +448,19 @@ Caller's role is below `receptionist`.
 </Accordion>
 <Accordion title="VALIDATION_ERROR — 400">
 
-Body fails `addCustomerNoteSchema` (empty/too-long `content`). `details` carries
-field errors.
+Body fails `addCustomerNoteSchema` (empty or too-long `content`, missing
+`visibility`). `details` carries field errors.
+
+</Accordion>
+<Accordion title="NOT_FOUND — 404">
+
+The customer doesn't exist, or `bookingId` isn't one of their bookings at the
+active branch.
+
+</Accordion>
+<Accordion title="BRANCH_CONTEXT_CHANGED — 409">
+
+The active branch changed after the page was rendered.
 
 </Accordion>
 <Accordion title="INTERNAL_ERROR — 500">

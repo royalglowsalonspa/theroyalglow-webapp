@@ -5,54 +5,58 @@ icon: panels-top-left
 ---
 
 <Info>
-  The frontend is **server-first**: components are React Server Components by default, and `'use client'` is added only when browser APIs, state, or event handlers are needed. **WCAG 2.1 AA and a Lighthouse Accessibility score of 100 are hard CI gates.**
+  The frontend is **server-first**: components are React Server Components by
+  default, and `'use client'` is added only when browser APIs, state, or event
+  handlers are needed. WCAG 2.1 AA is the accessibility standard, and the web
+  Lighthouse job in CI checks it.
 </Info>
 
 ## Component Architecture
 
-The structure under `apps/web/src/` separates routes, owned UI primitives, feature components, and framework-glue libraries.
-
 <Info>
   This page covers the **customer web app** (`apps/web` → `theroyalglow.in`). The
-  admin portal is a **separate Next.js app** at `apps/admin` (served from
-  `admin.theroyalglow.in`, root-path routes with no `/admin` prefix) — its pages,
-  `admin` components, and admin data helpers all live under `apps/admin/src/`, not
-  in `apps/web`. `apps/web` only keeps `lib/admin-redirect.ts`, which 301-redirects
-  legacy `theroyalglow.in/admin/*` URLs to the subdomain.
+  admin portal is a **separate Next.js app** at `apps/admin` with its own design
+  system primitives (tables, filters, detail sheets, state presenters) under
+  `apps/admin/src/components/`. `apps/web` only keeps `lib/admin-redirect.ts`,
+  which 301-redirects legacy `theroyalglow.in/admin/*` URLs to the subdomain.
 </Info>
 
 <Tree>
   <Tree.Folder name="apps/web/src" defaultOpen>
     <Tree.Folder name="app — App Router pages and layouts" defaultOpen>
-      <Tree.File name="(customer) — public + authenticated customer pages" />
-      <Tree.File name="(auth) — sign-in, onboarding" />
+      <Tree.File name="(customer) — public and signed-in customer pages" />
+      <Tree.File name="(auth) — onboarding" />
       <Tree.File name="(landing) — /book Meta ad lead capture" />
       <Tree.File name="(legal) — privacy, terms, refund policy" />
     </Tree.Folder>
     <Tree.Folder name="components">
-      <Tree.File name="ui — shadcn/ui primitives (copy-pasted, fully owned)" />
-      <Tree.File name="layout — Header, Footer, MobileNav" />
-      <Tree.File name="booking — BookingDialog, ServiceTypeToggle, BookingDialogProvider" />
-      <Tree.File name="lead — LeadCaptureForm, LeadKanban, LeadDetail" />
-      <Tree.File name="notifications — NotificationBell" />
+      <Tree.File name="ui — shadcn/ui-style primitives (owned code)" />
+      <Tree.File name="layout — Header, Footer, MobileNav, UserMenu" />
+      <Tree.File name="booking — BookingDialog, BookingDialogProvider, BookingDialogTrigger, ServiceTypeToggle" />
+      <Tree.File name="auth — GoogleOneTap, useCustomerSignOut" />
+      <Tree.File name="gems — RedeemFlow" />
+      <Tree.File name="lead — LeadCaptureForm" />
+      <Tree.File name="notifications — NotificationBell, use-notification-feed" />
+      <Tree.File name="realtime — RealtimeProvider" />
       <Tree.File name="consent — CookieConsent, CookiePreferencesButton" />
+      <Tree.File name="analytics — Analytics (PostHog, Clarity and Meta Pixel loader)" />
       <Tree.File name="seo — JsonLd" />
-      <Tree.File name="analytics — Analytics (PostHog + Clarity loader)" />
-      <Tree.File name="blog — PostCard, RichText" />
+      <Tree.File name="blog — BlogFeed, RichText" />
       <Tree.File name="gallery — GalleryGrid" />
       <Tree.File name="offers — OfferBookButton" />
-      <Tree.File name="pwa — ServiceWorkerRegistrar" />
+      <Tree.File name="pwa — InstallPrompt, ServiceWorkerRegistrar" />
     </Tree.Folder>
     <Tree.Folder name="lib">
-      <Tree.File name="auth-client.ts — Better Auth client" />
-      <Tree.File name="auth-server.ts — Better Auth server" />
-      <Tree.File name="api — withErrorHandler, rate-limit, response helpers, session" />
-      <Tree.File name="admin-redirect.ts — legacy /admin → admin.theroyalglow.in 301" />
-      <Tree.File name="cms — Payload CMS client" />
+      <Tree.File name="auth-client.ts, auth-server.ts — Better Auth client and server" />
+      <Tree.File name="api — withErrorHandler, rate limit, session helpers" />
+      <Tree.File name="onboarding-guard.ts, onboarding-prompt.ts — profile-before-booking rules" />
+      <Tree.File name="branch-directory.ts — branch details for contact and booking views" />
+      <Tree.File name="cms — Payload REST client" />
       <Tree.File name="seo — JSON-LD generators, metadata helpers" />
-      <Tree.File name="realtime — Ably client" />
-      <Tree.File name="jobs — QStash enqueue, heartbeat, verify" />
-      <Tree.File name="notifications — dispatch, email/webpush providers" />
+      <Tree.File name="realtime — Ably client and channel names" />
+      <Tree.File name="consent, analytics, meta — consent store and tracking" />
+      <Tree.File name="jobs — QStash enqueue for triggered jobs" />
+      <Tree.File name="admin-redirect.ts — legacy /admin → admin.theroyalglow.in 301" />
     </Tree.Folder>
   </Tree.Folder>
 </Tree>
@@ -61,111 +65,90 @@ The structure under `apps/web/src/` separates routes, owned UI primitives, featu
 
 ### Design Tokens
 
-Tailwind CSS v4 design tokens are defined in `apps/web/src/styles/globals.css`.
+Brand tokens live in `packages/ui/src/styles/theme.css` and are shared by web and
+admin. `apps/web/src/styles/globals.css` imports Tailwind, `@rgss/ui/theme.css`
+and the web's shadcn semantic mappings. Changing a shared token changes both apps.
 
-| Name | Type | Description |
+| Token | Value | Use |
 | --- | --- | --- |
-| `royal-gold` | `#C8A961` | Primary CTA, active states, accents |
-| `deep-gold` | `#A8893F` | Hover state for gold elements |
-| `cocoa-dark` | `#2C1810` | Primary text, headings |
-| `canvas-white` | `#FAFAF8` | Page background |
-| `cloud-gray` | `#F0EDE8` | Card backgrounds, subtle fills |
-| `warm-gray` | `#8B7D74` | Secondary text |
-| `dusty-gray` | `#A09590` | Placeholder text, captions |
-| `error` | `#DC2626` | Error states |
+| `royal-gold` | `#F4E09B` | Light gold accents and highlights |
+| `deep-gold` | `#C8A961` | Primary gold for CTAs and active states |
+| `gold-ink` | `#7D6229` | Gold text with accessible contrast |
+| `cocoa-dark` | `#1A0F0A` | Primary text, headings |
+| `warm-gray` | `#3D2E1F` | Secondary text |
+| `dusty-gray` | `#8C8C8C` | Captions and hints |
+| `warm-cream` | `#FFF8E7` | Warm section backgrounds |
+| `warm-stone` | `#D4C5A9` | Borders and eyebrow text |
+| `canvas-white` | `#FFFFFF` | Page background |
+| `cloud-gray` | `#F4F5F9` | Card backgrounds, subtle fills |
+| `error` | `#B5482E` | Error states |
 
 ### Typography
 
-| Name | Type | Description |
+| Token | Family | Use |
 | --- | --- | --- |
-| `font-display` | `Playfair Display` | Headings, logo, premium feel |
-| `font-sans` | `Inter` | Body text, descriptions |
-| `font-ui` | `Inter (uppercase tracking)` | Labels, buttons, navigation |
-| `font-mono` | `JetBrains Mono` | Booking numbers, invoice numbers |
+| `font-display` | Cabinet Grotesk | Headings and display text |
+| `font-sans` | Clash Grotesk | Body text |
+| `font-ui` | Plus Jakarta Sans | Labels, buttons, navigation, eyebrows |
+
+The brand font stylesheets are loaded from the layout rather than through a CSS
+`@import`, so they download in parallel instead of stalling first paint.
 
 ### Spacing & Layout
 
-- Max content width: `1278px` (`max-w-[1278px]`)
-- Horizontal padding: `px-5` (20px) on mobile, `px-8` on desktop
-- Mobile-first: customer pages designed for 375px–428px first
+- Mobile-first: customer pages are designed for 375px–428px first
+- Narrow account pages use `max-w-[800px]` with `px-5` horizontal padding
 
-## shadcn/ui Components
+## UI Components
 
-Components are copy-pasted into `components/ui/` — you own 100% of the code. Built on Radix UI primitives for production-tested accessibility.
-
-Key components in use:
-
-- `Button`, `Input`, `Label`, `Select`, `Textarea`
-- `Dialog`, `Sheet`, `Popover`, `Tooltip`
-- `Badge`, `Card`, `Separator`, `Skeleton`
-- `Tabs`, `Accordion`
-- `Calendar`, `DatePicker`
+Components are owned code in `components/ui/`, built on Radix primitives:
+`Accordion`, `Badge`, `Button`, `Card`, `Dialog`, `Input`, `Label`, `Separator`,
+`Skeleton`, `Switch`, `Tabs` and `Textarea`, plus the `reveal`,
+`motion-variants` and `use-reduced-motion` animation helpers.
 
 ## Booking Dialog
 
-The booking dialog is a 4-step modal that opens over the homepage. It is **never a separate page** — it's always a modal overlay.
+The booking dialog is a 4-step modal that opens over the homepage. It is **never
+a separate page**.
 
 <Steps>
 
 <Step title="Step 1 — Branch, date & time">
-Branch selector plus a date and time-slot picker.
+Branch picker (`GET /api/branches`), day chips, and the branch's start times for
+that day (`GET /api/availability`). Availability is never requested without a
+branch.
 </Step>
 
-<Step title="Step 2 — Service type & category">
+<Step title="Step 2 — Service type & categories">
 Salon/SPA toggle and category selection (one service type per booking).
 </Step>
 
 <Step title="Step 3 — Services">
-Service multi-select with a running total.
+Service multi-select filtered to what the branch offers, with a running total.
 </Step>
 
 <Step title="Step 4 — Summary & submission">
-Review and submit the booking.
+Review, special requests, and submit — or **Sign in to Book**, which saves the
+selections across the Google sign-in.
 </Step>
 
 </Steps>
 
-**Entry points:**
+**Entry points:** the homepage "Book Now" button, `/?book=1`, and the attributed
+deep links `/?book=1&utm_source=gmb` and `/?book=1&utm_source=walkin`.
 
-- Homepage "Book Now" button
-- `/?book=1` deep-link (auto-opens dialog)
-- `/?book=1&utm_source=gmb` (dialog + GMB attribution)
-- `/?book=1&utm_source=walkin` (dialog + walk-in attribution)
-
-The dialog has a full focus trap, `aria-modal="true"`, and Escape key handling. It uses `BookingDialogProvider` (React context) to share open/close state across the page.
+The dialog has a full focus trap, `aria-modal="true"`, Escape handling and scroll
+lock. `BookingDialogProvider` (React context) shares open/close state across the
+page.
 
 ## Animation
 
-**motion** (motion.dev) handles all animations:
-
-```tsx
-import { motion } from 'motion/react'
-
-// Page transitions
-<motion.div
-  initial={{ opacity: 0, y: 20 }}
-  animate={{ opacity: 1, y: 0 }}
-  transition={{ duration: 0.4, ease: 'easeOut' }}
->
-
-// Staggered list reveals
-const container = {
-  hidden: { opacity: 0 },
-  show: { opacity: 1, transition: { staggerChildren: 0.1 } }
-}
-```
-
-All animations respect `prefers-reduced-motion`:
-
-```css
-@media (prefers-reduced-motion: reduce) {
-  /* motion handles this automatically via its built-in hook */
-}
-```
+**motion** (motion.dev) handles animations through the shared variants in
+`components/ui/motion-variants` and `reveal`. Every animation respects
+`prefers-reduced-motion` through `use-reduced-motion`, and CSS transitions use
+`motion-safe:` utilities.
 
 ## Accessibility Standards
-
-WCAG 2.1 AA compliance is non-negotiable. Lighthouse Accessibility = 100 is a hard CI gate.
 
 <Tabs>
 
@@ -190,8 +173,7 @@ WCAG 2.1 AA compliance is non-negotiable. Lighthouse Accessibility = 100 is a ha
 
 <Tab title="Dynamic content">
 
-- `aria-live="polite"` on booking availability updates
-- `aria-live="polite"` on loading states (use the `<output>` element)
+- `aria-live="polite"` on availability, loading and status updates
 - `role="alert"` on error messages
 - Focus management on modal open/close
 
@@ -209,36 +191,30 @@ WCAG 2.1 AA compliance is non-negotiable. Lighthouse Accessibility = 100 is a ha
 
 ## PWA
 
-The app is installable as a Progressive Web App:
+- `app/manifest.ts` — app name, icons, theme colour, display mode
+- `public/sw.js` — a dependency-free service worker
+- `ServiceWorkerRegistrar` registers it; `InstallPrompt` offers installation
 
-- `manifest.ts` — app name, icons, theme colour, display mode
-- `sw.js` — service worker for offline support
-- `ServiceWorkerRegistrar` — registers the service worker on first load
-- Offline page at `/offline` — shows when user is offline
-
-Offline capabilities:
-
-- Service menu and prices (cached on first visit)
-- Contact information and address
-- Booking history (cached)
+The service worker precaches only the `/offline` page. Navigations are
+network-first and fall back to `/offline` when the network fails. It never
+caches or serves API, admin or auth responses.
 
 ## Performance Targets
 
-| Name | Type | Description |
+| Name | Target | Notes |
 | --- | --- | --- |
-| `LCP` | `< 2.5s` | SSR/SSG, priority Image on hero |
-| `CLS` | `< 0.1` | Explicit width/height on all images |
+| `LCP` | `< 2.5s` | Server rendering, priority hero image |
+| `CLS` | `< 0.1` | Explicit width/height on images |
 | `INP` | `< 200ms` | Minimal client JS, deferred non-critical scripts |
-| `Lighthouse Performance` | `≥ 95` | CI gate |
-| `JS bundle (initial)` | `< 150 KB gzipped` | @next/bundle-analyzer monitoring |
+| `Lighthouse Performance` | `≥ 95` | The web Lighthouse job in CI |
 
 ## Coding Conventions
 
 - **Files:** `kebab-case.ts` for utilities, `PascalCase.tsx` for React components
 - **Server Components by default** — only add `'use client'` when needed
 - **Zero business logic in components** — presentation only
-- **No `any`** — TypeScript strict mode enforced by Biome
-- **Single quotes, no semicolons** — Biome formatter
+- **No `any`** — TypeScript strict mode
+- **Single quotes, optional semicolons, trailing commas** — Biome formatter
 - **Import sorting** — handled automatically by Biome
 
 ## Related Pages
