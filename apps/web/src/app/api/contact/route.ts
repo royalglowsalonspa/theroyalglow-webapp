@@ -41,7 +41,7 @@ import { createLogger } from '@rgss/logger'
 import { contactFormSchema } from '@rgss/types'
 import { z } from 'zod'
 import { apiSuccess, withErrorHandler } from '@/lib/api/error-handler'
-import { enforceRateLimit, getClientIp } from '@/lib/api/rate-limit'
+import { enforceClientRateLimit } from '@/lib/api/rate-limit'
 import { sendEmail } from '@/lib/notifications/providers/email'
 import { BUSINESS } from '@/lib/seo/business'
 
@@ -121,10 +121,10 @@ function buildEnquiryEmail(input: {
 // per-IP and strictly Zod-validated (this endpoint is a trust boundary). No PII
 // is echoed back — the response is a bare success acknowledgement.
 export const POST = withErrorHandler(async (req: Request) => {
-  // Anonymous rate-limit guard. All callers share `unknown` until the SST
-  // topology supplies a protected, non-spoofable viewer identity. Distributed
-  // via Upstash when configured, with in-memory fallback (see rate-limit.ts).
-  await enforceRateLimit(`contact:${getClientIp(req)}`)
+  // Anonymous rate-limit guard, per CloudFront-verified client; unverified
+  // callers share one bucket. Distributed via Upstash when configured, with
+  // in-memory fallback (see rate-limit.ts).
+  await enforceClientRateLimit('contact', req)
 
   const body = await req.json().catch(() => null)
   const parsed = contactFormSchema.safeParse(body)

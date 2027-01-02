@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 04-06-2026 & Updated - 08-06-2026
+ * Date         : Created - 04-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : FAQPage
@@ -21,14 +21,15 @@
  * - Breadcrumb JSON-LD for search engine navigation
  *
  * Tech Stack   : React, Next.js 16 (App Router), Tailwind CSS v4, shadcn/ui,
- *                Radix, motion, JSON-LD
+ *                Radix, JSON-LD
  * Layer        : Presentation
  *
- * Dependencies : JsonLd, resolveFaqs, SEO helpers, @/components/ui/accordion,
- *                @/components/ui/motion/reveal
+ * Dependencies : JsonLd, resolveFaqs, SEO helpers, @/components/ui/accordion
  *
  * Notes        :
  * - FAQ content sourced from Payload CMS with local fallback
+ * - The heading is the page's LCP element, so it isn't wrapped in a scroll
+ *   Reveal, which the server renders at opacity 0 until hydration (#338)
  ************************************************************/
 
 import type { Metadata } from 'next'
@@ -39,7 +40,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
-import { Reveal } from '@/components/ui/motion/reveal'
 import { resolveFaqs } from '@/lib/cms/faqs'
 import { SITE_URL } from '@/lib/seo/business'
 import { breadcrumbJsonLd, faqPageJsonLd } from '@/lib/seo/jsonld'
@@ -67,9 +67,9 @@ export default async function FAQPage() {
       />
 
       <div className="flex flex-col gap-20">
-        {/* ── HEADING ── */}
+        {/* ── HEADING ── no Reveal: the first viewport paints before hydration (#338) */}
         <section aria-labelledby="faq-page-heading" className="px-5">
-          <Reveal className="mx-auto mt-6 max-w-[1278px] lg:mt-10" as="div">
+          <div className="mx-auto mt-6 max-w-[1278px] lg:mt-10">
             <h1
               id="faq-page-heading"
               className="font-display font-black text-[clamp(40px,6vw,72px)] leading-[1.03] tracking-[-1.44px] text-cocoa-dark"
@@ -87,7 +87,7 @@ export default async function FAQPage() {
               </a>
               .
             </p>
-          </Reveal>
+          </div>
         </section>
 
         {/* ── FAQ ACCORDION ── */}
