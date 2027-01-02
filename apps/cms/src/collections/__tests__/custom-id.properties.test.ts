@@ -48,7 +48,7 @@
  *   because all three reach the hook as falsy and all three must be filled.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import type { FieldHook } from 'payload'
 import { describe, expect, it } from 'vitest'
 import { nanoidArb } from '../../hooks/__tests__/arbitraries'
@@ -108,8 +108,8 @@ const UUID_FORMAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 // ─── Property 3: Custom ID Format Correctness ───────────────────────────────
 
 describe('Property 3: Custom ID Format Correctness — Requirements 1.8, 2.10', () => {
-  it('generates a 21-character nanoid on create — never an integer, never a UUID', () => {
-    fc.assert(
+  it('generates a 21-character nanoid on create — never an integer, never a UUID', async () => {
+    await fc.assert(
       fc.property(collectionArb, blankValueArb, ({ hook }, blank) => {
         const generated = runIdHook(hook, blank, 'create')
 
@@ -129,10 +129,10 @@ describe('Property 3: Custom ID Format Correctness — Requirements 1.8, 2.10', 
     )
   })
 
-  it('returns an already-supplied id verbatim, in the same nanoid space', () => {
+  it('returns an already-supplied id verbatim, in the same nanoid space', async () => {
     // The seed script creates Payload documents with ids read FROM public.*, so
     // overwriting a supplied id would split the two id spaces apart.
-    fc.assert(
+    await fc.assert(
       fc.property(collectionArb, nanoidArb, ({ hook }, existingId) => {
         expect(runIdHook(hook, existingId, 'create')).toBe(existingId)
         expect(runIdHook(hook, existingId, 'update')).toBe(existingId)
@@ -141,8 +141,8 @@ describe('Property 3: Custom ID Format Correctness — Requirements 1.8, 2.10', 
     )
   })
 
-  it('never invents an id on update', () => {
-    fc.assert(
+  it('never invents an id on update', async () => {
+    await fc.assert(
       fc.property(collectionArb, blankValueArb, ({ hook }, blank) => {
         expect(runIdHook(hook, blank, 'update')).toBe(blank)
       }),

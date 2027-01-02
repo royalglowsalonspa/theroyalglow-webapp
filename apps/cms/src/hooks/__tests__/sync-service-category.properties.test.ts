@@ -34,7 +34,7 @@
  *                10.x field-mapping table, NOT by calling the mapper.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { serviceCategory, txDb } from '../../lib/sync-db'
 import type { PayloadServiceCategoryDoc } from '../mappers'
@@ -93,7 +93,7 @@ afterEach(() => {
 describe('Property 8: Category Create Sync Correctness', () => {
   it('writes ONE public.service_category row with the same id and every field mapped', async () => {
     await fc.assert(
-      fc.asyncProperty(nanoidArb.chain(categoryDocArb), async (doc) => {
+      fc.property(nanoidArb.chain(categoryDocArb), async (doc) => {
         const fake = freshDb()
 
         await runHook(doc, 'create')
@@ -120,7 +120,7 @@ describe('Property 8: Category Create Sync Correctness', () => {
 
   it('keys the upsert on serviceCategory.id and omits id and createdAt from the set clause', async () => {
     await fc.assert(
-      fc.asyncProperty(nanoidArb.chain(categoryDocArb), async (doc) => {
+      fc.property(nanoidArb.chain(categoryDocArb), async (doc) => {
         const fake = freshDb()
 
         await runHook(doc, 'create')
@@ -143,7 +143,7 @@ describe('Property 8: Category Create Sync Correctness', () => {
 describe('Property 9: Category Update Sync Correctness', () => {
   it('upserts public.service_category keyed on the document id and touches no other row', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uniqueArray(nanoidArb, { minLength: 2, maxLength: 4 }).chain(([targetId, ...otherIds]) =>
           fc.record({
             doc: categoryDocArb(targetId as string),

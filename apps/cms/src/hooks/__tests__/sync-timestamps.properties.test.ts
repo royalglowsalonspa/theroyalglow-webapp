@@ -40,7 +40,7 @@
  *                idealised one.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { txDb } from '../../lib/sync-db'
 import type { PayloadServiceCategoryDoc, PayloadServiceDoc } from '../mappers'
@@ -98,7 +98,7 @@ afterEach(() => {
 describe('Property 11: UpdatedAt Correctness — update path', () => {
   it('stamps service.updatedAt at sync time while preserving createdAt', async () => {
     await fc.assert(
-      fc.asyncProperty(nanoidArb.chain(serviceDocArb), async (doc) => {
+      fc.property(nanoidArb.chain(serviceDocArb), async (doc) => {
         const fake = freshDb()
 
         const before = Date.now()
@@ -116,7 +116,7 @@ describe('Property 11: UpdatedAt Correctness — update path', () => {
 
   it('stamps service_category.updatedAt at sync time while preserving createdAt', async () => {
     await fc.assert(
-      fc.asyncProperty(nanoidArb.chain(categoryDocArb), async (doc) => {
+      fc.property(nanoidArb.chain(categoryDocArb), async (doc) => {
         const fake = freshDb()
 
         const before = Date.now()
@@ -134,7 +134,7 @@ describe('Property 11: UpdatedAt Correctness — update path', () => {
 describe('Property 11: UpdatedAt Correctness — conflict (re-create) path', () => {
   it('re-stamps updatedAt on an existing row and keeps the FIRST createdAt', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         nanoidArb.chain((id) => fc.record({ first: serviceDocArb(id), second: serviceDocArb(id) })),
         async ({ first, second }) => {
           const fake = freshDb()
@@ -160,7 +160,7 @@ describe('Property 11: UpdatedAt Correctness — conflict (re-create) path', () 
 
   it('re-stamps category updatedAt on an existing row and keeps the FIRST createdAt', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         nanoidArb.chain((id) =>
           fc.record({ first: categoryDocArb(id), second: categoryDocArb(id) }),
         ),
@@ -193,7 +193,7 @@ describe('Property 11: designed create-path asymmetry (Task 5.0 Caveat 1)', () =
   // and public.updated_at after a CMS-originated create is real and recorded.
   it('never sends updatedAt in the INSERT payload for either collection', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         nanoidArb.chain((id) => fc.record({ svc: serviceDocArb(id), cat: categoryDocArb(id) })),
         async ({ svc, cat }) => {
           const serviceDb = freshDb()

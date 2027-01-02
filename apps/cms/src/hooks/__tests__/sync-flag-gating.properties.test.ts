@@ -40,7 +40,7 @@
  *                'False', 'FALSE', '0', '' and 'no' must all keep syncing.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { txDb } from '../../lib/sync-db'
 import type { PayloadServiceCategoryDoc, PayloadServiceDoc } from '../mappers'
@@ -153,7 +153,7 @@ afterEach(() => {
 describe('Property 13: Sync Flag Gating — Requirements 3.12, 15.6', () => {
   it("writes public.* for every flag value EXCEPT the literal 'false', and never throws", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         collectionArb,
         operationArb,
         flagValueArb,

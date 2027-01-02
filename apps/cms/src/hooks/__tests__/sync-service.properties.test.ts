@@ -34,7 +34,7 @@
  *                the mapper against itself would be vacuous.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { service, txDb } from '../../lib/sync-db'
 import type { PayloadServiceDoc } from '../mappers'
@@ -103,7 +103,7 @@ afterEach(() => {
 describe('Property 6: Service Create Sync Correctness', () => {
   it('writes ONE public.service row with the same id and every field mapped faithfully', async () => {
     await fc.assert(
-      fc.asyncProperty(nanoidArb.chain(serviceDocArb), async (doc) => {
+      fc.property(nanoidArb.chain(serviceDocArb), async (doc) => {
         const fake = freshDb()
 
         await runHook(doc, 'create')
@@ -134,7 +134,7 @@ describe('Property 6: Service Create Sync Correctness', () => {
 
   it('keys the upsert on service.id and never lists id or createdAt in the set clause', async () => {
     await fc.assert(
-      fc.asyncProperty(nanoidArb.chain(serviceDocArb), async (doc) => {
+      fc.property(nanoidArb.chain(serviceDocArb), async (doc) => {
         const fake = freshDb()
 
         await runHook(doc, 'create')
@@ -160,7 +160,7 @@ describe('Property 6: Service Create Sync Correctness', () => {
 describe('Property 7: Service Update Sync Correctness', () => {
   it('upserts public.service keyed on the document id and touches no other row', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         // Distinct ids: the first is the target, the rest are decoy rows that
         // must survive the update untouched.
         fc.uniqueArray(nanoidArb, { minLength: 2, maxLength: 4 }).chain(([targetId, ...otherIds]) =>

@@ -44,7 +44,7 @@
  *   masked by the other passing.
  ************************************************************/
 
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import type { CollectionBeforeChangeHook } from 'payload'
 import { describe, expect, it } from 'vitest'
 import { ServiceCategory } from '../ServiceCategory'
@@ -110,8 +110,8 @@ const URL_SAFE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 // ─── Property 5: Slug Generation Correctness (Categories) ───────────────────
 
 describe('Property 5: Slug Generation Correctness (Categories) — Requirements 2.7', () => {
-  it('always derives a lowercase, URL-safe, non-empty hyphen-separated slug', () => {
-    fc.assert(
+  it('always derives a lowercase, URL-safe, non-empty hyphen-separated slug', async () => {
+    await fc.assert(
       fc.property(categoryNameArb, (name) => {
         const slug = runSlugHook({ name }, 'create').slug
 
@@ -126,8 +126,8 @@ describe('Property 5: Slug Generation Correctness (Categories) — Requirements 
     )
   })
 
-  it('is idempotent — feeding a generated slug back as the name reproduces it', () => {
-    fc.assert(
+  it('is idempotent — feeding a generated slug back as the name reproduces it', async () => {
+    await fc.assert(
       fc.property(categoryNameArb, (name) => {
         const first = runSlugHook({ name }, 'create').slug as string
         const second = runSlugHook({ name: first }, 'create').slug
@@ -138,8 +138,8 @@ describe('Property 5: Slug Generation Correctness (Categories) — Requirements 
     )
   })
 
-  it('never overwrites a slug the editor supplied', () => {
-    fc.assert(
+  it('never overwrites a slug the editor supplied', async () => {
+    await fc.assert(
       fc.property(categoryNameArb, categoryNameArb, (name, otherName) => {
         const explicit = runSlugHook({ name: otherName }, 'create').slug as string
 
@@ -149,8 +149,8 @@ describe('Property 5: Slug Generation Correctness (Categories) — Requirements 
     )
   })
 
-  it('only generates on create — an update never invents a slug', () => {
-    fc.assert(
+  it('only generates on create — an update never invents a slug', async () => {
+    await fc.assert(
       fc.property(categoryNameArb, (name) => {
         expect(runSlugHook({ name }, 'update').slug).toBeUndefined()
       }),

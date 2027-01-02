@@ -35,7 +35,7 @@
  ************************************************************/
 
 import { SERVICE_DURATION_MINUTES } from '@rgss/types'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import type { PayloadServiceCategoryDoc, PayloadServiceDoc } from '../mappers'
 
 /** nanoid's url-safe alphabet: `A-Za-z0-9_-` (Property 3). */
