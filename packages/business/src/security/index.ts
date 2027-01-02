@@ -10,12 +10,14 @@
  *
  * Responsibilities :
  * - Re-export HMAC request signing / verification helpers
+ * - Re-export the CloudFront-verified viewer identity helpers
  *
  * Tech Stack   : TypeScript
  * Layer        : Business Logic
  *
- * Dependencies : ./request-signing
+ * Dependencies : ./client-ip, ./request-signing
  *
- * Notes        : Pure crypto utilities (Web Crypto) — no I/O, no framework.
+ * Notes        : Pure utilities (Web Crypto) — no I/O, no framework.
  ************************************************************/
+export * from './client-ip'
 export * from './request-signing'

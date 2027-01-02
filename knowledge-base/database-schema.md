@@ -1405,7 +1405,7 @@ Each status column below moves only along the pairs in `public.state_transition_
 
 | Column | Machine | Allowed moves | Terminal |
 |--------|---------|---------------|----------|
-| `booking.status` | `booking` (`BOOKING_STATUS_TRANSITIONS`) | pending → confirmed, rejected, cancelled, no_show; confirmed → in_progress, completed, cancelled, no_show; in_progress → completed | completed, cancelled, rejected, no_show, rescheduled |
+| `booking.status` | `booking` (`BOOKING_STATUS_TRANSITIONS`) | pending → confirmed, rejected, cancelled; confirmed → in_progress, completed, cancelled, no_show; in_progress → completed | completed, cancelled, rejected, no_show, rescheduled |
 | `booking.status` of a membership session | `membership_session` | as `booking`, except confirmed → completed: a session starts before it completes | as `booking` |
 | `spa_membership.status` | `spa_membership` | active → expired, cancelled | expired, cancelled |
 | `branch.status` | `branch` | opens_soon → operational, temporarily_closed, shutdown; operational ↔ temporarily_closed; either → shutdown | shutdown (permanent; a shut-down branch is only deleted) |
@@ -1413,7 +1413,7 @@ Each status column below moves only along the pairs in `public.state_transition_
 | `waitlist.status` | `waitlist` | waiting → notified, cancelled, expired; notified → booked, cancelled, expired | booked, expired, cancelled |
 | `staff_time_off.approval_status` | `leave` | pending → approved, rejected (a withdrawal is pending → rejected) | approved, rejected |
 
-A booking may start as pending (customer request, gems redemption), confirmed (walk-in, a session booked ahead), in_progress ("Record now") or completed (a historical session). Moving a booking to another slot keeps its status; no code writes `rescheduled` any more. Admin "Mark no-show" stays limited to confirmed bookings: pending ones are closed by Job 21.
+A booking may start as pending (customer request, gems redemption), confirmed (walk-in, a session booked ahead), in_progress ("Record now") or completed (a historical session). Moving a booking to another slot keeps its status. Admin "Mark no-show" applies to confirmed bookings. The midnight closeout cancels pending requests once their IST booking day and slot have ended.
 
 #### `booking_reassignment`
 

@@ -35,6 +35,18 @@ describe('formatDailyReport', () => {
     expect(text).toContain('(none)')
   })
 
+  it('shows pending approvals separately from cancelled bookings and no-shows', () => {
+    const data: DailyReportData = { date: DATE, ...figures(0) }
+    data.bookings.pending = 2
+    const report = formatDailyReport(data)
+    const summary = formatDailySummary(DATE, [{ branchName: 'Rayasandra', figures: data }])
+    for (const text of [report, summary]) {
+      expect(text).toMatch(/Pending approval:\s+2/u)
+      expect(text).toMatch(/Cancelled:\s+0/u)
+      expect(text).toMatch(/No-shows:\s+0/u)
+    }
+  })
+
   it('shows each stored issuer separately and identifies invoices without a snapshot', () => {
     const data: DailyReportData = { date: DATE, ...figures(150_000) }
     data.issuerRevenue = [

@@ -1,7 +1,7 @@
 // @vitest-environment node
 /************************************************************
  * Module Name  : state-transition-guards (live)
- * Scope        : Data Access — lifecycle guards from migration 0046
+ * Scope        : Data Access — lifecycle guards from migration 0054
  *
  * Description  : Checks the lifecycle guards on a live database with
  *                synthetic rows at two throwaway branches:
@@ -125,6 +125,7 @@ describe.skipIf(!LIVE)('lifecycle guards against a live database', () => {
                              booking_date, start_time, end_time, total_amount_paise,
                              total_duration_minutes)
         values ${bookingAt('pending', 'pending', '2099-04-01')},
+               ${bookingAt('pending_no_show', 'pending', '2099-04-01')},
                ${bookingAt('confirmed', 'confirmed', '2099-04-01')},
                ${bookingAt('done', 'completed', '2099-04-02')},
                ${bookingAt('cancelled', 'cancelled', '2099-04-02')},
@@ -239,7 +240,7 @@ describe.skipIf(!LIVE)('lifecycle guards against a live database', () => {
       ['rejected', 'pending'],
       ['running', 'cancelled'],
       ['running', 'no_show'],
-      ['pending', 'no_show'],
+      ['pending_no_show', 'no_show'],
     ] as const) {
       expect({ name, to, outcome: await outcome(move('booking', id(name), to)) }).toEqual({
         name,
@@ -256,6 +257,7 @@ describe.skipIf(!LIVE)('lifecycle guards against a live database', () => {
       ),
     ).toBe('accepted')
     expect(await statusOf('booking', 'status', id('running'))).toBe('in_progress')
+    expect(await statusOf('booking', 'status', id('pending_no_show'))).toBe('pending')
   })
 
   it('ends a membership once and never reopens it', async () => {

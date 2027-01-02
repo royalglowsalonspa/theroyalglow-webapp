@@ -587,7 +587,13 @@ export type BranchReportFigures = {
   services: { name: string; qty: number; revenuePaise: number }[]
   revenue: { salonPaise: number; spaPaise: number; membershipPaise: number; totalPaise: number }
   issuerRevenue: SalesReportIssuerRevenue[]
-  bookings: { completed: number; noShows: number; cancelled: number; walkIns: number }
+  bookings: {
+    completed: number
+    noShows: number
+    cancelled: number
+    pending: number
+    walkIns: number
+  }
   customers: { newCount: number; returning: number }
   membershipSessions: number
   /** Credit notes issued in the period (refunds approved in the invoice portal). */
@@ -599,7 +605,7 @@ function emptyBranchReportFigures(): BranchReportFigures {
     services: [],
     revenue: { salonPaise: 0, spaPaise: 0, membershipPaise: 0, totalPaise: 0 },
     issuerRevenue: [],
-    bookings: { completed: 0, noShows: 0, cancelled: 0, walkIns: 0 },
+    bookings: { completed: 0, noShows: 0, cancelled: 0, pending: 0, walkIns: 0 },
     customers: { newCount: 0, returning: 0 },
     membershipSessions: 0,
     creditNotes: { count: 0, totalPaise: 0 },
@@ -685,6 +691,7 @@ async function computeBranchReports(
         completed: sql<number>`count(*) filter (where ${booking.status} = 'completed')::int`,
         noShows: sql<number>`count(*) filter (where ${booking.status} = 'no_show')::int`,
         cancelled: sql<number>`count(*) filter (where ${booking.status} = 'cancelled')::int`,
+        pending: sql<number>`count(*) filter (where ${booking.status} = 'pending')::int`,
         walkIns: sql<number>`count(*) filter (where ${booking.isWalkin} = true)::int`,
         membershipSessions: sql<number>`count(*) filter (where ${booking.isMembershipSession} = true)::int`,
         distinctCustomers: sql<number>`count(distinct ${booking.customerId})::int`,
@@ -751,6 +758,7 @@ async function computeBranchReports(
       completed: row.completed,
       noShows: row.noShows,
       cancelled: row.cancelled,
+      pending: row.pending,
       walkIns: row.walkIns,
     }
     figures.membershipSessions = row.membershipSessions
@@ -902,34 +910,28 @@ export async function hasNotificationSince(
 // branch's own people: see getBranchPeople (branch-recipients.ts) and
 // frontDeskRecipients in @rgss/business (multi-branch R7.4).
 
-// Job 21 — Pending-booking closeout (route: /api/jobs/pending-booking-closeout,
-// 30 16 * * * UTC = 10:00 PM IST, after the 21:00 close). A booking the salon
-// never confirmed, rejected or cancelled must not stay 'pending' once its
-// appointment is over, so every still-pending booking whose IST end instant
-// is at or before `now` becomes 'no_show', including slots that end after midnight.
-//
-// - Status-guarded UPDATE → idempotent: a QStash retry or re-run matches only
-//   rows that are still pending, i.e. nothing it already closed.
-// - The end-instant predicate (not "booking_date < today") means a manual or
-//   early run never closes an appointment that has not happened yet, and the
-//   first run also sweeps the whole backlog of earlier days.
-// - Deliberately does NOT touch customer_profile.noshow_count: the salon never
-//   confirmed these bookings, so they must not count toward no-show tiers.
-// - No booking_status_log row: changed_by_id is a NOT NULL user FK and a system
-//   transition has no acting user (same as the other system status jobs).
-// - A booking made with gems gives them back to their batches in the same
-//   transaction (settlement.md ST-03); the return also catches any earlier
-//   ended booking whose gems were never returned.
-//
-// Returns the closed bookings so the route can log/publish them.
+export const PENDING_CLOSEOUT_REASON =
+  'Automatically cancelled because the appointment date ended without approval.'
+
+// Run after midnight IST and catch up on earlier days. Check both the booking
+// date and the actual end of the planned slot to protect overnight appointments.
+// The pending status guard keeps retries safe and leaves staff-managed bookings
+// alone. This system cancellation does not incur a customer penalty or require
+// an acting user. Any gems are released in the same transaction.
 export async function closeLapsedPendingBookings(now: Date = new Date()) {
   const [closed] = await db.batch([
     db
       .update(booking)
-      .set({ status: 'no_show' })
+      .set({
+        status: 'cancelled',
+        cancellationReason: PENDING_CLOSEOUT_REASON,
+        cancelledAt: now,
+        updatedAt: now,
+      })
       .where(
         and(
           eq(booking.status, 'pending'),
+          sql`${booking.bookingDate} < ${istDateString(now)}::date`,
           sql`coalesce(
             upper(booking_planned_during(${booking.bookingDate}, ${booking.startTime}, ${booking.endTime})),
             (${booking.bookingDate} + ${booking.endTime}) AT TIME ZONE 'Asia/Kolkata'

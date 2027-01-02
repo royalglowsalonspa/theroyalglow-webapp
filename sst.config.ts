@@ -62,6 +62,8 @@ export default $config({
       rehearsalDatabaseUrl,
       rehearsalQStashOrigin,
     } = await import('./scripts/release/rehearsal-config')
+    const { createHmac } = await import('node:crypto')
+    const { edgeIdentityInjection } = await import('./packages/business/src/security/client-ip')
     const isProd = $app.stage === 'production'
     const rehearsal = readRehearsalConfig($app.stage, process.env)
     const invoicePdfServiceUrl =
@@ -161,6 +163,15 @@ export default $config({
 
     // Both apps share one signing secret for the stage's cookie domain.
     const betterAuthSecret = stageSecret('BetterAuthSecret')
+    // Trusted viewer IP (#191). Each distribution's viewer-request function
+    // overwrites x-rgss-client-ip with the viewer's address and adds this edge
+    // secret; the apps trust the address only alongside it, because the Lambda
+    // function URLs are public. Derived from the auth secret, so it needs no
+    // secret of its own and rotates with it.
+    const edgeSecret = betterAuthSecret.value.apply((secret) =>
+      createHmac('sha256', secret).update('rgss-edge-identity-v1').digest('base64url'),
+    )
+    const edge = { viewerRequest: { injection: edgeSecret.apply(edgeIdentityInjection) } }
 
     const googleClientId = stageSecret('GoogleOauthClientId')
     const googleClientSecret = stageSecret('GoogleOauthClientSecret')
@@ -175,6 +186,11 @@ export default $config({
     const heartbeatServiceDrift = stageSecret('BetterStackHeartbeatServiceDrift', '')
     const heartbeatSettlementClose = stageSecret('BetterStackHeartbeatSettlementClose', '')
     const heartbeatStaffOverrun = stageSecret('BetterStackHeartbeatStaffOverrun', '')
+    // Monitor the dispatcher for jobs without a native schedule.
+    const heartbeatJobDispatcher = stageSecret('BetterStackHeartbeatJobDispatcher', '')
+    // The Developer's report summary across branches (#200). A webhook URL is a
+    // credential; unset, the report jobs skip Slack and still email.
+    const slackWebhookUrl = stageSecret('SlackWebhookUrl', '')
     const resendApiKey = stageSecret('ResendApiKey')
     const vapidPrivateKey = stageSecret('VapidPrivateKey')
     const invoicePdfHmacSecret = stageSecret('InvoicePdfHmacSecret')
@@ -217,6 +233,7 @@ export default $config({
       QSTASH_CURRENT_SIGNING_KEY: qstashCurrentKey.value,
       QSTASH_NEXT_SIGNING_KEY: qstashNextKey.value,
       INTERNAL_JOB_TOKEN: internalJobToken.value,
+      RGSS_EDGE_SECRET: edgeSecret,
       // Storage stays on Cloudflare R2 (S3-compatible, zero egress).
       R2_ACCESS_KEY_ID: r2AccessKeyId.value,
       R2_SECRET_ACCESS_KEY: r2SecretAccessKey.value,
@@ -256,9 +273,14 @@ export default $config({
           })),
     }
 
+    // Use the workspace's locked OpenNext adapter for AWS and CI packaging.
+    const buildCommand = 'bun run open-next build'
+
     // ── Customer site — theroyalglow.in ───────────────────────────────────
     const web = new sst.aws.Nextjs('Web', {
       path: 'apps/web',
+      buildCommand,
+      edge,
       ...(dns && {
         domain: {
           name: 'theroyalglow.in',
@@ -296,6 +318,8 @@ export default $config({
     // Also the background-job target: QStash POSTs to /api/jobs/* here.
     const admin = new sst.aws.Nextjs('Admin', {
       path: 'apps/admin',
+      buildCommand,
+      edge,
       // Separate distribution, separate certificate — but sessions still work
       // across both because the auth cookie is scoped to `.theroyalglow.in`,
       // and cookie scope follows the domain, not the origin.
@@ -340,13 +364,8 @@ export default $config({
           INVOICE_COMMANDS_SOURCE: invoiceCommandsSource,
           INVOICE_COMMANDS_SECRET: stageSecret('InvoiceCommandsSecret').value,
         }),
-        // apps/admin/src/env.ts requires both; on Neon these are the pooled and
-        // direct hosts respectively.
-        DATABASE_URL_UNPOOLED: rehearsal
-          ? databaseUrl.value.apply((value) =>
-              rehearsalDatabaseUrl(value, rehearsal.neonHost, true),
-            )
-          : (process.env.DATABASE_URL_UNPOOLED ?? databaseUrl.value),
+        // The admin runtime uses the pooled DATABASE_URL. Migrations get the
+        // direct URL from migrate.yml's per-branch secrets (#202).
         // Email + web push belong here too, NOT only on web. This app owns the
         // whole /api/jobs/* surface (reminders, birthday mail, membership
         // alerts, daily/weekly reports) and lib/notifications/dispatch.ts.
@@ -363,6 +382,8 @@ export default $config({
         BETTER_STACK_HEARTBEAT_SERVICE_DRIFT: heartbeatServiceDrift.value,
         BETTER_STACK_HEARTBEAT_SETTLEMENT_CLOSE: heartbeatSettlementClose.value,
         BETTER_STACK_HEARTBEAT_STAFF_OVERRUN: heartbeatStaffOverrun.value,
+        BETTER_STACK_HEARTBEAT_JOB_DISPATCHER: heartbeatJobDispatcher.value,
+        SLACK_WEBHOOK_URL: slackWebhookUrl.value,
       },
       server: {
         architecture: 'arm64',
@@ -370,6 +391,87 @@ export default $config({
         timeout: '30 seconds', // reports and invoice orchestration run longer
       },
     })
+
+    // ── Alarms (#197) ───────────────────────────────────────────────────────
+    // BetterStack only sees an origin that is fully down. These catch a route
+    // failing on some requests, Lambda throttling, and ISR revalidation that
+    // stops draining. Production only; six alarms sit within the ten that
+    // CloudWatch includes free.
+    if (isProd) {
+      const alarmTopic = new aws.sns.Topic('Alarms', { name: 'rgss-production-alarms' })
+      // Set the ALARM_EMAIL repository variable to subscribe an address. AWS
+      // then mails a confirmation link, and nothing is delivered until it is
+      // clicked.
+      const alarmEmail = process.env.ALARM_EMAIL?.trim()
+      if (alarmEmail) {
+        new aws.sns.TopicSubscription('AlarmEmail', {
+          topic: alarmTopic.arn,
+          protocol: 'email',
+          endpoint: alarmEmail,
+        })
+      }
+      const alarm = (
+        id: string,
+        args: Omit<
+          aws.cloudwatch.MetricAlarmArgs,
+          'comparisonOperator' | 'treatMissingData' | 'alarmActions' | 'okActions'
+        >,
+      ) =>
+        new aws.cloudwatch.MetricAlarm(id, {
+          ...args,
+          comparisonOperator: 'GreaterThanOrEqualToThreshold',
+          treatMissingData: 'notBreaching',
+          alarmActions: [alarmTopic.arn],
+          okActions: [alarmTopic.arn],
+        })
+      for (const [label, site] of [
+        ['Web', web],
+        ['Admin', admin],
+      ] as const) {
+        const slug = label.toLowerCase()
+        const server = site.nodes.server
+        if (!server) throw new Error(`${label} has no server function to alarm on`)
+        const functionName = server.apply((fn) => fn.name)
+        alarm(`${label}ServerErrorsAlarm`, {
+          name: `rgss-${slug}-server-errors`,
+          alarmDescription: `${label} server Lambda failed 3 or more requests in 5 minutes (errors and timeouts).`,
+          namespace: 'AWS/Lambda',
+          metricName: 'Errors',
+          dimensions: { FunctionName: functionName },
+          statistic: 'Sum',
+          period: 300,
+          evaluationPeriods: 1,
+          threshold: 3,
+        })
+        alarm(`${label}ServerThrottlesAlarm`, {
+          name: `rgss-${slug}-server-throttles`,
+          alarmDescription: `${label} server Lambda throttled a request: its concurrency is exhausted.`,
+          namespace: 'AWS/Lambda',
+          metricName: 'Throttles',
+          dimensions: { FunctionName: functionName },
+          statistic: 'Sum',
+          period: 300,
+          evaluationPeriods: 1,
+          threshold: 1,
+        })
+        // OpenNext creates the queue only when the build emits a revalidation
+        // function, which SST resolves after the build.
+        site.nodes.revalidationQueue?.apply((queue) => {
+          if (!queue) return
+          alarm(`${label}RevalidationBacklogAlarm`, {
+            name: `rgss-${slug}-isr-revalidation-backlog`,
+            alarmDescription: `${label} ISR revalidation queue has held a message for 15 minutes: pages are no longer refreshed.`,
+            namespace: 'AWS/SQS',
+            metricName: 'ApproximateAgeOfOldestMessage',
+            dimensions: { QueueName: queue.nodes.queue.name },
+            statistic: 'Maximum',
+            period: 300,
+            evaluationPeriods: 1,
+            threshold: 900,
+          })
+        })
+      }
+    }
 
     return {
       web: web.url,

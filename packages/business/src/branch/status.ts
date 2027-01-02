@@ -8,7 +8,7 @@
  *                (R1.10, checked by `shutDownBranch`). Shutdown is permanent,
  *                as the enum documents: a shut-down branch is never reopened,
  *                only deleted. An operational branch doesn't go back to
- *                opens_soon. Migration 0046 refuses any other move in the
+ *                opens_soon. Migration 0054 refuses any other move in the
  *                database.
  ************************************************************/
 import type { BranchStatusValue } from '@rgss/types'

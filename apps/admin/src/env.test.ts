@@ -40,7 +40,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const VALID_ENV: Record<string, string> = {
   // server
   DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/rgss',
-  DATABASE_URL_UNPOOLED: 'postgresql://user:pass@db.example.com:5432/rgss',
   BETTER_AUTH_SECRET: 'x'.repeat(32),
   BETTER_AUTH_URL: 'https://admin.theroyalglow.in',
   GOOGLE_OAUTH_CLIENT_ID: 'google-oauth-client-id',

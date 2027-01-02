@@ -7,36 +7,37 @@
  * Scope        : API Infrastructure — audit trail
  *
  * Description  : Best-effort helper that records an admin mutation into the
- *                audit_log. Extracts the actor from the session and deliberately
- *                leaves client IP null until CloudFront supplies a protected,
- *                non-spoofable viewer identity, then writes via @rgss/db. Never throws —
- *                a failed audit must not break the primary operation.
+ *                audit_log. Extracts the actor from the session and the viewer
+ *                IP CloudFront verified (null for a request without the edge
+ *                secret), then writes via @rgss/db. Never throws — a failed
+ *                audit must not break the primary operation.
  *
  * Responsibilities :
  * - Resolve actor id from the verified session
- * - Store a null client IP until infrastructure provides a protected viewer header
+ * - Record the CloudFront-verified viewer IP, never a forwarded header
  * - Delegate the insert to recordAudit (swallow + log any failure)
  *
  * Tech Stack   : TypeScript, Next.js 16
  * Layer        : API Infrastructure
  *
- * Dependencies : @rgss/db/queries (recordAudit), @rgss/types (AuditAction)
+ * Dependencies : @rgss/business (trustedClientIp), @rgss/db/queries
+ *                (recordAudit), @rgss/types (AuditAction)
  *
  * Notes        : Call AFTER the mutation succeeds. Pass old/new snapshots for
  *                a full change history in the Logs viewer.
  ************************************************************/
 
+import { trustedClientIp } from '@rgss/business'
 import { recordAudit } from '@rgss/db/queries'
 import type { AuditAction } from '@rgss/types'
 
 type AuditActor = { user: { id: string } }
 
-// Client IP is deliberately omitted in the current SST topology. CloudFront
-// appends to viewer-supplied X-Forwarded-For, so forwarded headers are not a
-// trusted audit identity. Populate this only after infrastructure overwrites a
-// dedicated viewer-IP header and blocks direct Lambda-origin bypass.
-function clientIp(_req: Request): null {
-  return null
+// CloudFront overwrites a dedicated address header together with an edge
+// secret (@rgss/business security/client-ip). X-Forwarded-For stays untrusted:
+// CloudFront appends to the viewer's value. Without the secret this is null.
+function clientIp(req: Request): string | null {
+  return trustedClientIp(req.headers, process.env.RGSS_EDGE_SECRET)
 }
 
 /**

@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 04-06-2026 & Updated - 12-06-2026
+ * Date         : Created - 04-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : HeroSection
@@ -9,7 +9,7 @@
  * Description  : Homepage hero — two-column layout with a dark headline card
  *                and a salon image plus glassmorphism location/hours card.
  *                Rebuilt on the shadcn/ui + Radix primitive layer (Button) with
- *                motion entrance variants and lucide icons.
+ *                lucide icons.
  *
  * Responsibilities :
  * - Render the brand headline, sub-copy, and primary/secondary CTAs (Button)
@@ -17,36 +17,35 @@
  * - Surface service category tags as a quick-scan strip (Badge)
  *
  * Features / Functionality :
- * - Motion fade/slide-in entrance (reduced-motion safe via variants)
  * - Book Now (deep-link ?book=1) + Explore Services CTAs
  * - Glassmorphism location card with Visit CTA
  * - Owner-managed hero image from the Payload `banner` collection, with a
  *   bundled on-brand SVG fallback when no banner is active
  *
  * Tech Stack   : React, Next.js 16 (App Router), Tailwind CSS v4, shadcn/ui,
- *                Radix, motion, lucide-react
- * Layer        : Presentation (Component)
+ *                Radix, lucide-react
+ * Layer        : Presentation (Server Component)
  *
  * Dependencies : @/components/ui/button, @/components/ui/badge,
- *                @/lib/cms/types, motion/react, lucide-react, next/image,
- *                next/link
+ *                @/lib/cms/types, lucide-react, next/image, next/link
  *
  * Notes        :
  * - The hero image is the homepage LCP element, so it renders with `priority`
  *   (preload link, never lazy) plus an explicit `fetchPriority="high"`.
+ * - No entrance animation. The hero is the first thing on screen, so the
+ *   server renders it visible. A motion fade-in rendered it at opacity 0 until
+ *   the client JavaScript hydrated, which delayed LCP by seconds on mobile
+ *   (#338). Scroll reveals stay on the sections below the fold.
  * - The fallback is a local SVG; the Next.js image optimiser refuses SVG
  *   sources unless `dangerouslyAllowSVG` is on, so that path is `unoptimized`
  *   (an SVG is already resolution-independent and a few KB).
  ************************************************************/
-'use client'
 
 import { ArrowRight, Clock, MapPin } from 'lucide-react'
-import { motion } from 'motion/react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { fadeInUp } from '@/components/ui/motion/motion-variants'
 import type { ResolvedMedia } from '@/lib/cms/types'
 
 const categories = ['HAIR', 'SPA', 'SKIN', 'BRIDAL', 'NAILS', 'GROOMING']
@@ -86,12 +85,7 @@ export function HeroSection({ image = null }: HeroSectionProps) {
     >
       <div className="grid min-h-[560px] grid-cols-1 items-stretch gap-6 lg:grid-cols-2">
         {/* ── Left Column — Dark Hero Card ── */}
-        <motion.div
-          variants={fadeInUp}
-          initial="hidden"
-          animate="visible"
-          className="flex flex-col justify-between rounded-[6px] bg-cocoa-dark p-8 sm:p-12 lg:p-16"
-        >
+        <div className="flex flex-col justify-between rounded-[6px] bg-cocoa-dark p-8 sm:p-12 lg:p-16">
           <div>
             {/* Eyebrow */}
             {/* No opacity: at 60% the deep-gold computed to #826b3e on the dark hero
@@ -145,16 +139,10 @@ export function HeroSection({ image = null }: HeroSectionProps) {
               </Badge>
             ))}
           </div>
-        </motion.div>
+        </div>
 
         {/* ── Right Column — Image + Location Bar ── */}
-        <motion.div
-          variants={fadeInUp}
-          initial="hidden"
-          animate="visible"
-          transition={{ delay: 0.12 }}
-          className="flex flex-col gap-4"
-        >
+        <div className="flex flex-col gap-4">
           {/* Hero Image */}
           <div className="relative min-h-[420px] flex-1 overflow-hidden rounded-[6px]">
             <Image
@@ -186,7 +174,7 @@ export function HeroSection({ image = null }: HeroSectionProps) {
               </Button>
             </div>
           </div>
-        </motion.div>
+        </div>
       </div>
     </section>
   )

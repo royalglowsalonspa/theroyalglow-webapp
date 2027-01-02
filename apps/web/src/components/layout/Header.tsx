@@ -1,6 +1,6 @@
 /************************************************************
  * Author       : KATABATHUNI BOSE
- * Date         : Created - 04-06-2026 & Updated - 08-06-2026
+ * Date         : Created - 04-06-2026 & Updated - 05-12-2026
  *
  * Project      : theroyalglow-webapp
  * Module Name  : Header
@@ -32,6 +32,7 @@
 'use client'
 
 import { ChevronDown, Loader2, Menu } from 'lucide-react'
+import Image from 'next/image'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useEffect, useState } from 'react'
@@ -113,8 +114,9 @@ export function Header({ initialUser = null }: { initialUser?: HeaderUser | null
       <div className="container mx-auto flex h-20 max-w-[1280px] items-center justify-between px-4 md:px-8">
         {/* ── Logo ── */}
         <Link href="/" className="flex items-center gap-3" aria-label="Royal Glow — Go to homepage">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
+          {/* Through the image optimiser: /logo.png is a 1024×1024, 1.6 MB PNG
+              (kept full size for the JSON-LD logo), shown here at 40×40 (#338). */}
+          <Image
             src="/logo.png"
             alt="Royal Glow logo"
             width={40}

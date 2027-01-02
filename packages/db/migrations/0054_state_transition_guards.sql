@@ -10,7 +10,7 @@
 --   lead               ALLOWED_LEAD_TRANSITIONS
 --   waitlist           WAITLIST_STATUS_TRANSITIONS
 --   leave              ALLOWED_LEAVE_TRANSITIONS (staff_time_off.approval_status)
--- packages/business/src/state/sql-parity.test.ts reads the VALUES list below
+-- apps/admin/src/lib/api/state-transition-guards.test.ts reads the VALUES list below
 -- and fails when it and those tables differ.
 --
 -- Only changes are checked: an update that keeps the status (moving a booking
@@ -19,8 +19,8 @@
 -- move raises check_violation with constraint <machine>_status_transition.
 -- The writers already compare-and-set on the status they read, so a refusal
 -- means a code path tried an illegal move. Existing rows are not rechecked.
--- Safe to run again (CREATE OR REPLACE, DROP TRIGGER IF EXISTS): it was tried
--- on Neon dev before its final migration number was settled.
+-- Safe to run again (CREATE OR REPLACE, DROP TRIGGER IF EXISTS). The forward
+-- migration replaces the earlier development rehearsal definitions if present.
 CREATE OR REPLACE FUNCTION public.state_transition_allowed(machine text, from_state text, to_state text)
 RETURNS boolean
 LANGUAGE sql
@@ -33,7 +33,6 @@ AS $$
         ('booking', 'pending', 'confirmed'),
         ('booking', 'pending', 'rejected'),
         ('booking', 'pending', 'cancelled'),
-        ('booking', 'pending', 'no_show'),
         ('booking', 'confirmed', 'in_progress'),
         ('booking', 'confirmed', 'completed'),
         ('booking', 'confirmed', 'cancelled'),
@@ -42,7 +41,6 @@ AS $$
         ('membership_session', 'pending', 'confirmed'),
         ('membership_session', 'pending', 'rejected'),
         ('membership_session', 'pending', 'cancelled'),
-        ('membership_session', 'pending', 'no_show'),
         ('membership_session', 'confirmed', 'in_progress'),
         ('membership_session', 'confirmed', 'cancelled'),
         ('membership_session', 'confirmed', 'no_show'),

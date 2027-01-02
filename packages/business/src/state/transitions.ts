@@ -6,7 +6,7 @@
  *                state, the states it may move to. The tables are the single
  *                source of truth for a status column's moves. Routes check
  *                them before writing, writes compare-and-set on the state they
- *                read, and migration 0046 enforces the same pairs in the
+ *                read, and migration 0054 enforces the same pairs in the
  *                database (the parity test keeps both in step).
  *
  * Responsibilities :

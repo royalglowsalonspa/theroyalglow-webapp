@@ -56,6 +56,14 @@ describe('booking lifecycle', () => {
     expect(isBookingTransitionAllowed('confirmed', 'rejected')).toBe(false)
   })
 
+  it('cancels overdue pending requests and reserves no-show for confirmed bookings', () => {
+    for (const membershipSession of [false, true]) {
+      expect(isBookingTransitionAllowed('pending', 'cancelled', { membershipSession })).toBe(true)
+      expect(isBookingTransitionAllowed('pending', 'no_show', { membershipSession })).toBe(false)
+      expect(isBookingTransitionAllowed('confirmed', 'no_show', { membershipSession })).toBe(true)
+    }
+  })
+
   it('lets a customer cancel or move only a booking that has not started', () => {
     expect(['pending', 'confirmed'].filter(isCustomerCancellable)).toEqual(['pending', 'confirmed'])
     for (const status of ['in_progress', 'completed', 'cancelled', 'rejected', 'no_show', 'x']) {

@@ -53,8 +53,7 @@ export type RescheduleCheckInput = {
 }
 
 export type RescheduleCheck =
-  | { ok: true }
-  | { ok: false; code: 'NOT_RESCHEDULABLE' | 'MAX_RESCHEDULES'; message: string }
+  { ok: true } | { ok: false; code: 'NOT_RESCHEDULABLE' | 'MAX_RESCHEDULES'; message: string }
 
 /**
  * Decide whether a booking is eligible to be rescheduled, based purely on its

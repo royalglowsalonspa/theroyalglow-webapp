@@ -40,8 +40,8 @@ new → booked, and the waitlist table lived in an admin API folder.
 - D1. A shut-down branch is never reopened: the enum documents shutdown as permanently
   closed, and a shut-down branch can only be deleted. The edit API answers 409.
 - D2. An operational or temporarily closed branch doesn't go back to opens_soon.
-- D3. Admin "Mark no-show" stays limited to confirmed bookings; pending bookings are
-  closed by the pending-booking closeout job (Job 21). The table allows both moves.
+- D3. Admin "Mark no-show" stays limited to confirmed bookings. The midnight
+  closeout cancels overdue pending requests.
 - D4. A membership session must start before it completes (already enforced by
   `0026`); the guard now refuses confirmed → completed for sessions by name.
 

@@ -85,12 +85,10 @@ and `isWaitlistTransitionAllowed`.
   for `PUT /api/staff/[id]/services`, but the edit dialog now saves through one PATCH,
   and its Remove step then times out. Left for a separate fix.
 
-## 5. Migration numbering
+## 7. Migration rollout
 
-The invoice session holds unapplied `0046_invoice_portal_access`, `0047_credit_notes`
-and `0048_credit_note_guards` (generated 30/11 12:39 and 01/12 03:38 UTC). This
-migration's journal `when` is 29/11 11:00 UTC: after `0045` (28/11 10:58) and before all three. Their
-`when` values are later than every applied migration on Neon `dev`, so Drizzle still
-applies them there. The PR merged second renumbers its migrations after the other's.
-Whichever order is chosen, each migration's `when` must stay later than the migration
-before it in the journal; see the repository memory note on parallel sessions.
+The committed invoice migrations occupy `0046` through `0053`. The lifecycle
+guards are `0054_state_transition_guards` and have a later journal timestamp.
+On a development database that ran the earlier rehearsal, `0054` replaces
+those guard definitions. Validate the migration on disposable PostgreSQL, then
+apply it to Neon in environment order before deploying the application.

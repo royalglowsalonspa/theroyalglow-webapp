@@ -4,10 +4,10 @@
  *
  * Description  : The booking lifecycle as one table. Every route, query and job
  *                that changes `booking.status` follows it, and the database
- *                trigger from migration 0046 refuses any other move.
+ *                trigger from migration 0054 refuses any other move.
  *
- *                pending     → confirmed (approved), rejected, cancelled,
- *                              no_show (closed unactioned after its slot)
+ *                pending     → confirmed (approved), rejected, cancelled
+ *                              (including overdue requests at midnight)
  *                confirmed   → in_progress (started), completed (salon
  *                              checkout without a start), cancelled, no_show
  *                in_progress → completed
@@ -35,7 +35,7 @@ import { canTransition, type TransitionTable } from '../state/transitions'
 export type BookingStatus = BookingStatusFilter
 
 export const BOOKING_STATUS_TRANSITIONS: TransitionTable<BookingStatus> = {
-  pending: ['confirmed', 'rejected', 'cancelled', 'no_show'],
+  pending: ['confirmed', 'rejected', 'cancelled'],
   confirmed: ['in_progress', 'completed', 'cancelled', 'no_show'],
   in_progress: ['completed'],
   completed: [],
